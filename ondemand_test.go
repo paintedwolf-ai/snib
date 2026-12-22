@@ -501,8 +501,8 @@ func TestBroken(t *testing.T) {
 			SourceRoots: []string{"internal"},
 		}
 		files := map[string]string{
-			"internal/app/app.go":     "package app\n\nfunc Run() {}\n",
-			"test/helper/helper.go":   "package helper\n\nfunc Assert() {}\n",
+			"internal/app/app.go":      "package app\n\nfunc Run() {}\n",
+			"test/helper/helper.go":    "package helper\n\nfunc Assert() {}\n",
 			"internal/app/app_test.go": "package app_test\n\nimport (\n\t\"testing\"\n\t\"example.com/fixture/test/helper\"\n)\n\nfunc TestApp(t *testing.T) {\n\t_ = t\n\thelper.Assert()\n}\n",
 		}
 		corpus := snibtest.Fixture(t, layout, "", files)
