@@ -102,6 +102,7 @@ type Corpus struct {
 	texts          sync.Map // repo-relative path -> *onceValue[[]byte]
 	trees          sync.Map // cache key -> *onceValue[[]TreeFile]
 	parts          sync.Map // part name -> *onceValue[any]
+	runParts       sync.Map // part name -> *onceValue[runPartResult]
 	parses         atomic.Int64
 	typings        atomic.Int64
 	onDemandUnits  atomic.Int64
@@ -262,6 +263,45 @@ func Part[T any](c *Corpus, name string, load func() (T, error)) T {
 		panic(abort{fmt.Errorf("load %s: %w", name, err)})
 	}
 	return value.(T)
+}
+
+type runPartResult struct {
+	value      any
+	unresolved []Finding
+}
+
+// RunPart memoizes a derived input under name like Part, executing load at most
+// once with an internal Run and replaying any recorded unresolved references
+// into every caller's Run. A shared part has no rule and cannot own violations
+// or exemptions: calling Report, ReportAt, ReportKey, or Exempt on the part's
+// Run ends the check with an error naming the part. A load error ends the check.
+func RunPart[T any](r *Run, name string, load func(*Run) (T, error)) T {
+	if name == "" {
+		r.Fatalf("RunPart: empty part name")
+	}
+	raw, _ := r.Corpus.runParts.LoadOrStore(name, &onceValue[runPartResult]{})
+	entry, err := raw.(*onceValue[runPartResult]).get(func() (runPartResult, error) {
+		rec := &Run{Corpus: r.Corpus, partName: name, inPart: true}
+		val, err := load(rec)
+		if err != nil {
+			return runPartResult{}, err
+		}
+		return runPartResult{
+			value:      val,
+			unresolved: rec.unresolved,
+		}, nil
+	})
+	if err != nil {
+		panic(abort{fmt.Errorf("load %s: %w", name, err)})
+	}
+	for _, f := range entry.unresolved {
+		r.addUnresolved(f)
+	}
+	if entry.value == nil {
+		var zero T
+		return zero
+	}
+	return entry.value.(T)
 }
 
 // readFile returns a repository file's bytes, once per process.

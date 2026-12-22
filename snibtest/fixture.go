@@ -3,6 +3,7 @@
 package snibtest
 
 import (
+	"fmt"
 	"os"
 	"path/filepath"
 	"strings"
@@ -101,18 +102,26 @@ type Outcome int
 const (
 	Passes Outcome = iota
 	Violates
+	Unresolved
 	MissesAnchor
 	StaleExemption
 	Fails
 )
 
 func (o Outcome) String() string {
-	return [...]string{"passes", "violates", "misses an anchor", "has a stale exemption", "fails to load"}[o]
+	return [...]string{
+		"passes",
+		"violates",
+		"has unresolved references",
+		"misses an anchor",
+		"has a stale exemption",
+		"fails to load",
+	}[o]
 }
 
 // Expect asserts the single kind of result an evaluation produced and, for
-// violations, how many.
-func Expect(t *testing.T, res snib.Result, want Outcome, violations int) {
+// violations or unresolved references, how many when count > 0.
+func Expect(t *testing.T, res snib.Result, want Outcome, count int) {
 	t.Helper()
 	got := Passes
 	switch {
@@ -122,13 +131,58 @@ func Expect(t *testing.T, res snib.Result, want Outcome, violations int) {
 		got = MissesAnchor
 	case len(res.StaleExemptions) > 0:
 		got = StaleExemption
+	case len(res.Unresolved) > 0:
+		got = Unresolved
 	case len(res.Violations) > 0:
 		got = Violates
 	}
 	if got != want {
 		t.Fatalf("rule %s, want it to %s:\n%s", got, want, res)
 	}
-	if want == Violates && violations > 0 && len(res.Violations) != violations {
-		t.Fatalf("%d violations, want %d:\n%s", len(res.Violations), violations, strings.Join(res.Violations, "\n"))
+	if want == Violates && count > 0 && len(res.Violations) != count {
+		t.Fatalf("%d violations, want %d:\n%s", len(res.Violations), count, res)
 	}
+	if want == Unresolved && count > 0 && len(res.Unresolved) != count {
+		t.Fatalf("%d unresolved references, want %d:\n%s", len(res.Unresolved), count, res)
+	}
+}
+
+// ExpectSite asserts that findings contains at least one entry matching file,
+// line, and key.
+func ExpectSite(t *testing.T, findings []snib.Finding, file string, line int, key string) {
+	t.Helper()
+	for _, f := range findings {
+		if f.File == file && f.Line == line && f.Key == key {
+			return
+		}
+	}
+	t.Fatalf("no finding at %s:%d (key %q) in:\n%s", file, line, key, formatFindings(findings))
+}
+
+// ExpectSites asserts that findings has the same length as want and matches
+// each entry's File, Line, and Key in order.
+func ExpectSites(t *testing.T, findings []snib.Finding, want []snib.Finding) {
+	t.Helper()
+	if len(findings) != len(want) {
+		t.Fatalf("got %d findings, want %d:\ngot:\n%s\nwant:\n%s", len(findings), len(want), formatFindings(findings), formatFindings(want))
+	}
+	for i := range want {
+		if findings[i].File != want[i].File || findings[i].Line != want[i].Line || findings[i].Key != want[i].Key {
+			t.Fatalf("finding[%d] = (%q, %d, %q), want (%q, %d, %q):\ngot:\n%s",
+				i, findings[i].File, findings[i].Line, findings[i].Key,
+				want[i].File, want[i].Line, want[i].Key,
+				formatFindings(findings))
+		}
+	}
+}
+
+func formatFindings(findings []snib.Finding) string {
+	if len(findings) == 0 {
+		return "  (none)"
+	}
+	var b strings.Builder
+	for _, f := range findings {
+		fmt.Fprintf(&b, "  - %s\n", f)
+	}
+	return strings.TrimRight(b.String(), "\n")
 }

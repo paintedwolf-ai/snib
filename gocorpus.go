@@ -552,6 +552,20 @@ func (g *GoCorpus) Position(pos token.Pos) string {
 	return fmt.Sprintf("%s:%d", p.Filename, p.Line)
 }
 
+func (g *GoCorpus) fileLine(pos token.Pos) (string, int) {
+	if !pos.IsValid() {
+		return "", 0
+	}
+	p := g.Fset.Position(pos)
+	if p.Filename == "" {
+		return "", p.Line
+	}
+	if rel, err := filepath.Rel(g.ModuleDir, p.Filename); err == nil {
+		p.Filename = filepath.ToSlash(rel)
+	}
+	return p.Filename, p.Line
+}
+
 // File returns the file at a module-relative path, if indexed.
 func (g *GoCorpus) File(rel string) (*GoFile, bool) {
 	f, ok := g.byRel[cleanRel(rel)]

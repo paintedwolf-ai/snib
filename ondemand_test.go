@@ -999,4 +999,76 @@ func Mk() b.T { return b.T{} }
 			t.Fatalf("excluded h.go selector = %+v, want Unresolved(ReasonMissingTypeInfo)", hSels)
 		}
 	})
+
+	t.Run("main-module import outside GoRoots fails only importing unit", func(t *testing.T) {
+		internalOnly := snib.Layout{
+			GoRoots:     []string{"internal"},
+			SourceRoots: []string{"internal"},
+			GoEnv:       []string{"GOPROXY=off"},
+		}
+		files := map[string]string{
+			"tools/x/x.go":    "package x\n\nfunc Run() {}\n",
+			"internal/a/a.go": "package a\n\nfunc Ok() {}\n",
+			"internal/a/a_test.go": `package a
+
+import (
+	"testing"
+
+	"example.com/fixture/tools/x"
+)
+
+func TestCallsOutsideRoot(t *testing.T) {
+	_ = t
+	x.Run()
+}
+`,
+			"internal/b/b.go": "package b\n\nfunc Ok() {}\n",
+			"internal/b/b_test.go": `package b
+
+import (
+	"os"
+	"testing"
+)
+
+func TestCallsOS(t *testing.T) {
+	_ = t
+	os.Exit(0)
+}
+`,
+		}
+		corpus := snibtest.Fixture(t, internalOnly, "", files)
+		defer corpus.Close()
+
+		ruleB := snib.Invariant{
+			Name:    "check-b",
+			Anchors: []snib.Anchor{snib.Func("internal/b", "Ok")},
+			Check: func(r *snib.Run) {
+				bf := r.GoFile("internal/b/b_test.go")
+				calls := findFileCallsInFunc(r.Types(), bf, "TestCallsOS")
+				if len(calls) != 1 || !calls[0].IsResolved() || calls[0].Object != (snib.Identity{Pkg: "os", Name: "Exit"}) {
+					r.Fatalf("b_test.go calls = %+v, want [os.Exit]", calls)
+				}
+			},
+		}
+		if resB := snib.Evaluate(corpus, ruleB); resB.Failed() {
+			t.Fatalf("ruleB failed despite unrelated outside-GoRoots import in a_test.go:\n%s", resB)
+		}
+
+		ruleA := snib.Invariant{
+			Name:    "check-a",
+			Anchors: []snib.Anchor{snib.Func("internal/a", "Ok")},
+			Check: func(r *snib.Run) {
+				af := r.GoFile("internal/a/a_test.go")
+				_ = findFileCallsInFunc(r.Types(), af, "TestCallsOutsideRoot")
+			},
+		}
+		resA := snib.Evaluate(corpus, ruleA)
+		if resA.Err == nil {
+			t.Fatalf("ruleA succeeded, want error for outside-GoRoots main-module import:\n%s", resA)
+		}
+		errMsg := resA.Err.Error()
+		if !strings.Contains(errMsg, "example.com/fixture/tools/x") || !strings.Contains(errMsg, "GoRoots") {
+			t.Fatalf("ruleA Err = %q, want package path and GoRoots guidance", errMsg)
+		}
+	})
 }

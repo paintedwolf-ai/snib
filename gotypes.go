@@ -774,28 +774,35 @@ func (p *Program) loadOnDemandListing() error {
 	extErrs := map[string]error{}
 	extImports := map[string][]string{}
 	if len(newExternal) > 0 {
-		extKeys := sortedKeys(newExternal)
-		for _, dep := range extKeys {
-			if strings.Contains(dep, " ") || dep == g.Module || strings.HasPrefix(dep, g.Module+"/") {
-				return fmt.Errorf("main-module or test-variant package %q reached external export listing", dep)
+		var extKeys []string
+		for _, dep := range sortedKeys(newExternal) {
+			if strings.Contains(dep, " ") {
+				return fmt.Errorf("test-variant package %q reached external export listing", dep)
 			}
-		}
-		deps, err := goListRaw(g.ModuleDir, p.layout.GoEnv, fullListFields, append([]string{"-deps", "-export"}, extKeys...)...)
-		if err != nil {
-			return err
-		}
-		more := make(map[string]string, len(deps))
-		for _, pkg := range deps {
-			if pkg.Error != nil {
-				extErrs[pkg.ImportPath] = fmt.Errorf("go list %s: %s", pkg.ImportPath, pkg.Error.Err)
+			if dep == g.Module || strings.HasPrefix(dep, g.Module+"/") {
+				extErrs[dep] = fmt.Errorf("package %s is in the main module but outside GoRoots; add its directory to GoRoots", dep)
 				continue
 			}
-			extImports[pkg.ImportPath] = pkg.Imports
-			if pkg.Export != "" {
-				more[pkg.ImportPath] = pkg.Export
-			}
+			extKeys = append(extKeys, dep)
 		}
-		p.imp.addExports(more)
+		if len(extKeys) > 0 {
+			deps, err := goListRaw(g.ModuleDir, p.layout.GoEnv, fullListFields, append([]string{"-deps", "-export"}, extKeys...)...)
+			if err != nil {
+				return err
+			}
+			more := make(map[string]string, len(deps))
+			for _, pkg := range deps {
+				if pkg.Error != nil {
+					extErrs[pkg.ImportPath] = fmt.Errorf("go list %s: %s", pkg.ImportPath, pkg.Error.Err)
+					continue
+				}
+				extImports[pkg.ImportPath] = pkg.Imports
+				if pkg.Export != "" {
+					more[pkg.ImportPath] = pkg.Export
+				}
+			}
+			p.imp.addExports(more)
+		}
 	}
 	findExtErr := func(imports []string) error {
 		if len(extErrs) == 0 {
