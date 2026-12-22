@@ -1,8 +1,10 @@
 package snib_test
 
 import (
+	"errors"
 	"net/http"
 	"net/http/httptest"
+	"os/exec"
 	"sync/atomic"
 	"testing"
 
@@ -12,16 +14,21 @@ import (
 
 func TestFixtureDependencies(t *testing.T) {
 	const src = "package a\nimport leaks \"go.uber.org/goleak\"\nfunc probe() { leaks.Find() }\n"
+	const unaliased = "package a\nimport \"go.uber.org/goleak\"\nfunc probe() { goleak.Find() }\n"
 	for _, tc := range []struct {
 		name, file string
+		source     string
 		local      bool
 		proxy      bool
+		newer      bool
 		want       snibtest.Outcome
 	}{
-		{"missing", "a/use.go", false, false, snibtest.Fails},
-		{"layout proxy", "a/use.go", false, true, snibtest.Fails},
-		{"local module", "a/use.go", true, false, snibtest.Violates},
-		{"test import", "a/use_test.go", false, false, snibtest.Violates},
+		{"missing", "a/use.go", src, false, false, false, snibtest.Fails},
+		{"layout proxy", "a/use.go", src, false, true, false, snibtest.Fails},
+		{"local module", "a/use.go", src, true, false, false, snibtest.Violates},
+		{"test import", "a/use_test.go", src, false, true, false, snibtest.Violates},
+		{"package name lookup", "a/use_test.go", unaliased, false, true, false, snibtest.Fails},
+		{"newer Go", "a/use.go", src, true, true, true, snibtest.Fails},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			layout := rootLayout
@@ -38,7 +45,10 @@ func TestFixtureDependencies(t *testing.T) {
 				layout.GoEnv = append(layout.GoEnv, "GOPROXY="+server.URL)
 			}
 			mod := snibtest.DefaultModule
-			files := map[string]string{"a/a.go": "package a\n", tc.file: src}
+			files := map[string]string{"a/a.go": "package a\n", tc.file: tc.source}
+			if tc.newer {
+				mod = "module example.com/fixture\n\ngo 1.999.0\n"
+			}
 			if tc.local {
 				mod += "require go.uber.org/goleak v1.0.0\nreplace go.uber.org/goleak => ./local\n"
 				files["local/go.mod"] = "module go.uber.org/goleak\n\ngo 1.23.0\n"
@@ -60,8 +70,17 @@ func TestFixtureDependencies(t *testing.T) {
 			snibtest.Expect(t, res, tc.want, 1)
 			if tc.want == snibtest.Violates {
 				snibtest.ExpectSite(t, res.Violations, tc.file, 3, tc.file+":probe")
-			} else {
-				t.Log(res.Err)
+				return
+			}
+			t.Log(res.Err)
+			var dep *snib.FixtureImportError
+			if tc.newer {
+				var exit *exec.ExitError
+				if !errors.As(res.Err, &exit) || errors.As(res.Err, &dep) {
+					t.Fatalf("expected a toolchain failure, got %v", res.Err)
+				}
+			} else if !errors.As(res.Err, &dep) || dep.ImportPath != "go.uber.org/goleak" {
+				t.Fatalf("expected missing goleak dependency, got %v", res.Err)
 			}
 		})
 	}

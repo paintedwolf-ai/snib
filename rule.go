@@ -271,6 +271,13 @@ func (r *Run) recordUnresolved(res Resolution) {
 	var line int
 	if res.Pos.IsValid() && r.Corpus != nil {
 		file, line = r.Go().fileLine(res.Pos)
+		if res.Reason == ReasonUnknownImportName && r.Corpus.fixture {
+			if f, ok := r.Go().File(file); ok {
+				if err := f.importNameError(); err != nil {
+					panic(abort{err})
+				}
+			}
+		}
 	}
 	r.addUnresolved(Finding{
 		File:    file,

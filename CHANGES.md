@@ -7,6 +7,9 @@ cache and the local toolchain, overriding proxy settings in `Layout.GoEnv`.
 For dependencies outside the standard library and fixture module, provide
 a local module and add `require` and `replace` directives to the fixture's
 `go.mod`. `Load` retains the repository's environment.
+Use `errors.As` with `*snib.FixtureImportError` to read the missing import's
+`ImportPath`. A fixture that requires a newer Go version fails with the
+toolchain error. Run it with a sufficiently recent Go installation.
 
 ## v0.2.0
 

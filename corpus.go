@@ -138,13 +138,27 @@ func Load(root string, layout Layout) *Corpus {
 // LoadFixture resolves a fixture offline. Its settings take precedence over
 // Layout.GoEnv, including any proxy or private module configuration.
 func LoadFixture(root string, layout Layout) *Corpus {
-	// GONOPROXY can bypass GOPROXY even when the proxy is off.
-	layout.GoEnv = append(append([]string(nil), layout.GoEnv...),
-		"GOFLAGS=-mod=mod", "GOWORK=off", "GOTOOLCHAIN=local",
-		"GOPROXY=off", "GONOPROXY=none", "GOSUMDB=off")
 	c := Load(root, layout)
 	c.fixture = true
 	return c
+}
+
+func (c *Corpus) goLayout() (Layout, error) {
+	layout := c.layout
+	if !c.fixture {
+		return layout, nil
+	}
+	dir, err := c.scratchDir()
+	if err != nil {
+		return Layout{}, err
+	}
+	// Isolate the cache too. Go can resolve cached dependencies offline.
+	// GONOPROXY can bypass GOPROXY even when the proxy is off.
+	layout.GoEnv = append(append([]string(nil), layout.GoEnv...),
+		"GOFLAGS=-mod=mod", "GOWORK=off", "GOTOOLCHAIN=local",
+		"GOPROXY=off", "GONOPROXY=none", "GOSUMDB=off",
+		"GOMODCACHE="+filepath.Join(dir, "modcache"))
+	return layout, nil
 }
 
 // FindRoot walks upward from the current working directory until it finds a

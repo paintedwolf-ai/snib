@@ -96,7 +96,7 @@ func (c *Corpus) Types() *Program {
 	g := c.Go()
 	prog, err := c.typed.get(func() (*Program, error) {
 		c.typings.Add(1)
-		return typeCheck(g, c.fixture, &c.onDemandUnits, &c.onDemandChecks)
+		return typeCheck(g, &c.onDemandUnits, &c.onDemandChecks)
 	})
 	if err != nil {
 		panic(abort{fmt.Errorf("type-check Go corpus: %w", err)})
@@ -149,14 +149,34 @@ func goListRaw(moduleDir string, env []string, fields string, args ...string) ([
 const listMetaFields = "ImportPath,Name,Dir,GoFiles,CgoFiles,TestGoFiles,XTestGoFiles,IgnoredGoFiles,Imports,Module,Error"
 const fullListFields = "ImportPath,Name,Dir,GoFiles,CgoFiles,TestGoFiles,XTestGoFiles,IgnoredGoFiles,Imports,ImportMap,Export,Module,ForTest,Error"
 
-func goList(moduleDir string, env []string, args ...string) ([]listedPackage, error) {
-	pkgs, err := goListRaw(moduleDir, env, fullListFields, args...)
+// FixtureImportError identifies an external package a fixture could not load.
+type FixtureImportError struct {
+	ImportPath string
+	Err        error
+}
+
+func (e *FixtureImportError) Error() string {
+	return fmt.Sprintf("%s (declare a local module with require and replace in the fixture go.mod)", e.Err)
+}
+
+func (e *FixtureImportError) Unwrap() error { return e.Err }
+
+func (g *GoCorpus) listError(pkg listedPackage) error {
+	err := fmt.Errorf("go list %s: %s", pkg.ImportPath, pkg.Error.Err)
+	if g.fixture && pkg.Dir == "" && pkg.ImportPath != g.Module && !strings.HasPrefix(pkg.ImportPath, g.Module+"/") {
+		return &FixtureImportError{ImportPath: pkg.ImportPath, Err: err}
+	}
+	return err
+}
+
+func (g *GoCorpus) goList(args ...string) ([]listedPackage, error) {
+	pkgs, err := goListRaw(g.ModuleDir, g.layout.GoEnv, fullListFields, args...)
 	if err != nil {
 		return nil, err
 	}
 	for _, pkg := range pkgs {
 		if pkg.Error != nil {
-			return nil, fmt.Errorf("go list %s: %s", pkg.ImportPath, pkg.Error.Err)
+			return nil, g.listError(pkg)
 		}
 	}
 	return pkgs, nil
@@ -351,7 +371,7 @@ func sourceImportPath(importPath string) string {
 	return src
 }
 
-func typeCheck(g *GoCorpus, fixture bool, onDemandUnits, onDemandChecks *atomic.Int64) (*Program, error) {
+func typeCheck(g *GoCorpus, onDemandUnits, onDemandChecks *atomic.Int64) (*Program, error) {
 	layout := g.layout
 	listed, err := g.listPackages()
 	if err != nil {
@@ -367,7 +387,7 @@ func typeCheck(g *GoCorpus, fixture bool, onDemandUnits, onDemandChecks *atomic.
 				isBuildConstraintOnlyError(pkg) {
 				continue
 			}
-			return nil, fmt.Errorf("go list %s: %s", pkg.ImportPath, pkg.Error.Err)
+			return nil, g.listError(pkg)
 		}
 		if pkg.Module != nil && pkg.Module.Main {
 			if isListedPackageExcluded(g.ModuleDir, g.Module, pkg, layout) ||
@@ -394,11 +414,8 @@ func typeCheck(g *GoCorpus, fixture bool, onDemandUnits, onDemandChecks *atomic.
 	}
 	exports := map[string]string{}
 	if len(external) > 0 {
-		deps, err := goList(g.ModuleDir, layout.GoEnv, append([]string{"-deps", "-export"}, sortedKeys(external)...)...)
+		deps, err := g.goList(append([]string{"-deps", "-export"}, sortedKeys(external)...)...)
 		if err != nil {
-			if fixture {
-				return nil, fmt.Errorf("%w (declare external imports with require and replace pointing to a local module in the fixture go.mod)", err)
-			}
 			return nil, err
 		}
 		for _, pkg := range deps {
@@ -746,7 +763,7 @@ func (p *Program) loadOnDemandListing() error {
 	listedErrs := map[string]error{}
 	for _, pkg := range listed {
 		if pkg.Error != nil {
-			listedErrs[pkg.ImportPath] = fmt.Errorf("go list %s: %s", pkg.ImportPath, pkg.Error.Err)
+			listedErrs[pkg.ImportPath] = g.listError(pkg)
 		}
 		if pkg.Module == nil || !pkg.Module.Main {
 			continue
@@ -871,7 +888,7 @@ func (p *Program) loadOnDemandListing() error {
 			more := make(map[string]string, len(deps))
 			for _, pkg := range deps {
 				if pkg.Error != nil {
-					extErrs[pkg.ImportPath] = fmt.Errorf("go list %s: %s", pkg.ImportPath, pkg.Error.Err)
+					extErrs[pkg.ImportPath] = g.listError(pkg)
 					continue
 				}
 				extImports[pkg.ImportPath] = pkg.Imports
@@ -920,7 +937,7 @@ func (p *Program) loadOnDemandListing() error {
 				ownedFiles: map[*GoFile]bool{},
 			}
 			if pkg.Error != nil {
-				u.listErr = fmt.Errorf("go list %s: %s", pkg.ImportPath, pkg.Error.Err)
+				u.listErr = g.listError(pkg)
 			} else if err := findExtErr(pkg.Imports); err != nil {
 				u.listErr = err
 			}
@@ -949,7 +966,7 @@ func (p *Program) loadOnDemandListing() error {
 		u.pkgFiles[pkg.ImportPath] = gfiles
 		if u.listErr == nil {
 			if pkg.Error != nil {
-				u.listErr = fmt.Errorf("go list %s: %s", pkg.ImportPath, pkg.Error.Err)
+				u.listErr = g.listError(pkg)
 			} else if err := findExtErr(pkg.Imports); err != nil {
 				u.listErr = err
 			}
