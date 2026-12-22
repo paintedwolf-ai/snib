@@ -585,6 +585,25 @@ func buildOnDemandFileIndex(tp *TypedPackage, sf *ast.File) *onDemandFileIndex {
 	return idx
 }
 
+// TypeErrors returns any type-checker errors recorded for f's package (for cgo
+// packages), in deterministic order. For an on-demand file, this triggers
+// on-demand checking of f's unit if needed.
+func (p *Program) TypeErrors(f *GoFile) []string {
+	if p == nil || f == nil {
+		return nil
+	}
+	if tp, ok := p.byFile[f]; ok {
+		return tp.TypeErrors()
+	}
+	idx, _ := p.onDemandIndex(f)
+	if idx == nil || len(idx.typeErrors) == 0 {
+		return nil
+	}
+	out := make([]string, len(idx.typeErrors))
+	copy(out, idx.typeErrors)
+	return out
+}
+
 // ResolveIdent resolves an identifier use in f through the program's type
 // information, type-checking f's unit on demand if f was not loaded up front.
 func (p *Program) ResolveIdent(f *GoFile, id *ast.Ident) Resolution {
@@ -597,9 +616,9 @@ func (p *Program) ResolveIdent(f *GoFile, id *ast.Ident) Resolution {
 	if tp, ok := p.byFile[f]; ok {
 		return tp.ResolveIdent(id)
 	}
-	idx := p.onDemandIndex(f)
+	idx, skipReason := p.onDemandIndex(f)
 	if idx == nil {
-		return Resolution{Kind: Unresolved, Reason: ReasonMissingTypeInfo, Pos: id.Pos()}
+		return Resolution{Kind: Unresolved, Reason: ReasonMissingTypeInfo, Detail: skipReason, Pos: id.Pos()}
 	}
 	if res, ok := idx.idents[id.Pos()]; ok {
 		return res
@@ -620,9 +639,9 @@ func (p *Program) ResolveSelector(f *GoFile, sel *ast.SelectorExpr) Resolution {
 	if tp, ok := p.byFile[f]; ok {
 		return tp.ResolveSelector(sel)
 	}
-	idx := p.onDemandIndex(f)
+	idx, skipReason := p.onDemandIndex(f)
 	if idx == nil {
-		return Resolution{Kind: Unresolved, Reason: ReasonMissingTypeInfo, Pos: pos}
+		return Resolution{Kind: Unresolved, Reason: ReasonMissingTypeInfo, Detail: skipReason, Pos: pos}
 	}
 	if res, ok := idx.selectors[pos]; ok {
 		return res
@@ -643,14 +662,103 @@ func (p *Program) ResolveCall(f *GoFile, call *ast.CallExpr) Resolution {
 	if tp, ok := p.byFile[f]; ok {
 		return tp.ResolveCall(call)
 	}
-	idx := p.onDemandIndex(f)
+	idx, skipReason := p.onDemandIndex(f)
 	if idx == nil {
-		return Resolution{Kind: Unresolved, Reason: ReasonMissingTypeInfo, Pos: keyPos}
+		return Resolution{Kind: Unresolved, Reason: ReasonMissingTypeInfo, Detail: skipReason, Pos: keyPos}
 	}
 	if res, ok := idx.calls[keyPos]; ok {
 		return res
 	}
 	return Resolution{Kind: Unresolved, Reason: ReasonMissingTypeInfo, Pos: keyPos}
+}
+
+func (c *Corpus) resolveIdent(f *GoFile, id *ast.Ident) Resolution {
+	if id == nil {
+		return Resolution{Kind: NotAReference, NotRef: NotRefOther}
+	}
+	if c == nil || f == nil {
+		return Resolution{Kind: Unresolved, Reason: ReasonMissingTypeInfo, Pos: id.Pos()}
+	}
+	cov := c.Go().FileCoverage(f)
+	if cov == CoverageTypedUpFront {
+		return c.Types().ResolveIdent(f, id)
+	}
+	res := f.resolveIdentSyntactic(id)
+	if res.IsUnresolved() && cov == CoverageTypedOnDemand {
+		return c.Types().ResolveIdent(f, id)
+	}
+	return res
+}
+
+func (c *Corpus) resolveSelector(f *GoFile, sel *ast.SelectorExpr) Resolution {
+	if sel == nil {
+		return Resolution{Kind: NotAReference, NotRef: NotRefOther}
+	}
+	if c == nil || f == nil {
+		return Resolution{Kind: Unresolved, Reason: ReasonMissingTypeInfo, Pos: sel.Sel.Pos()}
+	}
+	cov := c.Go().FileCoverage(f)
+	if cov == CoverageTypedUpFront {
+		return c.Types().ResolveSelector(f, sel)
+	}
+	res := f.resolveSelectorSyntactic(sel)
+	if res.IsUnresolved() && cov == CoverageTypedOnDemand {
+		return c.Types().ResolveSelector(f, sel)
+	}
+	return res
+}
+
+func (c *Corpus) resolveCall(f *GoFile, call *ast.CallExpr) Resolution {
+	if call == nil {
+		return Resolution{Kind: NotAReference, NotRef: NotRefOther}
+	}
+	if c == nil || f == nil {
+		return Resolution{Kind: Unresolved, Reason: ReasonMissingTypeInfo, Pos: callKeyPos(call)}
+	}
+	cov := c.Go().FileCoverage(f)
+	if cov == CoverageTypedUpFront {
+		return c.Types().ResolveCall(f, call)
+	}
+	res := f.resolveCallSyntactic(call)
+	if res.IsUnresolved() && cov == CoverageTypedOnDemand {
+		return c.Types().ResolveCall(f, call)
+	}
+	return res
+}
+
+func (c *Corpus) resolvePackageRef(f *GoFile, expr ast.Expr, targetPkg, targetName string) Resolution {
+	if expr == nil {
+		return Resolution{Kind: NotAReference, NotRef: NotRefOther}
+	}
+	if c == nil || f == nil {
+		return Resolution{Kind: Unresolved, Reason: ReasonMissingTypeInfo, Pos: expr.Pos()}
+	}
+	resolveTyped := func() Resolution {
+		e := ast.Unparen(expr)
+		switch idx := e.(type) {
+		case *ast.IndexExpr:
+			e = ast.Unparen(idx.X)
+		case *ast.IndexListExpr:
+			e = ast.Unparen(idx.X)
+		}
+		switch x := e.(type) {
+		case *ast.SelectorExpr:
+			return c.Types().ResolveSelector(f, x)
+		case *ast.Ident:
+			return c.Types().ResolveIdent(f, x)
+		default:
+			return Resolution{Kind: NotAReference, NotRef: NotRefOther, Pos: e.Pos()}
+		}
+	}
+	cov := c.Go().FileCoverage(f)
+	if cov == CoverageTypedUpFront {
+		return resolveTyped()
+	}
+	res := f.resolvePackageRefSyntactic(expr, targetPkg, targetName)
+	if res.IsUnresolved() && cov == CoverageTypedOnDemand {
+		return resolveTyped()
+	}
+	return res
 }
 
 func indexCgoIdents(files []*ast.File, info *types.Info) map[*ast.Ident]bool {

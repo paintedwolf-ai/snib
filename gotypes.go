@@ -41,6 +41,7 @@ type Program struct {
 	listingErr  error
 	prodUnits   map[string]*onDemandUnit
 	fileToUnit  map[*GoFile]*onDemandUnit
+	skipReasons map[string]string
 }
 
 // PackageForFile returns the typed package owning f, if f is in the typed program.
@@ -103,21 +104,25 @@ func (c *Corpus) Types() *Program {
 }
 
 type listedPackage struct {
-	ImportPath string
-	Name       string
-	Dir        string
-	GoFiles    []string
-	CgoFiles   []string
-	Imports    []string
-	ImportMap  map[string]string
-	Export     string
-	Module     *struct{ Main bool }
-	ForTest    string
-	Error      *struct{ Err string }
+	ImportPath     string
+	Name           string
+	Dir            string
+	GoFiles        []string
+	CgoFiles       []string
+	TestGoFiles    []string
+	XTestGoFiles   []string
+	IgnoredGoFiles []string
+	Imports        []string
+	ImportMap      map[string]string
+	Export         string
+	Module         *struct{ Main bool }
+	ForTest        string
+	Error          *struct{ Err string }
 }
 
-func goListRaw(moduleDir string, env []string, args ...string) ([]listedPackage, error) {
-	cmd := exec.Command("go", append([]string{"list", "-e", "-json=ImportPath,Name,Dir,GoFiles,CgoFiles,Imports,ImportMap,Export,Module,ForTest,Error"}, args...)...)
+func goListRaw(moduleDir string, env []string, fields string, args ...string) ([]listedPackage, error) {
+	cmdArgs := append([]string{"list", "-e", "-json=" + fields}, args...)
+	cmd := exec.Command("go", cmdArgs...)
 	cmd.Dir = moduleDir
 	cmd.Env = append(append(os.Environ(), "PWD="+moduleDir), env...)
 	var stderr bytes.Buffer
@@ -140,8 +145,11 @@ func goListRaw(moduleDir string, env []string, args ...string) ([]listedPackage,
 	return pkgs, nil
 }
 
+const listMetaFields = "ImportPath,Name,Dir,GoFiles,CgoFiles,TestGoFiles,XTestGoFiles,IgnoredGoFiles,Imports,Module,Error"
+const fullListFields = "ImportPath,Name,Dir,GoFiles,CgoFiles,TestGoFiles,XTestGoFiles,IgnoredGoFiles,Imports,ImportMap,Export,Module,ForTest,Error"
+
 func goList(moduleDir string, env []string, args ...string) ([]listedPackage, error) {
-	pkgs, err := goListRaw(moduleDir, env, args...)
+	pkgs, err := goListRaw(moduleDir, env, fullListFields, args...)
 	if err != nil {
 		return nil, err
 	}
@@ -151,6 +159,10 @@ func goList(moduleDir string, env []string, args ...string) ([]listedPackage, er
 		}
 	}
 	return pkgs, nil
+}
+
+func goListNames(moduleDir string, env []string, importPaths []string) ([]listedPackage, error) {
+	return goListRaw(moduleDir, env, "ImportPath,Name,Error", importPaths...)
 }
 
 func listPatterns(moduleDir string, roots []string) []string {
@@ -175,32 +187,128 @@ func listPatterns(moduleDir string, roots []string) []string {
 	return patterns
 }
 
-func isExcludedDir(moduleDir, pkgDir string, excludes []string) bool {
-	if len(excludes) == 0 || pkgDir == "" {
+func isBuildConstraintOnlyError(pkg listedPackage) bool {
+	if pkg.Error == nil {
 		return false
 	}
-	dir, err := filepath.EvalSymlinks(pkgDir)
-	if err != nil {
-		dir = pkgDir
-	}
-	rel, err := filepath.Rel(moduleDir, dir)
-	if err != nil {
-		return false
-	}
-	rel = cleanRel(rel)
-	if rel == ".." || strings.HasPrefix(rel, "../") {
-		return false
-	}
-	for _, ex := range excludes {
+	return len(pkg.GoFiles) == 0 && len(pkg.CgoFiles) == 0 &&
+		(len(pkg.IgnoredGoFiles) > 0 || strings.Contains(pkg.Error.Err, "build constraints exclude all Go files"))
+}
+
+func isExcludedByTypeCheck(dir string, layout Layout) bool {
+	dir = strings.Trim(cleanRel(dir), "/")
+	for _, ex := range layout.excludeTypeCheck() {
 		ex = strings.Trim(cleanRel(ex), "/")
 		if ex == "" || ex == "." {
 			continue
 		}
-		if rel == ex || strings.HasPrefix(rel, ex+"/") {
+		if dir == ex || strings.HasPrefix(dir, ex+"/") {
 			return true
 		}
 	}
 	return false
+}
+
+func isListedPackageExcluded(moduleDir, module string, pkg listedPackage, layout Layout) bool {
+	if pkg.Dir != "" {
+		dir := pkg.Dir
+		if eval, err := filepath.EvalSymlinks(dir); err == nil {
+			dir = eval
+		}
+		if rel, err := filepath.Rel(moduleDir, dir); err == nil {
+			rel = cleanRel(rel)
+			if rel != ".." && !strings.HasPrefix(rel, "../") {
+				return isExcludedByTypeCheck(rel, layout)
+			}
+		}
+	}
+	srcPath := sourceImportPath(pkg.ImportPath)
+	if srcPath == module {
+		return isExcludedByTypeCheck(".", layout)
+	}
+	if strings.HasPrefix(srcPath, module+"/") {
+		return isExcludedByTypeCheck(strings.TrimPrefix(srcPath, module+"/"), layout)
+	}
+	return false
+}
+
+func isPackageUnderRoots(module, importPath string, roots []string) bool {
+	if len(roots) == 0 {
+		return false
+	}
+	var rel string
+	if importPath == module {
+		rel = "."
+	} else if strings.HasPrefix(importPath, module+"/") {
+		rel = strings.TrimPrefix(importPath, module+"/")
+	} else {
+		return false
+	}
+	for _, root := range roots {
+		r := strings.Trim(cleanRel(root), "/")
+		if r == "" || r == "." || rel == r || strings.HasPrefix(rel, r+"/") {
+			return true
+		}
+	}
+	return false
+}
+
+func (g *GoCorpus) listPackages() ([]listedPackage, error) {
+	g.listOnce.Do(func() {
+		allRoots := append(append([]string(nil), g.layout.goRoots()...), g.layout.sourceRoots()...)
+		patterns := listPatterns(g.ModuleDir, allRoots)
+		if len(patterns) == 0 {
+			g.listErr = errors.New("no Go roots found for listing")
+			return
+		}
+		g.listed, g.listErr = goListRaw(g.ModuleDir, g.layout.GoEnv, listMetaFields, append([]string{"-deps"}, patterns...)...)
+		if g.listErr == nil {
+			g.buildCoverageIndex()
+			g.listDone.Store(true)
+		}
+	})
+	return g.listed, g.listErr
+}
+
+func (g *GoCorpus) buildCoverageIndex() {
+	g.coverage = make(map[string]FileCoverage)
+	g.listedPkgNames = make(map[string]string, len(g.listed))
+	srcRoots := g.layout.sourceRoots()
+	for _, pkg := range g.listed {
+		if pkg.Error == nil && pkg.Name != "" {
+			g.listedPkgNames[pkg.ImportPath] = pkg.Name
+		}
+		isMain := (pkg.Module != nil && pkg.Module.Main) ||
+			pkg.ImportPath == g.Module ||
+			strings.HasPrefix(pkg.ImportPath, g.Module+"/")
+		if !isMain || isListedPackageExcluded(g.ModuleDir, g.Module, pkg, g.layout) {
+			continue
+		}
+		dir := pkg.Dir
+		if eval, err := filepath.EvalSymlinks(dir); err == nil {
+			dir = eval
+		}
+		prodCov := CoverageTypedOnDemand
+		if isPackageUnderRoots(g.Module, pkg.ImportPath, srcRoots) {
+			prodCov = CoverageTypedUpFront
+		}
+		for _, list := range [][]string{pkg.GoFiles, pkg.CgoFiles} {
+			for _, name := range list {
+				g.coverage[filepath.Join(dir, name)] = prodCov
+			}
+		}
+		for _, list := range [][]string{pkg.TestGoFiles, pkg.XTestGoFiles} {
+			for _, name := range list {
+				g.coverage[filepath.Join(dir, name)] = CoverageTypedOnDemand
+			}
+		}
+		for _, name := range pkg.IgnoredGoFiles {
+			p := filepath.Join(dir, name)
+			if _, ok := g.coverage[p]; !ok {
+				g.coverage[p] = CoverageBuildConstraint
+			}
+		}
+	}
 }
 
 func sourceImportPath(importPath string) string {
@@ -209,20 +317,25 @@ func sourceImportPath(importPath string) string {
 }
 
 func typeCheck(g *GoCorpus, layout Layout, onDemandUnits, onDemandChecks *atomic.Int64) (*Program, error) {
-	patterns := listPatterns(g.ModuleDir, layout.sourceRoots())
-	if len(patterns) == 0 {
-		return nil, errors.New("no source roots found for type-checking")
-	}
-	listed, err := goList(g.ModuleDir, layout.GoEnv, append([]string{"-deps"}, patterns...)...)
+	listed, err := g.listPackages()
 	if err != nil {
 		return nil, err
 	}
-	excludes := layout.excludeTypeCheck()
+	srcRoots := layout.sourceRoots()
 	var local []listedPackage
 	isLocal := map[string]bool{}
 	for _, pkg := range listed {
+		if pkg.Error != nil {
+			if isListedPackageExcluded(g.ModuleDir, g.Module, pkg, layout) ||
+				!isPackageUnderRoots(g.Module, pkg.ImportPath, srcRoots) ||
+				isBuildConstraintOnlyError(pkg) {
+				continue
+			}
+			return nil, fmt.Errorf("go list %s: %s", pkg.ImportPath, pkg.Error.Err)
+		}
 		if pkg.Module != nil && pkg.Module.Main {
-			if isExcludedDir(g.ModuleDir, pkg.Dir, excludes) {
+			if isListedPackageExcluded(g.ModuleDir, g.Module, pkg, layout) ||
+				!isPackageUnderRoots(g.Module, pkg.ImportPath, srcRoots) {
 				continue
 			}
 			if len(pkg.GoFiles) == 0 && len(pkg.CgoFiles) == 0 {
@@ -476,7 +589,7 @@ func (u *unitImporter) Import(path string) (*types.Package, error) {
 	return u.prog.imp.Import(resolved)
 }
 
-func (p *Program) onDemandIndex(f *GoFile) *onDemandFileIndex {
+func (p *Program) onDemandIndex(f *GoFile) (*onDemandFileIndex, string) {
 	p.listingOnce.Do(func() {
 		p.listingErr = p.loadOnDemandListing()
 	})
@@ -485,12 +598,25 @@ func (p *Program) onDemandIndex(f *GoFile) *onDemandFileIndex {
 	}
 	u, ok := p.fileToUnit[f]
 	if !ok {
-		return nil
+		return nil, p.skipReasonFor(f)
 	}
 	if err := u.check(p); err != nil {
 		panic(abort{fmt.Errorf("type-check %s: %w", u.name, err)})
 	}
-	return u.files[f]
+	return u.files[f], ""
+}
+
+func (p *Program) skipReasonFor(f *GoFile) string {
+	if f == nil {
+		return ""
+	}
+	if reason, ok := p.skipReasons[f.Path]; ok {
+		return reason
+	}
+	if reason, ok := p.skipReasons[filepath.Dir(f.Path)]; ok {
+		return reason
+	}
+	return ""
 }
 
 func (p *Program) ensureProdDemand(importPath string) (*types.Package, error) {
@@ -510,13 +636,14 @@ func (p *Program) loadOnDemandListing() error {
 	if len(patterns) == 0 {
 		return nil
 	}
-	listed, err := goListRaw(g.ModuleDir, p.layout.GoEnv, append([]string{"-test", "-deps"}, patterns...)...)
+	listed, err := goListRaw(g.ModuleDir, p.layout.GoEnv, fullListFields, append([]string{"-test", "-deps"}, patterns...)...)
 	if err != nil {
 		return err
 	}
 
 	p.prodUnits = map[string]*onDemandUnit{}
 	p.fileToUnit = map[*GoFile]*onDemandUnit{}
+	p.skipReasons = map[string]string{}
 
 	onDemandLocal := map[string]listedPackage{}
 	localFiles := map[string][]*GoFile{}
@@ -527,7 +654,7 @@ func (p *Program) loadOnDemandListing() error {
 		if pkg.Name == "main" && pkg.ForTest != "" && strings.HasSuffix(pkg.ImportPath, ".test") {
 			continue
 		}
-		if isExcludedDir(g.ModuleDir, pkg.Dir, p.layout.ExcludeTypeCheck) {
+		if isListedPackageExcluded(g.ModuleDir, g.Module, pkg, p.layout) {
 			continue
 		}
 		if pkg.ForTest == "" {
@@ -540,19 +667,30 @@ func (p *Program) loadOnDemandListing() error {
 		}
 		dir, err := filepath.EvalSymlinks(pkg.Dir)
 		if err != nil {
+			reason := fmt.Sprintf("package %s skipped: resolve directory %s: %v", pkg.ImportPath, pkg.Dir, err)
+			cleanDir := filepath.Clean(pkg.Dir)
+			p.skipReasons[cleanDir] = reason
+			for _, name := range append(append([]string(nil), pkg.GoFiles...), pkg.CgoFiles...) {
+				p.skipReasons[filepath.Join(cleanDir, name)] = reason
+			}
 			continue
 		}
 		var gfiles []*GoFile
-		allInCorpus := true
+		var missing string
 		for _, name := range append(append([]string(nil), pkg.GoFiles...), pkg.CgoFiles...) {
 			gf, ok := g.byPath[filepath.Join(dir, name)]
 			if !ok {
-				allInCorpus = false
+				missing = name
 				break
 			}
 			gfiles = append(gfiles, gf)
 		}
-		if !allInCorpus {
+		if missing != "" {
+			reason := fmt.Sprintf("package %s skipped: %s is not in the Go corpus", pkg.ImportPath, missing)
+			p.skipReasons[dir] = reason
+			for _, name := range append(append([]string(nil), pkg.GoFiles...), pkg.CgoFiles...) {
+				p.skipReasons[filepath.Join(dir, name)] = reason
+			}
 			continue
 		}
 		onDemandLocal[pkg.ImportPath] = pkg
@@ -651,9 +789,6 @@ func (u *onDemandUnit) check(p *Program) error {
 		if p.onDemandUnits != nil {
 			p.onDemandUnits.Add(1)
 		}
-		if p.onDemandChecks != nil {
-			p.onDemandChecks.Add(1)
-		}
 		if u.listErr != nil {
 			u.err = u.listErr
 			return
@@ -686,6 +821,9 @@ func (u *onDemandUnit) check(p *Program) error {
 				prog:      p,
 				unitPkgs:  unitPkgs,
 				importMap: pkg.ImportMap,
+			}
+			if p.onDemandChecks != nil {
+				p.onDemandChecks.Add(1)
 			}
 			typed, err := checkPackage(p.corpus, imp, pkg)
 			if err != nil {

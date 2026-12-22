@@ -180,6 +180,12 @@ func (c *Corpus) Stats() Stats {
 	}
 }
 
+// FileCoverage states whether f is covered by the type checker and why if it is
+// not.
+func (c *Corpus) FileCoverage(f *GoFile) FileCoverage {
+	return c.Go().FileCoverage(f)
+}
+
 // OnClose registers a cleanup function invoked by Close.
 func (c *Corpus) OnClose(fn func() error) {
 	if fn == nil {

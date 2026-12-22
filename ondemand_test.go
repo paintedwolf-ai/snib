@@ -2,6 +2,7 @@ package snib_test
 
 import (
 	"go/ast"
+	"strings"
 	"testing"
 
 	"github.com/paintedwolf-ai/snib"
@@ -212,9 +213,9 @@ func CallTarget() {
 		t.Errorf("ext dot Exit(1) = %+v, want resolved os.Exit", extDotCalls)
 	}
 
-	// All four test files belong to the same test target unit, checked once.
-	if stats := corpus.Stats(); stats.OnDemandUnits != 1 || stats.OnDemandChecks != 1 {
-		t.Fatalf("after one test unit: stats = %+v, want OnDemandUnits=1 OnDemandChecks=1", stats)
+	// All four test files belong to the same test target unit (2 listed packages: a [a.test] and a_test [a.test]).
+	if stats := corpus.Stats(); stats.OnDemandUnits != 1 || stats.OnDemandChecks != 2 {
+		t.Fatalf("after one test unit: stats = %+v, want OnDemandUnits=1 OnDemandChecks=2", stats)
 	}
 
 	// 5. Same Identity across production (internal/b), in-package test, and external test.
@@ -249,8 +250,8 @@ func CallTarget() {
 	if !cfgCalls[2].IsResolved() || cfgCalls[2].Object != wantTarget {
 		t.Errorf("config a.Target = %+v, want %v", cfgCalls[2], wantTarget)
 	}
-	if stats := corpus.Stats(); stats.OnDemandUnits != 2 || stats.OnDemandChecks != 2 {
-		t.Fatalf("after test unit + config unit: stats = %+v, want OnDemandUnits=2 OnDemandChecks=2", stats)
+	if stats := corpus.Stats(); stats.OnDemandUnits != 2 || stats.OnDemandChecks != 3 {
+		t.Fatalf("after test unit + config unit: stats = %+v, want OnDemandUnits=2 OnDemandChecks=3", stats)
 	}
 }
 
@@ -516,6 +517,172 @@ func TestBroken(t *testing.T) {
 		calls := findFileCallsInFunc(prog, tf, "TestApp")
 		if len(calls) != 1 || !calls[0].IsResolved() || !calls[0].Object.Is("example.com/fixture/test/helper", "Assert") {
 			t.Fatalf("TestApp calls = %+v, want resolved helper.Assert", calls)
+		}
+	})
+
+	t.Run("shared on-demand package and unit checked once across two rules and two importers", func(t *testing.T) {
+		layout := snib.Layout{
+			GoRoots:     []string{"."},
+			SourceRoots: []string{"internal"},
+		}
+		files := map[string]string{
+			"internal/a/a.go": "package a\n\nfunc A() {}\n",
+			"internal/b/b.go": "package b\n\nfunc B() {}\n",
+			"shared/s.go":     "package shared\n\nfunc Helper() {}\n",
+			"internal/a/a_test.go": `package a
+
+import (
+	"testing"
+	"example.com/fixture/shared"
+)
+
+func TestA(t *testing.T) {
+	_ = t
+	shared.Helper()
+}
+`,
+			"internal/b/b_test.go": `package b
+
+import (
+	"testing"
+	"example.com/fixture/shared"
+)
+
+func TestB(t *testing.T) {
+	_ = t
+	shared.Helper()
+}
+`,
+		}
+		corpus := snibtest.Fixture(t, layout, "", files)
+		defer corpus.Close()
+
+		checkTestFile := func(name, rel string) snib.Invariant {
+			return snib.Invariant{
+				Name:    name,
+				Anchors: []snib.Anchor{snib.Func("internal/a", "A")},
+				Check: func(r *snib.Run) {
+					prog := r.Types()
+					f := r.GoFile(rel)
+					found := 0
+					ast.Inspect(f.Syntax(), func(n ast.Node) bool {
+						if call, ok := n.(*ast.CallExpr); ok {
+							if res := prog.ResolveCall(f, call); res.IsResolved() && res.Object.Is("example.com/fixture/shared", "Helper") {
+								found++
+							}
+						}
+						return true
+					})
+					r.Expect(found, "shared.Helper call")
+				},
+			}
+		}
+
+		snibtest.Expect(t, snib.Evaluate(corpus, checkTestFile("rule-a-1", "internal/a/a_test.go")), snibtest.Passes, 0)
+		if stats := corpus.Stats(); stats.OnDemandUnits != 2 || stats.OnDemandChecks != 2 {
+			t.Fatalf("after first importer: stats = %+v, want OnDemandUnits=2 OnDemandChecks=2", stats)
+		}
+
+		snibtest.Expect(t, snib.Evaluate(corpus, checkTestFile("rule-a-2", "internal/a/a_test.go")), snibtest.Passes, 0)
+		if stats := corpus.Stats(); stats.OnDemandUnits != 2 || stats.OnDemandChecks != 2 {
+			t.Fatalf("after second rule on same file: stats = %+v, want OnDemandUnits=2 OnDemandChecks=2", stats)
+		}
+
+		snibtest.Expect(t, snib.Evaluate(corpus, checkTestFile("rule-b", "internal/b/b_test.go")), snibtest.Passes, 0)
+		if stats := corpus.Stats(); stats.OnDemandUnits != 3 || stats.OnDemandChecks != 3 {
+			t.Fatalf("after second importer: stats = %+v, want OnDemandUnits=3 OnDemandChecks=3", stats)
+		}
+	})
+
+	t.Run("default test exclusion agrees between FileCoverage and on-demand loader", func(t *testing.T) {
+		defaultLayout := snib.Layout{
+			GoRoots:     []string{"."},
+			SourceRoots: []string{"."},
+		}
+		files := map[string]string{
+			"internal/a/a.go": "package a\n\nfunc Ok() {}\n",
+			"test/ex/ex.go": `package ex
+
+import "os"
+
+func excluded() { os.Exit(1) }
+`,
+		}
+		corpus := snibtest.Fixture(t, defaultLayout, "", files)
+		defer corpus.Close()
+
+		g := corpus.Go()
+		exFile, ok := g.File("test/ex/ex.go")
+		if !ok {
+			t.Fatal("missing test/ex/ex.go")
+		}
+		if cov := g.FileCoverage(exFile); cov != snib.CoverageExcludedLayout {
+			t.Fatalf("FileCoverage(test/ex/ex.go) = %v, want CoverageExcludedLayout", cov)
+		}
+		prog := corpus.Types()
+		var calls []snib.Resolution
+		ast.Inspect(exFile.Syntax(), func(n ast.Node) bool {
+			if call, ok := n.(*ast.CallExpr); ok {
+				calls = append(calls, prog.ResolveCall(exFile, call))
+			}
+			return true
+		})
+		if len(calls) != 1 || !calls[0].IsUnresolved() || calls[0].Reason != snib.ReasonMissingTypeInfo {
+			t.Fatalf("excluded test/ex/ex.go call = %+v, want Unresolved(ReasonMissingTypeInfo)", calls)
+		}
+		if stats := corpus.Stats(); stats.OnDemandUnits != 0 || stats.OnDemandChecks != 0 {
+			t.Fatalf("excluded package must not be typed on demand: stats = %+v", stats)
+		}
+	})
+
+	t.Run("on-demand cgo test file exposes TypeErrors via Program.TypeErrors", func(t *testing.T) {
+		files := map[string]string{
+			"internal/cgotest/c.go": `package cgotest
+
+/*
+#include <stdlib.h>
+*/
+import "C"
+
+func Alloc() {
+	_ = C.malloc(1)
+}
+`,
+			"internal/cgotest/c_test.go": `package cgotest
+
+import "testing"
+
+func TestCgoErr(t *testing.T) {
+	_ = t
+	missing()
+}
+`,
+		}
+		corpus := snibtest.Fixture(t, rootLayout, "", files)
+		defer corpus.Close()
+
+		prog := corpus.Types()
+		tf, ok := corpus.Go().File("internal/cgotest/c_test.go")
+		if !ok {
+			t.Fatal("missing internal/cgotest/c_test.go")
+		}
+		calls := findFileCallsInFunc(prog, tf, "TestCgoErr")
+		if len(calls) != 1 || !calls[0].IsUnresolved() || calls[0].Reason != snib.ReasonCgoTypeError {
+			t.Fatalf("TestCgoErr calls = %+v, want Unresolved(ReasonCgoTypeError)", calls)
+		}
+		errs := prog.TypeErrors(tf)
+		if len(errs) == 0 {
+			t.Fatal("expected Program.TypeErrors on cgo test file, got none")
+		}
+		foundMissing := false
+		for _, msg := range errs {
+			if strings.Contains(msg, "undefined: missing") {
+				foundMissing = true
+				break
+			}
+		}
+		if !foundMissing {
+			t.Fatalf("Program.TypeErrors = %v, want entry mentioning undefined: missing", errs)
 		}
 	})
 }
