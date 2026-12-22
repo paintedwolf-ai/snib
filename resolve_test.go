@@ -670,40 +670,84 @@ func Normal() {}
 }
 
 func TestBuiltinAndShadow(t *testing.T) {
-	for _, path := range []string{"p.go", "p_test.go"} {
+	cases := map[string]string{
+		"append": "_ = append([]int{}, 1)", "cap": "_ = cap([]int{})",
+		"clear": "clear([]int{})", "close": "close(ch)", "complex": "_ = complex(1, 2)",
+		"copy": "_ = copy([]int{}, []int{})", "delete": "delete(map[int]int{}, 1)",
+		"imag": "_ = imag(1i)", "len": "_ = len(s)", "make": "_ = make([]int, 1)",
+		"max": "_ = max(1, 2)", "min": "_ = min(1, 2)", "new": "_ = new(int)",
+		"panic": "panic(s)", "print": "print(s)", "println": "println(s)",
+		"real": "_ = real(1i)", "recover": "_ = recover()",
+	}
+	var src strings.Builder
+	src.WriteString("package p\n")
+	for _, name := range types.Universe.Names() {
+		if _, ok := types.Universe.Lookup(name).(*types.Builtin); !ok {
+			continue
+		}
+		if cases[name] == "" {
+			t.Fatalf("missing builtin call for %s", name)
+		}
+		src.WriteString("func use_" + name + "(s string, ch chan int) {\n" + cases[name] + "\n" + name + " := func() {}\n" + name + "()\n}\n")
+	}
+	for _, path := range []string{"p.go", "p_test.go", "excluded/p.go"} {
 		t.Run(path, func(t *testing.T) {
-			c := snibtest.Fixture(t, snib.Layout{}, "", map[string]string{
+			c := snibtest.Fixture(t, snib.Layout{ExcludeTypeCheck: []string{"excluded"}}, "", map[string]string{
 				"base.go": "package p",
-				path: `package p
-func allocate() {
-	_ = new(int)
-	new := func(int) int { return 1 }
-	_ = new(2)
-}`,
+				path:      src.String(),
 			})
-			var calls, ids []snib.Resolution
-			result := snib.Evaluate(c, snib.Invariant{
-				Name:    "allocations",
-				Anchors: []snib.Anchor{snib.GoPath(path)},
-				Check: func(r *snib.Run) {
-					f := r.GoFile(path)
-					snib.CallExprs(f.Syntax(), func(call *ast.CallExpr) {
-						calls = append(calls, r.ResolveCall(f, call))
-						ids = append(ids, r.ResolveIdent(f, call.Fun.(*ast.Ident)))
+			var f *snib.GoFile
+			for _, file := range c.Go().Files() {
+				if file.Rel == path {
+					f = file
+				}
+			}
+			if f == nil {
+				t.Fatalf("missing %s", path)
+			}
+			count := 0
+			f.Funcs(func(fn *ast.FuncDecl) {
+				count++
+				name := strings.TrimPrefix(fn.Name.Name, "use_")
+				t.Run(name, func(t *testing.T) {
+					var calls, ids []snib.Resolution
+					result := snib.Evaluate(c, snib.Invariant{
+						Name:    "builtin-" + name,
+						Anchors: []snib.Anchor{snib.GoPath(path)},
+						Check: func(r *snib.Run) {
+							snib.CallExprs(fn.Body, func(call *ast.CallExpr) {
+								calls = append(calls, r.ResolveCall(f, call))
+								ids = append(ids, r.ResolveIdent(f, call.Fun.(*ast.Ident)))
+							})
+						},
 					})
-				},
+					excluded := path == "excluded/p.go"
+					if excluded {
+						snibtest.Expect(t, result, snibtest.Unresolved, 2)
+					} else {
+						snibtest.Expect(t, result, snibtest.Passes, 0)
+					}
+					for _, pair := range [][]snib.Resolution{calls, ids} {
+						if len(pair) != 2 {
+							t.Fatalf("got %v", pair)
+						}
+						if excluded {
+							if !pair[0].IsUnresolved() || !pair[1].IsUnresolved() {
+								t.Fatalf("without types: %v", pair)
+							}
+							continue
+						}
+						if got, ok := pair[0].Builtin(); !ok || got != name || !pair[0].IsNotReference() {
+							t.Fatalf("predeclared %s resolved as %v", name, pair[0])
+						}
+						if got, ok := pair[1].Builtin(); ok || got != "" || !pair[1].IsNotReference() {
+							t.Fatalf("shadow of %s resolved as %v", name, pair[1])
+						}
+					}
+				})
 			})
-			snibtest.Expect(t, result, snibtest.Passes, 0)
-			for _, pair := range [][]snib.Resolution{calls, ids} {
-				if len(pair) != 2 {
-					t.Fatalf("got %v", pair)
-				}
-				if name, ok := pair[0].Builtin(); !ok || name != "new" || !pair[0].IsNotReference() {
-					t.Fatalf("predeclared new resolved as %v", pair[0])
-				}
-				if name, ok := pair[1].Builtin(); ok || name != "" {
-					t.Fatalf("shadow resolved as builtin %q", name)
-				}
+			if count != len(cases) {
+				t.Fatalf("checked %d builtins, want %d", count, len(cases))
 			}
 		})
 	}
