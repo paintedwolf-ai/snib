@@ -824,4 +824,108 @@ func Run() int { return config.Value() }
 			t.Fatal("unimported extra outside SourceRoots should not be in up-front Program.Packages")
 		}
 	})
+
+	t.Run("test importing excluded main-module helper shares source-typed production types", func(t *testing.T) {
+		defaultLayout := snib.Layout{
+			SourceRoots: []string{"."},
+			GoEnv:       []string{"GOPROXY=off"},
+		}
+		files := map[string]string{
+			"internal/b/b.go": "package b\n\ntype T struct{}\n\nfunc Use(T) {}\n",
+			"test/helper/h.go": `package helper
+
+import "example.com/fixture/internal/b"
+
+func Mk() b.T { return b.T{} }
+`,
+			"internal/a/a.go": "package a\n\nfunc Ok() {}\n",
+			"internal/a/a_test.go": `package a
+
+import (
+	"testing"
+
+	"example.com/fixture/internal/b"
+	"example.com/fixture/test/helper"
+)
+
+func TestUseHelper(t *testing.T) {
+	_ = t
+	b.Use(helper.Mk())
+}
+`,
+			"internal/c/c.go": "package c\n\nfunc Ok() {}\n",
+			"internal/c/c_test.go": `package c
+
+import (
+	"testing"
+
+	"example.com/fixture/internal/b"
+	"example.com/fixture/test/helper"
+)
+
+func TestUseHelperToo(t *testing.T) {
+	_ = t
+	b.Use(helper.Mk())
+}
+`,
+		}
+		corpus := snibtest.Fixture(t, defaultLayout, "", files)
+		defer corpus.Close()
+
+		g := corpus.Go()
+		hFile, ok := g.File("test/helper/h.go")
+		if !ok {
+			t.Fatal("missing test/helper/h.go")
+		}
+		if cov := g.FileCoverage(hFile); cov != snib.CoverageExcludedLayout {
+			t.Fatalf("FileCoverage(test/helper/h.go) = %v, want CoverageExcludedLayout", cov)
+		}
+
+		prog := corpus.Types()
+		af, ok := g.File("internal/a/a_test.go")
+		if !ok {
+			t.Fatal("missing internal/a/a_test.go")
+		}
+		aCalls := findFileCallsInFunc(prog, af, "TestUseHelper")
+		if len(aCalls) != 2 ||
+			!aCalls[0].IsResolved() || aCalls[0].Object != (snib.Identity{Pkg: "example.com/fixture/internal/b", Name: "Use"}) ||
+			!aCalls[1].IsResolved() || aCalls[1].Object != (snib.Identity{Pkg: "example.com/fixture/test/helper", Name: "Mk"}) {
+			t.Fatalf("a_test.go calls = %+v, want [b.Use, helper.Mk]", aCalls)
+		}
+		// 2 checks: a [test] + test/helper (dependency only).
+		if stats := corpus.Stats(); stats.OnDemandChecks != 2 {
+			t.Fatalf("after first importer: stats = %+v, want OnDemandChecks=2", stats)
+		}
+
+		cf, ok := g.File("internal/c/c_test.go")
+		if !ok {
+			t.Fatal("missing internal/c/c_test.go")
+		}
+		cCalls := findFileCallsInFunc(prog, cf, "TestUseHelperToo")
+		if len(cCalls) != 2 ||
+			!cCalls[0].IsResolved() || cCalls[0].Object != (snib.Identity{Pkg: "example.com/fixture/internal/b", Name: "Use"}) ||
+			!cCalls[1].IsResolved() || cCalls[1].Object != (snib.Identity{Pkg: "example.com/fixture/test/helper", Name: "Mk"}) {
+			t.Fatalf("c_test.go calls = %+v, want [b.Use, helper.Mk]", cCalls)
+		}
+		// 3 checks total: test/helper was typed once and reused by c [test].
+		if stats := corpus.Stats(); stats.OnDemandChecks != 3 {
+			t.Fatalf("after second importer: stats = %+v, want OnDemandChecks=3", stats)
+		}
+
+		// Excluded helper file itself still gets no index and remains unresolved.
+		hCalls := findFileCallsInFunc(prog, hFile, "Mk")
+		if len(hCalls) != 0 {
+			t.Fatalf("expected 0 calls in Mk, got %+v", hCalls)
+		}
+		var hSels []snib.Resolution
+		ast.Inspect(hFile.Syntax(), func(n ast.Node) bool {
+			if sel, ok := n.(*ast.SelectorExpr); ok {
+				hSels = append(hSels, prog.ResolveSelector(hFile, sel))
+			}
+			return true
+		})
+		if len(hSels) == 0 || !hSels[0].IsUnresolved() || hSels[0].Reason != snib.ReasonMissingTypeInfo {
+			t.Fatalf("excluded h.go selector = %+v, want Unresolved(ReasonMissingTypeInfo)", hSels)
+		}
+	})
 }

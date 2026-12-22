@@ -681,6 +681,7 @@ func (p *Program) loadOnDemandListing() error {
 
 	onDemandLocal := map[string]listedPackage{}
 	localFiles := map[string][]*GoFile{}
+	depOnlyLocal := map[string]bool{}
 	for _, pkg := range listed {
 		if pkg.Module == nil || !pkg.Module.Main {
 			continue
@@ -688,7 +689,8 @@ func (p *Program) loadOnDemandListing() error {
 		if pkg.Name == "main" && pkg.ForTest != "" && strings.HasSuffix(pkg.ImportPath, ".test") {
 			continue
 		}
-		if isListedPackageExcluded(g.ModuleDir, g.Module, pkg, p.layout) {
+		excluded := isListedPackageExcluded(g.ModuleDir, g.Module, pkg, p.layout)
+		if excluded && pkg.ForTest != "" {
 			continue
 		}
 		if pkg.ForTest == "" {
@@ -701,11 +703,13 @@ func (p *Program) loadOnDemandListing() error {
 		}
 		dir, err := filepath.EvalSymlinks(pkg.Dir)
 		if err != nil {
-			reason := fmt.Sprintf("package %s skipped: resolve directory %s: %v", pkg.ImportPath, pkg.Dir, err)
-			cleanDir := filepath.Clean(pkg.Dir)
-			p.skipReasons[cleanDir] = reason
-			for _, name := range append(append([]string(nil), pkg.GoFiles...), pkg.CgoFiles...) {
-				p.skipReasons[filepath.Join(cleanDir, name)] = reason
+			if !excluded {
+				reason := fmt.Sprintf("package %s skipped: resolve directory %s: %v", pkg.ImportPath, pkg.Dir, err)
+				cleanDir := filepath.Clean(pkg.Dir)
+				p.skipReasons[cleanDir] = reason
+				for _, name := range append(append([]string(nil), pkg.GoFiles...), pkg.CgoFiles...) {
+					p.skipReasons[filepath.Join(cleanDir, name)] = reason
+				}
 			}
 			continue
 		}
@@ -720,15 +724,20 @@ func (p *Program) loadOnDemandListing() error {
 			gfiles = append(gfiles, gf)
 		}
 		if missing != "" {
-			reason := fmt.Sprintf("package %s skipped: %s is not in the Go corpus", pkg.ImportPath, missing)
-			p.skipReasons[dir] = reason
-			for _, name := range append(append([]string(nil), pkg.GoFiles...), pkg.CgoFiles...) {
-				p.skipReasons[filepath.Join(dir, name)] = reason
+			if !excluded {
+				reason := fmt.Sprintf("package %s skipped: %s is not in the Go corpus", pkg.ImportPath, missing)
+				p.skipReasons[dir] = reason
+				for _, name := range append(append([]string(nil), pkg.GoFiles...), pkg.CgoFiles...) {
+					p.skipReasons[filepath.Join(dir, name)] = reason
+				}
 			}
 			continue
 		}
 		onDemandLocal[pkg.ImportPath] = pkg
 		localFiles[pkg.ImportPath] = gfiles
+		if excluded {
+			depOnlyLocal[pkg.ImportPath] = true
+		}
 	}
 
 	newExternal := map[string]bool{}
@@ -814,10 +823,12 @@ func (p *Program) loadOnDemandListing() error {
 			} else if err := findExtErr(pkg.Imports); err != nil {
 				u.listErr = err
 			}
-			for _, gf := range gfiles {
-				if p.byFile[gf] == nil {
-					u.ownedFiles[gf] = true
-					p.fileToUnit[gf] = u
+			if !depOnlyLocal[pkg.ImportPath] {
+				for _, gf := range gfiles {
+					if p.byFile[gf] == nil {
+						u.ownedFiles[gf] = true
+						p.fileToUnit[gf] = u
+					}
 				}
 			}
 			p.prodUnits[pkg.ImportPath] = u
