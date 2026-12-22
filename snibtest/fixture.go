@@ -12,9 +12,9 @@ import (
 	"github.com/paintedwolf-ai/snib"
 )
 
-// DefaultModule is the go.mod written by Fixture when no module header is
+// defaultModule is the go.mod written by Fixture when no module header is
 // supplied and files does not provide go.mod.
-const DefaultModule = "module example.com/fixture\n\ngo 1.23.0\n"
+const defaultModule = "module example.com/fixture\n\ngo 1.23.0\n"
 
 // Fixture writes a repository tree, keyed by repository-relative path, and
 // returns a corpus over it using layout. go.mod is added inside the module
@@ -26,7 +26,7 @@ func Fixture(t *testing.T, layout snib.Layout, moduleHeader string, files map[st
 	root := t.TempDir()
 	files = With(files, nil)
 	if moduleHeader == "" {
-		moduleHeader = DefaultModule
+		moduleHeader = defaultModule
 	}
 	modPrefix := ""
 	if layout.ModuleSubdir != "" && layout.ModuleSubdir != "." {
@@ -102,7 +102,7 @@ type Outcome int
 const (
 	Passes Outcome = iota
 	Violates
-	Unresolved
+	unresolved
 	MissesAnchor
 	StaleExemption
 	Fails
@@ -155,7 +155,7 @@ func Expect(t *testing.T, res snib.Result, want Outcome, count int) {
 	case len(res.StaleExemptions) > 0:
 		got = StaleExemption
 	case len(res.Unresolved) > 0:
-		got = Unresolved
+		got = unresolved
 	case len(res.Violations) > 0:
 		got = Violates
 	}
@@ -165,7 +165,7 @@ func Expect(t *testing.T, res snib.Result, want Outcome, count int) {
 	if want == Violates && count > 0 && len(res.Violations) != count {
 		t.Fatalf("%d violations, want %d:\n%s", len(res.Violations), count, res)
 	}
-	if want == Unresolved && count > 0 && len(res.Unresolved) != count {
+	if want == unresolved && count > 0 && len(res.Unresolved) != count {
 		t.Fatalf("%d unresolved references, want %d:\n%s", len(res.Unresolved), count, res)
 	}
 }

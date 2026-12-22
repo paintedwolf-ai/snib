@@ -68,7 +68,7 @@ func check(runtime string) {
 								key, status := r.StringValue(f, r.Argument(c, 0), dynamic)
 								got = append(got, answer{key, status})
 								if status == snib.StringConstant && (key == "PATH" || strict && key != "HOME") {
-									r.ReportKey(f.Site(c.Pos()), c.Pos(), "forbidden key")
+									r.ReportAt(c.Pos(), f.Site(c.Pos()), "forbidden key")
 								}
 							}, snib.Identity{Pkg: "os", Name: "Getenv"})
 						}
@@ -78,7 +78,7 @@ func check(runtime string) {
 						if !slices.Equal(got, []answer{{"", snib.StringUnresolved}}) {
 							t.Fatal(got)
 						}
-						snibtest.Expect(t, res, snibtest.Unresolved, 1)
+						expectUnresolved(t, res, 1)
 						snibtest.ExpectSite(t, res.Unresolved, file, 5, "")
 						if len(res.Violations) != 0 {
 							t.Fatal(res)

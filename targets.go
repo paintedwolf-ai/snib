@@ -118,8 +118,8 @@ func (r *Run) targetDeclaration(g *GoCorpus, id Identity) (TargetReason, Identit
 		if !needsTypes {
 			continue
 		}
-		p, ok := r.Types().PackageForFile(d.file)
-		if !ok || len(p.TypeErrors()) != 0 {
+		p, ok := r.Types().packageForFile(d.file)
+		if !ok || len(p.typeErrors()) != 0 {
 			reason = TargetUnknown
 			continue
 		}

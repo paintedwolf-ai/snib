@@ -9,18 +9,18 @@ import (
 	"github.com/paintedwolf-ai/snib/snibtest"
 )
 
-func evalOnFile(t *testing.T, files map[string]string, target string, check func(r *snib.Run, f *snib.GoFile)) (snib.Result, snib.FileCoverage) {
+func evalOnFile(t *testing.T, files map[string]string, target string, check func(r *snib.Run, f *snib.GoFile)) (snib.Result, snib.FileCoverageForTest) {
 	t.Helper()
 	corpus := snibtest.Fixture(t, rootLayout, "", files)
 	defer corpus.Close()
-	var cov snib.FileCoverage
+	var cov snib.FileCoverageForTest
 	rule := snib.Invariant{
 		Name:    "check",
 		Claim:   "Platform declarations must identify the same subject for every supported build.",
 		Anchors: []snib.Anchor{snib.GoPath("internal/a/a.go")},
 		Check: func(r *snib.Run) {
 			f := r.GoFile(target)
-			cov = f.Coverage()
+			cov = f.CoverageForTest()
 			check(r, f)
 		},
 	}
@@ -58,34 +58,34 @@ func NAME() {
 	exitID := snib.Identity{Pkg: "example.com/fixture/internal/sys", Name: "Exit"}
 	for _, tc := range []struct {
 		target      string
-		wantCov     snib.FileCoverage
+		wantCov     snib.FileCoverageForTest
 		wantCall    bool
-		wantValKind snib.ObjectKind
+		wantValKind snib.ObjectKindForTest
 		wantSep     string
 		wantSepOK   bool
 		wantUnres   bool
 	}{
 		{
 			target:      "internal/a/a.go",
-			wantCov:     snib.CoverageTypedUpFront,
+			wantCov:     snib.CoverageTypedUpFrontForTest,
 			wantCall:    true,
-			wantValKind: snib.ObjFunc,
+			wantValKind: snib.ObjFuncForTest,
 			wantSep:     "/",
 			wantSepOK:   true,
 		},
 		{
 			target:      "internal/a/a_test.go",
-			wantCov:     snib.CoverageTypedOnDemand,
+			wantCov:     snib.CoverageTypedOnDemandForTest,
 			wantCall:    true,
-			wantValKind: snib.ObjUnknown,
+			wantValKind: snib.ObjUnknownForTest,
 			wantSep:     "/",
 			wantSepOK:   true,
 		},
 		{
 			target:      "internal/a/a_plan9.go",
-			wantCov:     snib.CoverageBuildConstraint,
+			wantCov:     snib.CoverageBuildConstraintForTest,
 			wantCall:    false,
-			wantValKind: snib.ObjUnknown,
+			wantValKind: snib.ObjUnknownForTest,
 			wantSep:     "",
 			wantSepOK:   false,
 			wantUnres:   true,
@@ -95,26 +95,31 @@ func NAME() {
 			var (
 				sawCall   bool
 				sawVal    bool
-				valKind   snib.ObjectKind
+				valKind   snib.ObjectKindForTest
 				sepVal    string
 				sepOK     bool
 				joinedVal string
 				joinedOK  bool
 				sawInt    bool
 				sawTrue   bool
-				intKind   snib.ObjectKind
-				trueKind  snib.ObjectKind
+				intKind   snib.ObjectKindForTest
+				trueKind  snib.ObjectKindForTest
 				unresInt  bool
 				unresTrue bool
 			)
 			res, cov := evalOnFile(t, files, tc.target, func(r *snib.Run, f *snib.GoFile) {
-				r.Calls(f, f.Syntax(), func(_ *ast.CallExpr, id snib.Identity) {
+				snib.CallExprs(f.Syntax(), func(call *ast.CallExpr) {
+					result := r.ResolveCall(f, call)
+					if !result.IsResolved() {
+						return
+					}
+					id := result.Object
 					if id == exitID {
 						sawCall = true
 					}
 				})
 				r.RefsTo(f, f.Syntax(), func(ref snib.Reference) {
-					if ref.Use == snib.RefValue && ref.Object == exitID {
+					if ref.Use == snib.RefValueForTest && ref.Object == exitID {
 						sawVal = true
 						valKind = ref.ObjKind
 					}
@@ -136,7 +141,7 @@ func NAME() {
 					}
 					return true
 				})
-				r.References(f, f.Syntax(), func(ref snib.Reference) {
+				r.ReferencesForTest(f, f.Syntax(), func(ref snib.Reference) {
 					if ref.Object == (snib.Identity{Name: "int"}) {
 						sawInt = true
 						intKind = ref.ObjKind
@@ -171,7 +176,7 @@ func NAME() {
 			if !sawInt || intKind != snib.ObjType {
 				t.Errorf("int reference = (seen=%v, kind=%v), want (true, ObjType)", sawInt, intKind)
 			}
-			if !sawTrue || trueKind != snib.ObjConst {
+			if !sawTrue || trueKind != snib.ObjConstForTest {
 				t.Errorf("true reference = (seen=%v, kind=%v), want (true, ObjConst)", sawTrue, trueKind)
 			}
 			for _, u := range res.Unresolved {
@@ -385,7 +390,7 @@ func TestIgnoredMainBesideLibrary(t *testing.T) {
 	if len(res.Unresolved) > 0 {
 		t.Fatalf("unexpected unresolved: %v", res.Unresolved)
 	}
-	if !sawRef || gotRef.Use != snib.RefCall || gotRef.ObjKind != snib.ObjFunc {
+	if !sawRef || gotRef.Use != snib.RefCall || gotRef.ObjKind != snib.ObjFuncForTest {
 		t.Errorf("RefsTo(sys.Exit) = (seen=%v, use=%v, kind=%v), want (true, call, func)", sawRef, gotRef.Use, gotRef.ObjKind)
 	}
 	if !gotOK || gotSep != "/" {
@@ -471,10 +476,10 @@ func cgoPtr() *C.char { return nil }
 	}
 	for _, tc := range []struct {
 		target string
-		want   snib.FileCoverage
+		want   snib.FileCoverageForTest
 	}{
-		{"internal/a/a.go", snib.CoverageTypedUpFront},
-		{"internal/a/a_test.go", snib.CoverageTypedOnDemand},
+		{"internal/a/a.go", snib.CoverageTypedUpFrontForTest},
+		{"internal/a/a_test.go", snib.CoverageTypedOnDemandForTest},
 	} {
 		t.Run(tc.target, func(t *testing.T) {
 			corpus := snibtest.Fixture(t, rootLayout, "", files)
@@ -489,7 +494,7 @@ func cgoPtr() *C.char { return nil }
 				Anchors: []snib.Anchor{snib.GoPath("internal/a/a.go")},
 				Check: func(r *snib.Run) {
 					f := r.GoFile(tc.target)
-					if got := f.Coverage(); got != tc.want {
+					if got := f.CoverageForTest(); got != tc.want {
 						t.Fatalf("coverage = %v, want %v", got, tc.want)
 					}
 					ast.Inspect(f.Syntax(), func(n ast.Node) bool {
@@ -536,7 +541,7 @@ func cgoPtr() *C.char { return nil }
 			if cOK || cVal != "" {
 				t.Errorf("missingConst: got (%q, %v), want (\"\", false)", cVal, cOK)
 			}
-			if len(resCgo.Unresolved) != 1 || resCgo.Unresolved[0].Reason != snib.ReasonCgoTypeError {
+			if len(resCgo.Unresolved) != 1 || resCgo.Unresolved[0].Reason != snib.ReasonCgoTypeErrorForTest {
 				t.Errorf("missingConst unresolved = %v, want 1 ReasonCgoTypeError", resCgo.Unresolved)
 			}
 		})
@@ -650,7 +655,12 @@ func TestOutsideDirPkgNeighbours(t *testing.T) {
 			sepOK   bool
 		)
 		res, _ := evalOnFile(t, files, "internal/a/a_plan9.go", func(r *snib.Run, f *snib.GoFile) {
-			r.Calls(f, f.Syntax(), func(_ *ast.CallExpr, id snib.Identity) {
+			snib.CallExprs(f.Syntax(), func(call *ast.CallExpr) {
+				result := r.ResolveCall(f, call)
+				if !result.IsResolved() {
+					return
+				}
+				id := result.Object
 				if id == exitID {
 					sawCall = true
 				}

@@ -10,13 +10,13 @@ func TestInputSites(t *testing.T) {
 	const path = "config/list"
 	c := Fixture(t, snib.Layout{}, "", map[string]string{path: "alpha\nbeta\n", "p.go": "package p"})
 	for _, tc := range []struct {
-		key   string
-		keyed bool
-		want  Outcome
+		key     string
+		outside bool
+		want    Outcome
 	}{
-		{"beta", true, Violates},
-		{"", true, Fails},
-		{"", false, Violates},
+		{"beta", false, Violates},
+		{" ", false, Fails},
+		{"beta", true, Fails},
 	} {
 		res := snib.Evaluate(c, snib.Invariant{
 			Name:    "package",
@@ -24,11 +24,10 @@ func TestInputSites(t *testing.T) {
 			Anchors: []snib.Anchor{snib.GoPath("p.go")},
 			Check: func(r *snib.Run) {
 				pos := r.GoFile("p.go").Syntax().Name.Pos()
-				if tc.keyed {
-					r.ReportKey(tc.key, pos, "invalid package")
-				} else {
-					r.ReportAt(pos, "invalid package")
+				if tc.outside {
+					pos += 1000000
 				}
+				r.ReportAt(pos, tc.key, "invalid package")
 			},
 		})
 		Expect(t, res, tc.want, 1)
@@ -93,4 +92,26 @@ func TestSummaryCoverage(t *testing.T) {
 	if len(rules.missing()) != 0 {
 		t.Fatal("missing input did not count")
 	}
+}
+
+func TestUnresolvedOutcome(t *testing.T) {
+	t.Parallel()
+
+	if got := unresolved.String(); got != "has unresolved references" {
+		t.Fatalf("unresolved.String() = %q, want %q", got, "has unresolved references")
+	}
+
+	res := snib.Result{
+		Violations: []snib.Finding{{File: "a.go", Line: 1, Key: "k", Message: "v"}},
+		Unresolved: []snib.Finding{
+			{File: "b.go", Line: 4},
+			{File: "b.go", Line: 7},
+		},
+	}
+	Expect(t, res, unresolved, 2)
+	ExpectSite(t, res.Unresolved, "b.go", 4, "")
+	ExpectSites(t, res.Unresolved, []snib.Finding{
+		{File: "b.go", Line: 4},
+		{File: "b.go", Line: 7},
+	})
 }

@@ -45,18 +45,18 @@ const (
 	declMember
 )
 
-func (k declKind) objKind() ObjectKind {
+func (k declKind) objKind() objectKind {
 	switch k {
 	case declFunc:
-		return ObjFunc
+		return objFunc
 	case declType:
 		return ObjType
 	case declVar:
-		return ObjVar
+		return objVar
 	case declConst:
-		return ObjConst
+		return objConst
 	default:
-		return ObjUnknown
+		return objUnknown
 	}
 }
 
@@ -82,7 +82,7 @@ type indexedDecl struct {
 type GoFile struct {
 	Rel     string
 	Dir     string
-	Path    string
+	path    string
 	Pkg     string
 	PkgName string
 	IsTest  bool
@@ -129,7 +129,7 @@ type GoCorpus struct {
 	listed         []listedPackage
 	listErr        error
 	listDone       atomic.Bool
-	coverage       map[string]FileCoverage
+	coverage       map[string]fileCoverage
 	listedPkgNames map[string]string
 
 	extListOnce sync.Once
@@ -138,8 +138,8 @@ type GoCorpus struct {
 	extNameErrs map[string]error
 }
 
-// Declaration is one top-level declaration, a method, or a struct field.
-type Declaration struct {
+// declaration is one top-level declaration, a method, or a struct field.
+type declaration struct {
 	File *GoFile
 	Node ast.Node
 	Pos  token.Pos
@@ -266,7 +266,7 @@ func parseGo(moduleDir string, layout Layout, fixture bool) (*GoCorpus, error) {
 	dirConflict := map[string]bool{}
 	for _, f := range g.files {
 		g.byRel[f.Rel] = f
-		g.byPath[f.Path] = f
+		g.byPath[f.path] = f
 		if !f.IsTest && !f.ignoreOnly {
 			if f.PkgName == "main" {
 				mainPkgs[f.Pkg] = true
@@ -371,7 +371,7 @@ func (g *GoCorpus) indexFile(abs string) (*GoFile, []indexedDecl, error) {
 	f := &GoFile{
 		Rel:        rel,
 		Dir:        dir,
-		Path:       abs,
+		path:       abs,
 		Pkg:        pkgPath,
 		PkgName:    file.Name.Name,
 		IsTest:     strings.HasSuffix(rel, "_test.go"),
@@ -447,7 +447,7 @@ func extractDecls(file *ast.File) []indexedDecl {
 						var constStr string
 						var hasConstStr bool
 						if i < len(s.Values) {
-							constStr, hasConstStr = StringLit(s.Values[i])
+							constStr, hasConstStr = LiteralString(s.Values[i])
 						}
 						out = append(out, indexedDecl{
 							name:        name.Name,
@@ -506,7 +506,7 @@ func findDeclInAST(file *ast.File, want string) (ast.Node, token.Pos, bool) {
 }
 
 func (f *GoFile) readVerifiedSource() ([]byte, error) {
-	src, err := os.ReadFile(f.Path)
+	src, err := os.ReadFile(f.path)
 	if err != nil {
 		return nil, fmt.Errorf("read %s: %w", f.Rel, err)
 	}
@@ -532,7 +532,7 @@ func (f *GoFile) Syntax() *ast.File {
 	}
 	var file *ast.File
 	if f.tokenFile == nil {
-		file, err = parser.ParseFile(f.corpus.Fset, f.Path, src, parser.ParseComments|parser.SkipObjectResolution)
+		file, err = parser.ParseFile(f.corpus.Fset, f.path, src, parser.ParseComments|parser.SkipObjectResolution)
 		if err != nil {
 			panic(abort{fmt.Errorf("parse %s: %w", f.Rel, err)})
 		}
@@ -542,7 +542,7 @@ func (f *GoFile) Syntax() *ast.File {
 		if base := f.tokenFile.Base(); base > 1 {
 			tmpFset.AddFile("", 1, base-2)
 		}
-		file, err = parser.ParseFile(tmpFset, f.Path, src, parser.ParseComments|parser.SkipObjectResolution)
+		file, err = parser.ParseFile(tmpFset, f.path, src, parser.ParseComments|parser.SkipObjectResolution)
 		if err != nil {
 			panic(abort{fmt.Errorf("parse %s: %w", f.Rel, err)})
 		}
@@ -629,7 +629,7 @@ func (g *GoCorpus) fileLine(pos token.Pos) (string, int) {
 }
 
 // File returns the file at a module-relative path, if indexed.
-func (g *GoCorpus) File(rel string) (*GoFile, bool) {
+func (g *GoCorpus) file(rel string) (*GoFile, bool) {
 	f, ok := g.byRel[cleanRel(rel)]
 	return f, ok
 }
@@ -730,14 +730,14 @@ func agreedConstString(entries []declEntry) (string, bool) {
 	return first.constStr, true
 }
 
-// HasDecl reports whether a production declaration exists without parsing its AST.
-func (g *GoCorpus) HasDecl(pkg, name string) bool {
+// hasDecl reports whether a production declaration exists without parsing its AST.
+func (g *GoCorpus) hasDecl(pkg, name string) bool {
 	return len(g.decls[pkg+"."+name]) > 0
 }
 
-// HasFunc reports whether a production function or method with a body exists
+// hasFunc reports whether a production function or method with a body exists
 // without parsing its AST.
-func (g *GoCorpus) HasFunc(pkg, name string) bool {
+func (g *GoCorpus) hasFunc(pkg, name string) bool {
 	for _, d := range g.decls[pkg+"."+name] {
 		if d.kind == declFunc && d.hasBody {
 			return true
@@ -748,24 +748,24 @@ func (g *GoCorpus) HasFunc(pkg, name string) bool {
 
 // Decl looks up a production declaration by import path and name, parsing only
 // the declaring file on demand. Methods and fields are named Type.Member.
-func (g *GoCorpus) Decl(pkg, name string) (Declaration, bool) {
+func (g *GoCorpus) decl(pkg, name string) (declaration, bool) {
 	entries := g.decls[pkg+"."+name]
 	if len(entries) == 0 {
-		return Declaration{}, false
+		return declaration{}, false
 	}
 	for _, entry := range entries {
 		if entry.kind == declFunc && entry.hasBody {
 			if node, pos, found := findDeclInAST(entry.file.Syntax(), name); found {
-				return Declaration{File: entry.file, Node: node, Pos: pos}, true
+				return declaration{File: entry.file, Node: node, Pos: pos}, true
 			}
 		}
 	}
 	entry := entries[0]
 	node, pos, found := findDeclInAST(entry.file.Syntax(), name)
 	if !found {
-		return Declaration{}, false
+		return declaration{}, false
 	}
-	return Declaration{File: entry.file, Node: node, Pos: pos}, true
+	return declaration{File: entry.file, Node: node, Pos: pos}, true
 }
 
 func indexMembers(s *ast.TypeSpec, add func(string, token.Pos)) {
@@ -937,35 +937,35 @@ func (g *GoCorpus) loadExternalPkgNames() (map[string]string, error) {
 	return names, nil
 }
 
-// FileCoverage states whether f is covered by the type checker and why if it is
+// fileCoverage states whether f is covered by the type checker and why if it is
 // not. A toolchain listing failure ends the check.
-func (g *GoCorpus) FileCoverage(f *GoFile) FileCoverage {
+func (g *GoCorpus) fileCoverage(f *GoFile) fileCoverage {
 	if f == nil {
-		return CoverageNotListed
+		return coverageNotListed
 	}
 	if isExcludedByTypeCheck(f.Dir, g.layout) {
-		return CoverageExcludedLayout
+		return coverageExcludedLayout
 	}
 	if _, err := g.listPackages(); err != nil {
 		panic(abort{fmt.Errorf("list Go packages for coverage: %w", err)})
 	}
-	if cov, ok := g.coverage[f.Path]; ok {
+	if cov, ok := g.coverage[f.path]; ok {
 		return cov
 	}
-	return CoverageNotListed
+	return coverageNotListed
 }
 
-// Coverage states whether f is covered by the type checker and why if it is not.
-func (f *GoFile) Coverage() FileCoverage {
+// coverage states whether f is covered by the type checker and why if it is not.
+func (f *GoFile) coverage() fileCoverage {
 	if f == nil || f.corpus == nil {
-		return CoverageNotListed
+		return coverageNotListed
 	}
-	return f.corpus.FileCoverage(f)
+	return f.corpus.fileCoverage(f)
 }
 
 // ImportPath returns the path a local package name refers to in f, determined
 // from explicit aliases, indexed module package clauses, and toolchain listings.
-func (f *GoFile) ImportPath(name string) (string, bool) {
+func (f *GoFile) importPath(name string) (string, bool) {
 	imports, _ := f.resolvedImports()
 	p, ok := imports[name]
 	return p, ok

@@ -15,9 +15,9 @@ func forbid(name string) snib.Invariant {
 		Claim:   "The named package is forbidden to keep imports within the boundary.",
 		Anchors: []snib.Anchor{snib.GoPath("p.go")},
 		Check: func(r *snib.Run) {
-			f, _ := r.Go().File("p.go")
+			f := r.GoFile("p.go")
 			if f.Syntax().Name.Name == "bad" {
-				r.ReportKey(name, f.Syntax().Name.Pos(), "forbidden package")
+				r.ReportAt(f.Syntax().Name.Pos(), name, "forbidden package")
 			}
 		},
 	}
@@ -104,9 +104,9 @@ func TestExternalTargetCoverage(t *testing.T) {
 			Name: "no-exit", Anchors: []snib.Anchor{snib.GoPath("p.go")},
 			Claim: "Libraries cannot exit the process because callers control shutdown.",
 			Check: func(r *snib.Run) {
-				f, _ := r.Go().File("p.go")
+				f := r.GoFile("p.go")
 				r.RefsTo(f, f.Syntax(), func(ref snib.Reference) {
-					r.ReportKey("exit", ref.Pos, "forbidden exit")
+					r.ReportAt(ref.Pos, "exit", "forbidden exit")
 				}, snib.Identity{Pkg: "os", Name: target})
 			},
 		}}}

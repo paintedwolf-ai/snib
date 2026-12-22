@@ -42,30 +42,30 @@ func TestRecordUnresolvedSameLineAndDedup(t *testing.T) {
 			_ = r.Exempt(f.Site(pos1))
 
 			detail := r.ModuleDir() + "/internal/a/a.go:3: missing info"
-			r.recordUnresolved(Resolution{
-				Kind:   Unresolved,
-				Reason: ReasonTypesRequired,
-				Detail: detail,
-				Pos:    pos1,
+			r.recordUnresolved(resolution{
+				Kind:   unresolved,
+				reason: reasonTypesRequired,
+				detail: detail,
+				pos:    pos1,
 			})
 			// Duplicate (pos1, ReasonTypesRequired) must deduplicate.
-			r.recordUnresolved(Resolution{
-				Kind:   Unresolved,
-				Reason: ReasonTypesRequired,
-				Detail: detail,
-				Pos:    pos1,
+			r.recordUnresolved(resolution{
+				Kind:   unresolved,
+				reason: reasonTypesRequired,
+				detail: detail,
+				pos:    pos1,
 			})
 			// Second distinct token.Pos on the same line must be kept.
-			r.recordUnresolved(Resolution{
-				Kind:   Unresolved,
-				Reason: ReasonTypesRequired,
-				Pos:    pos2,
+			r.recordUnresolved(resolution{
+				Kind:   unresolved,
+				reason: reasonTypesRequired,
+				pos:    pos2,
 			})
 			// Non-unresolved resolution is ignored.
-			r.recordUnresolved(Resolution{
+			r.recordUnresolved(resolution{
 				Kind:   NotAReference,
-				NotRef: NotRefLocal,
-				Pos:    pos1,
+				NotRef: notRefLocal,
+				pos:    pos1,
 			})
 		},
 	}
@@ -87,8 +87,8 @@ func TestRecordUnresolvedSameLineAndDedup(t *testing.T) {
 		t.Fatalf("got %d unresolved findings, want 2:\n%s", len(res.Unresolved), res)
 	}
 	for i, got := range res.Unresolved {
-		if got.File != "internal/a/a.go" || got.Line != 3 || got.Reason != ReasonTypesRequired {
-			t.Fatalf("unresolved[%d] = %+v, want internal/a/a.go:3 (%v)", i, got, ReasonTypesRequired)
+		if got.File != "internal/a/a.go" || got.Line != 3 || got.Reason != reasonTypesRequired {
+			t.Fatalf("unresolved[%d] = %+v, want internal/a/a.go:3 (%v)", i, got, reasonTypesRequired)
 		}
 	}
 	if res.Unresolved[0].pos == res.Unresolved[1].pos {
@@ -131,10 +131,10 @@ func TestRunPartPropagatesUnresolvedBothOrders(t *testing.T) {
 						}
 						return true
 					})
-					rec.recordUnresolved(Resolution{
-						Kind:   Unresolved,
-						Reason: ReasonDotImport,
-						Pos:    fnPos,
+					rec.recordUnresolved(resolution{
+						Kind:   unresolved,
+						reason: reasonDotImport,
+						pos:    fnPos,
 					})
 					return "built", nil
 				})
@@ -181,8 +181,8 @@ func TestRunPartPropagatesUnresolvedBothOrders(t *testing.T) {
 					t.Fatalf("%s: got %d unresolved, want 1:\n%s", rule.Name, len(res.Unresolved), res)
 				}
 				u := res.Unresolved[0]
-				if u.File != "internal/a/a.go" || u.Line != 3 || u.Reason != ReasonDotImport {
-					t.Fatalf("%s: unresolved[0] = %+v, want internal/a/a.go:3 (%v)", rule.Name, u, ReasonDotImport)
+				if u.File != "internal/a/a.go" || u.Line != 3 || u.Reason != reasonDotImport {
+					t.Fatalf("%s: unresolved[0] = %+v, want internal/a/a.go:3 (%v)", rule.Name, u, reasonDotImport)
 				}
 			}
 			if got := loads.Load(); got != 1 {
@@ -240,14 +240,7 @@ func TestRunPartRejectsReportingAndExempt(t *testing.T) {
 			name: "ReportAt",
 			call: func(r *Run) {
 				f := r.GoFile("internal/a/a.go")
-				r.ReportAt(f.Syntax().Package, "bad thing")
-			},
-		},
-		{
-			name: "ReportKey",
-			call: func(r *Run) {
-				f := r.GoFile("internal/a/a.go")
-				r.ReportKey("internal/a/a.go:f", f.Syntax().Package, "bad thing")
+				r.ReportAt(f.Syntax().Package, "internal/a/a.go:f", "bad thing")
 			},
 		},
 		{
