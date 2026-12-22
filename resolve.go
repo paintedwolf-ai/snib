@@ -268,6 +268,7 @@ type Resolution struct {
 	Object Identity
 	NotRef NotRefKind
 	Reason UnresolvedReason
+	Detail string
 	Pos    token.Pos
 }
 
@@ -291,6 +292,9 @@ func (r Resolution) String() string {
 	case NotAReference:
 		return "not a reference (" + r.NotRef.String() + ")"
 	case Unresolved:
+		if r.Detail != "" {
+			return "unresolved (" + r.Reason.String() + ": " + r.Detail + ")"
+		}
 		return "unresolved (" + r.Reason.String() + ")"
 	default:
 		return "invalid resolution"
@@ -331,14 +335,23 @@ func (p *TypedPackage) ResolveIdent(id *ast.Ident) Resolution {
 	if p == nil || p.Info == nil {
 		return Resolution{Kind: Unresolved, Reason: ReasonMissingTypeInfo, Pos: id.Pos()}
 	}
-	obj, ok := p.Info.Uses[id]
-	if !ok {
-		if p.Info.Defs[id] != nil {
+	if p.cgoIdents[id] {
+		return Resolution{
+			Kind:   Resolved,
+			Object: Identity{Pkg: "C", Name: id.Name},
+			Pos:    id.Pos(),
+		}
+	}
+	if _, inDefs := p.Info.Defs[id]; inDefs {
+		return Resolution{Kind: NotAReference, NotRef: NotRefOther, Pos: id.Pos()}
+	}
+	for _, sf := range p.syntax {
+		if sf.Name == id {
 			return Resolution{Kind: NotAReference, NotRef: NotRefOther, Pos: id.Pos()}
 		}
-		return p.unresolvedFor(id.Pos())
 	}
-	if obj == nil {
+	obj, ok := p.Info.Uses[id]
+	if !ok || obj == nil {
 		return p.unresolvedFor(id.Pos())
 	}
 	switch o := obj.(type) {
@@ -346,7 +359,15 @@ func (p *TypedPackage) ResolveIdent(id *ast.Ident) Resolution {
 		return Resolution{Kind: NotAReference, NotRef: NotRefBuiltin, Pos: id.Pos()}
 	case *types.PkgName:
 		return Resolution{Kind: NotAReference, NotRef: NotRefOther, Pos: id.Pos()}
-	case *types.Var, *types.Func, *types.Const, *types.TypeName:
+	case *types.Var:
+		if o.IsField() {
+			return Resolution{Kind: NotAReference, NotRef: NotRefOther, Pos: id.Pos()}
+		}
+		if ident, ok := IdentityOf(o); ok {
+			return Resolution{Kind: Resolved, Object: ident, Pos: id.Pos()}
+		}
+		return Resolution{Kind: NotAReference, NotRef: NotRefLocal, Pos: id.Pos()}
+	case *types.Func, *types.Const, *types.TypeName:
 		if ident, ok := IdentityOf(o); ok {
 			return Resolution{Kind: Resolved, Object: ident, Pos: id.Pos()}
 		}
@@ -357,51 +378,56 @@ func (p *TypedPackage) ResolveIdent(id *ast.Ident) Resolution {
 }
 
 // ResolveSelector resolves a selector expression through the package's type information.
+// Its position is sel.Sel.Pos() so chained selectors have distinct positions.
 func (p *TypedPackage) ResolveSelector(sel *ast.SelectorExpr) Resolution {
 	if sel == nil {
 		return Resolution{Kind: NotAReference, NotRef: NotRefOther}
 	}
+	pos := sel.Sel.Pos()
 	if p == nil || p.Info == nil {
-		return Resolution{Kind: Unresolved, Reason: ReasonMissingTypeInfo, Pos: sel.Pos()}
+		return Resolution{Kind: Unresolved, Reason: ReasonMissingTypeInfo, Pos: pos}
 	}
 	if p.isCgoSelector(sel) {
 		return Resolution{
 			Kind:   Resolved,
 			Object: Identity{Pkg: "C", Name: sel.Sel.Name},
-			Pos:    sel.Pos(),
+			Pos:    pos,
 		}
 	}
 	if s, ok := p.Info.Selections[sel]; ok {
 		switch s.Kind() {
 		case types.MethodVal, types.MethodExpr:
 			if ident, ok := IdentityOf(s.Obj()); ok {
-				return Resolution{Kind: Resolved, Object: ident, Pos: sel.Pos()}
+				return Resolution{Kind: Resolved, Object: ident, Pos: pos}
 			}
-			return Resolution{Kind: NotAReference, NotRef: NotRefOther, Pos: sel.Pos()}
+			return Resolution{Kind: NotAReference, NotRef: NotRefOther, Pos: pos}
 		case types.FieldVal:
-			return Resolution{Kind: NotAReference, NotRef: NotRefOther, Pos: sel.Pos()}
+			return Resolution{Kind: NotAReference, NotRef: NotRefOther, Pos: pos}
 		}
 	}
 	if obj, ok := p.Info.Uses[sel.Sel]; ok && obj != nil {
 		if ident, ok := IdentityOf(obj); ok {
-			return Resolution{Kind: Resolved, Object: ident, Pos: sel.Pos()}
+			return Resolution{Kind: Resolved, Object: ident, Pos: pos}
 		}
-		return Resolution{Kind: NotAReference, NotRef: NotRefOther, Pos: sel.Pos()}
+		return Resolution{Kind: NotAReference, NotRef: NotRefOther, Pos: pos}
 	}
-	return p.unresolvedFor(sel.Pos())
+	return p.unresolvedFor(pos)
 }
 
 // ResolveCall resolves the callee of a call expression through the package's type information.
+// Its position is the callee identifier (Sel.Pos() for a selector, ident.Pos() for a plain call,
+// or call.Lparen when there is no callee identifier) so chained calls have distinct positions.
 func (p *TypedPackage) ResolveCall(call *ast.CallExpr) Resolution {
 	if call == nil {
 		return Resolution{Kind: NotAReference, NotRef: NotRefOther}
 	}
-	if p == nil || p.Info == nil {
-		return Resolution{Kind: Unresolved, Reason: ReasonMissingTypeInfo, Pos: call.Pos()}
-	}
 	fun := ast.Unparen(call.Fun)
+	pos := callPos(call, fun)
+	if p == nil || p.Info == nil {
+		return Resolution{Kind: Unresolved, Reason: ReasonMissingTypeInfo, Pos: pos}
+	}
 	if tv, ok := p.Info.Types[fun]; ok && tv.IsType() {
-		return Resolution{Kind: NotAReference, NotRef: NotRefConversion, Pos: call.Pos()}
+		return Resolution{Kind: NotAReference, NotRef: NotRefConversion, Pos: pos}
 	}
 	if idx, ok := fun.(*ast.IndexExpr); ok {
 		fun = ast.Unparen(idx.X)
@@ -409,78 +435,115 @@ func (p *TypedPackage) ResolveCall(call *ast.CallExpr) Resolution {
 	if idx, ok := fun.(*ast.IndexListExpr); ok {
 		fun = ast.Unparen(idx.X)
 	}
+	pos = callPos(call, fun)
 	if tv, ok := p.Info.Types[fun]; ok && tv.IsType() {
-		return Resolution{Kind: NotAReference, NotRef: NotRefConversion, Pos: call.Pos()}
+		return Resolution{Kind: NotAReference, NotRef: NotRefConversion, Pos: pos}
 	}
 	switch f := fun.(type) {
 	case *ast.Ident:
 		obj, ok := p.Info.Uses[f]
 		if !ok || obj == nil {
-			return p.unresolvedFor(call.Pos())
+			return p.unresolvedFor(pos)
 		}
 		switch o := obj.(type) {
 		case *types.Builtin:
-			return Resolution{Kind: NotAReference, NotRef: NotRefBuiltin, Pos: call.Pos()}
+			return Resolution{Kind: NotAReference, NotRef: NotRefBuiltin, Pos: pos}
 		case *types.TypeName:
-			return Resolution{Kind: NotAReference, NotRef: NotRefConversion, Pos: call.Pos()}
+			return Resolution{Kind: NotAReference, NotRef: NotRefConversion, Pos: pos}
 		case *types.Func:
 			if ident, ok := IdentityOf(o); ok {
-				return Resolution{Kind: Resolved, Object: ident, Pos: call.Pos()}
+				return Resolution{Kind: Resolved, Object: ident, Pos: pos}
 			}
-			return Resolution{Kind: NotAReference, NotRef: NotRefDynamicCall, Pos: call.Pos()}
+			return Resolution{Kind: NotAReference, NotRef: NotRefDynamicCall, Pos: pos}
 		case *types.Var:
 			if p.hasInvalidType(o.Type()) {
-				return p.unresolvedFor(call.Pos())
+				return p.unresolvedFor(pos)
 			}
-			return Resolution{Kind: NotAReference, NotRef: NotRefDynamicCall, Pos: call.Pos()}
+			return Resolution{Kind: NotAReference, NotRef: NotRefDynamicCall, Pos: pos}
 		default:
-			return Resolution{Kind: NotAReference, NotRef: NotRefDynamicCall, Pos: call.Pos()}
+			return Resolution{Kind: NotAReference, NotRef: NotRefDynamicCall, Pos: pos}
 		}
 	case *ast.SelectorExpr:
 		if p.isCgoSelector(f) {
 			return Resolution{
 				Kind:   Resolved,
-				Object: Identity{Pkg: "C", Name: f.Sel.Name, Kind: ObjFunc},
-				Pos:    call.Pos(),
+				Object: Identity{Pkg: "C", Name: f.Sel.Name},
+				Pos:    pos,
 			}
 		}
 		if s, ok := p.Info.Selections[f]; ok {
 			switch s.Kind() {
 			case types.MethodVal, types.MethodExpr:
 				if ident, ok := IdentityOf(s.Obj()); ok {
-					return Resolution{Kind: Resolved, Object: ident, Pos: call.Pos()}
+					return Resolution{Kind: Resolved, Object: ident, Pos: pos}
 				}
-				return Resolution{Kind: NotAReference, NotRef: NotRefDynamicCall, Pos: call.Pos()}
+				return Resolution{Kind: NotAReference, NotRef: NotRefDynamicCall, Pos: pos}
 			case types.FieldVal:
 				if p.hasInvalidType(s.Obj().Type()) {
-					return p.unresolvedFor(call.Pos())
+					return p.unresolvedFor(pos)
 				}
-				return Resolution{Kind: NotAReference, NotRef: NotRefDynamicCall, Pos: call.Pos()}
+				return Resolution{Kind: NotAReference, NotRef: NotRefDynamicCall, Pos: pos}
 			}
 		}
 		if obj, ok := p.Info.Uses[f.Sel]; ok && obj != nil {
 			switch o := obj.(type) {
 			case *types.Func:
 				if ident, ok := IdentityOf(o); ok {
-					return Resolution{Kind: Resolved, Object: ident, Pos: call.Pos()}
+					return Resolution{Kind: Resolved, Object: ident, Pos: pos}
 				}
-				return Resolution{Kind: NotAReference, NotRef: NotRefDynamicCall, Pos: call.Pos()}
+				return Resolution{Kind: NotAReference, NotRef: NotRefDynamicCall, Pos: pos}
 			case *types.TypeName:
-				return Resolution{Kind: NotAReference, NotRef: NotRefConversion, Pos: call.Pos()}
+				return Resolution{Kind: NotAReference, NotRef: NotRefConversion, Pos: pos}
 			case *types.Var:
 				if p.hasInvalidType(o.Type()) {
-					return p.unresolvedFor(call.Pos())
+					return p.unresolvedFor(pos)
 				}
-				return Resolution{Kind: NotAReference, NotRef: NotRefDynamicCall, Pos: call.Pos()}
+				return Resolution{Kind: NotAReference, NotRef: NotRefDynamicCall, Pos: pos}
 			}
 		}
-		return p.unresolvedFor(call.Pos())
+		return p.unresolvedFor(pos)
 	default:
 		if tv, ok := p.Info.Types[fun]; ok && p.hasInvalidType(tv.Type) {
-			return p.unresolvedFor(call.Pos())
+			return p.unresolvedFor(pos)
 		}
-		return Resolution{Kind: NotAReference, NotRef: NotRefDynamicCall, Pos: call.Pos()}
+		return Resolution{Kind: NotAReference, NotRef: NotRefDynamicCall, Pos: pos}
 	}
+}
+
+func callPos(call *ast.CallExpr, fun ast.Expr) token.Pos {
+	switch f := fun.(type) {
+	case *ast.Ident:
+		return f.Pos()
+	case *ast.SelectorExpr:
+		return f.Sel.Pos()
+	default:
+		return call.Lparen
+	}
+}
+
+func indexCgoIdents(files []*ast.File, info *types.Info) map[*ast.Ident]bool {
+	var out map[*ast.Ident]bool
+	for _, sf := range files {
+		ast.Inspect(sf, func(n ast.Node) bool {
+			sel, ok := n.(*ast.SelectorExpr)
+			if !ok {
+				return true
+			}
+			id, ok := sel.X.(*ast.Ident)
+			if !ok {
+				return true
+			}
+			pkgName, ok := info.Uses[id].(*types.PkgName)
+			if ok && pkgName.Imported() != nil && pkgName.Imported().Path() == "C" {
+				if out == nil {
+					out = map[*ast.Ident]bool{}
+				}
+				out[sel.Sel] = true
+			}
+			return true
+		})
+	}
+	return out
 }
 
 func (p *TypedPackage) isCgoSelector(sel *ast.SelectorExpr) bool {
@@ -498,7 +561,41 @@ func (p *TypedPackage) hasInvalidType(t types.Type) bool {
 
 func (p *TypedPackage) unresolvedFor(pos token.Pos) Resolution {
 	if p.hasCgo {
-		return Resolution{Kind: Unresolved, Reason: ReasonCgoTypeError, Pos: pos}
+		return Resolution{
+			Kind:   Unresolved,
+			Reason: ReasonCgoTypeError,
+			Detail: p.cgoErrorNear(pos),
+			Pos:    pos,
+		}
 	}
 	return Resolution{Kind: Unresolved, Reason: ReasonMissingTypeInfo, Pos: pos}
+}
+
+func (p *TypedPackage) cgoErrorNear(pos token.Pos) string {
+	if len(p.cgoErrs) == 0 {
+		return ""
+	}
+	if len(p.Files) > 0 && p.Files[0].corpus != nil && pos.IsValid() {
+		fset := p.Files[0].corpus.Fset
+		want := fset.Position(pos)
+		var sameFile string
+		for _, e := range p.cgoErrs {
+			if !e.pos.IsValid() {
+				continue
+			}
+			ep := fset.Position(e.pos)
+			if ep.Filename == want.Filename {
+				if ep.Line == want.Line {
+					return e.msg
+				}
+				if sameFile == "" {
+					sameFile = e.msg
+				}
+			}
+		}
+		if sameFile != "" {
+			return sameFile
+		}
+	}
+	return p.cgoErrs[0].msg
 }

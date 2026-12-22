@@ -263,3 +263,186 @@ func useCgo() {
 		}
 	})
 }
+
+func TestResolveEdgeCases(t *testing.T) {
+	t.Parallel()
+
+	files := map[string]string{
+		"internal/chain/chain.go": `package chain
+
+import "os"
+
+type B struct {
+	f int
+}
+
+func (b B) X() B { return b }
+func (b B) Y() B { return b }
+
+func chained(b B) {
+	b.X().Y()
+	_ = b.f
+}
+
+func plain(b B) {
+	b.X()
+}
+
+func declForms(v any) {
+	_ = v
+	switch w := v.(type) {
+	case int:
+		_ = w
+	}
+	os.Exit(0)
+}
+`,
+		"internal/cgoclean/c.go": `package cgoclean
+
+/*
+#include <stdlib.h>
+*/
+import "C"
+
+func okCgo() {
+	_ = C.malloc(1)
+}
+`,
+		"internal/cgoerr/c.go": `package cgoerr
+
+/*
+#include <stdlib.h>
+*/
+import "C"
+
+func badCgo() {
+	var n int = "not an int"
+	_ = n
+	missing()
+}
+`,
+	}
+
+	corpus := snibtest.Fixture(t, rootLayout, "", files)
+	defer corpus.Close()
+	prog := corpus.Types()
+
+	t.Run("chained calls have distinct positions while plain call has one", func(t *testing.T) {
+		pkg := prog.Packages["example.com/fixture/internal/chain"]
+		var chainCalls, plainCalls []snib.Resolution
+		var fieldRes snib.Resolution
+		for _, sf := range pkg.Syntax() {
+			for _, decl := range sf.Decls {
+				fn, ok := decl.(*ast.FuncDecl)
+				if !ok || fn.Body == nil {
+					continue
+				}
+				ast.Inspect(fn.Body, func(n ast.Node) bool {
+					if call, ok := n.(*ast.CallExpr); ok {
+						res := pkg.ResolveCall(call)
+						if fn.Name.Name == "chained" {
+							chainCalls = append(chainCalls, res)
+						} else if fn.Name.Name == "plain" {
+							plainCalls = append(plainCalls, res)
+						}
+					}
+					if fn.Name.Name == "chained" {
+						if sel, ok := n.(*ast.SelectorExpr); ok && sel.Sel.Name == "f" {
+							fieldRes = pkg.ResolveIdent(sel.Sel)
+						}
+					}
+					return true
+				})
+			}
+		}
+		if len(chainCalls) != 2 {
+			t.Fatalf("chained calls = %d, want 2", len(chainCalls))
+		}
+		if chainCalls[0].Pos == chainCalls[1].Pos {
+			t.Fatalf("chained calls share position %v", chainCalls[0].Pos)
+		}
+		if len(plainCalls) != 1 || !plainCalls[0].IsResolved() {
+			t.Fatalf("plain calls = %+v, want 1 resolved", plainCalls)
+		}
+		if fieldRes.Kind != snib.NotAReference || fieldRes.NotRef != snib.NotRefOther {
+			t.Fatalf("field ident = %+v, want NotRefOther", fieldRes)
+		}
+	})
+
+	t.Run("package name, type-switch var, and blank ident are not unresolved while real use resolves", func(t *testing.T) {
+		pkg := prog.Packages["example.com/fixture/internal/chain"]
+		sf := pkg.Syntax()[0]
+		if res := pkg.ResolveIdent(sf.Name); res.Kind != snib.NotAReference {
+			t.Fatalf("package name = %+v, want NotAReference", res)
+		}
+		var sawExit bool
+		for _, decl := range sf.Decls {
+			fn, ok := decl.(*ast.FuncDecl)
+			if !ok || fn.Name.Name != "declForms" {
+				continue
+			}
+			ast.Inspect(fn.Body, func(n ast.Node) bool {
+				id, ok := n.(*ast.Ident)
+				if !ok {
+					return true
+				}
+				res := pkg.ResolveIdent(id)
+				if res.IsUnresolved() {
+					t.Errorf("ident %q at %v unexpectedly unresolved: %s", id.Name, corpus.Go().Position(id.Pos()), res)
+				}
+				if id.Name == "Exit" && res.IsResolved() && res.Object.Is("os", "Exit") {
+					sawExit = true
+				}
+				return true
+			})
+		}
+		if !sawExit {
+			t.Fatal("expected os.Exit use beside declaration forms to resolve")
+		}
+	})
+
+	t.Run("C.malloc yields equal Identity from Call, Selector, and Ident; clean cgo has no type errors", func(t *testing.T) {
+		pkg := prog.Packages["example.com/fixture/internal/cgoclean"]
+		if errs := pkg.TypeErrors(); len(errs) != 0 {
+			t.Fatalf("clean cgo package reported TypeErrors: %v", errs)
+		}
+		var callRes, selRes, idRes snib.Resolution
+		for _, sf := range pkg.Syntax() {
+			ast.Inspect(sf, func(n ast.Node) bool {
+				if call, ok := n.(*ast.CallExpr); ok {
+					callRes = pkg.ResolveCall(call)
+				}
+				if sel, ok := n.(*ast.SelectorExpr); ok && sel.Sel.Name == "malloc" {
+					selRes = pkg.ResolveSelector(sel)
+					idRes = pkg.ResolveIdent(sel.Sel)
+				}
+				return true
+			})
+		}
+		if !callRes.IsResolved() || !selRes.IsResolved() || !idRes.IsResolved() {
+			t.Fatalf("expected all three resolved: call=%+v sel=%+v id=%+v", callRes, selRes, idRes)
+		}
+		if callRes.Object != selRes.Object || selRes.Object != idRes.Object {
+			t.Fatalf("C.malloc identities differ: call=%+v sel=%+v id=%+v", callRes.Object, selRes.Object, idRes.Object)
+		}
+	})
+
+	t.Run("type error in cgo package is visible via TypeErrors and unresolved Detail", func(t *testing.T) {
+		pkg := prog.Packages["example.com/fixture/internal/cgoerr"]
+		if errs := pkg.TypeErrors(); len(errs) == 0 {
+			t.Fatal("expected TypeErrors on cgo package with type errors, got none")
+		}
+		var missingRes snib.Resolution
+		for _, sf := range pkg.Syntax() {
+			ast.Inspect(sf, func(n ast.Node) bool {
+				if call, ok := n.(*ast.CallExpr); ok {
+					missingRes = pkg.ResolveCall(call)
+				}
+				return true
+			})
+		}
+		if !missingRes.IsUnresolved() || missingRes.Reason != snib.ReasonCgoTypeError || missingRes.Detail == "" {
+			t.Fatalf("missing() = %+v, want unresolved ReasonCgoTypeError with non-empty Detail", missingRes)
+		}
+	})
+}

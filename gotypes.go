@@ -39,15 +39,36 @@ func (p *Program) PackageForFile(f *GoFile) (*TypedPackage, bool) {
 	return tp, ok
 }
 
+type cgoTypeError struct {
+	pos token.Pos
+	msg string
+}
+
 // TypedPackage is one type-checked package.
 type TypedPackage struct {
-	Path    string
-	Types   *types.Package
-	Info    *types.Info
-	Files   []*GoFile
-	syntax  []*ast.File
-	hasCgo  bool
-	cgoErrs []string
+	Path      string
+	Types     *types.Package
+	Info      *types.Info
+	Files     []*GoFile
+	syntax    []*ast.File
+	hasCgo    bool
+	cgoErrs   []cgoTypeError
+	cgoIdents map[*ast.Ident]bool
+}
+
+// TypeErrors returns any type-checker errors recorded while checking a cgo
+// package, in deterministic order. Non-cgo packages fail loading on any type
+// error and always return nil.
+func (p *TypedPackage) TypeErrors() []string {
+	if p == nil || len(p.cgoErrs) == 0 {
+		return nil
+	}
+	out := make([]string, len(p.cgoErrs))
+	for i, e := range p.cgoErrs {
+		out[i] = e.msg
+	}
+	sort.Strings(out)
+	return out
 }
 
 // Syntax returns the package's parsed files matching Info.
@@ -281,24 +302,37 @@ func checkPackage(g *GoCorpus, imp *programImporter, pkg listedPackage) (*TypedP
 		files = append(files, f.Syntax())
 	}
 	typed.syntax = files
-	var typeErrs []string
+	var typeErrs []cgoTypeError
 	conf := types.Config{
 		Importer:    imp,
 		FakeImportC: len(pkg.CgoFiles) > 0,
-		Error:       func(err error) { typeErrs = append(typeErrs, err.Error()) },
+		Error: func(err error) {
+			var pos token.Pos
+			if te, ok := err.(types.Error); ok {
+				pos = te.Pos
+			}
+			typeErrs = append(typeErrs, cgoTypeError{pos: pos, msg: err.Error()})
+		},
 	}
 	checked, _ := conf.Check(pkg.ImportPath, g.Fset, files, typed.Info)
 	typed.hasCgo = len(pkg.CgoFiles) > 0
 	if len(typeErrs) > 0 {
 		if !typed.hasCgo {
-			sort.Strings(typeErrs)
-			n := len(typeErrs)
+			msgs := make([]string, len(typeErrs))
+			for i, e := range typeErrs {
+				msgs[i] = e.msg
+			}
+			sort.Strings(msgs)
+			n := len(msgs)
 			if n > 5 {
 				n = 5
 			}
-			return nil, fmt.Errorf("type-check %s:\n  %s", pkg.ImportPath, strings.Join(typeErrs[:n], "\n  "))
+			return nil, fmt.Errorf("type-check %s:\n  %s", pkg.ImportPath, strings.Join(msgs[:n], "\n  "))
 		}
 		typed.cgoErrs = typeErrs
+	}
+	if typed.hasCgo {
+		typed.cgoIdents = indexCgoIdents(files, typed.Info)
 	}
 	typed.Types = checked
 	imp.add(pkg.ImportPath, checked)
