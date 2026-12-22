@@ -326,70 +326,6 @@ func (f *GoFile) resolveIdentSyntactic(id *ast.Ident) Resolution {
 	return f.resolveUnqualifiedSyntactic(id, false, id.Pos())
 }
 
-// resolvePackageRefSyntactic answers whether expr refers to the package-level
-// declaration (targetPkg, targetName). When targetPkg/targetName are non-empty,
-// expressions that syntactically cannot name that target return NotAReference
-// without requiring types.
-func (f *GoFile) resolvePackageRefSyntactic(expr ast.Expr, targetPkg, targetName string) Resolution {
-	if expr == nil {
-		return Resolution{Kind: NotAReference, NotRef: NotRefOther}
-	}
-	e := ast.Unparen(expr)
-	switch idx := e.(type) {
-	case *ast.IndexExpr:
-		e = ast.Unparen(idx.X)
-	case *ast.IndexListExpr:
-		e = ast.Unparen(idx.X)
-	}
-	switch x := e.(type) {
-	case *ast.SelectorExpr:
-		pos := x.Sel.Pos()
-		if targetName != "" && x.Sel.Name != targetName {
-			return Resolution{Kind: NotAReference, NotRef: NotRefOther, Pos: pos}
-		}
-		id, ok := ast.Unparen(x.X).(*ast.Ident)
-		if !ok {
-			return Resolution{Kind: NotAReference, NotRef: NotRefOther, Pos: pos}
-		}
-		imports, hasUnknown := f.resolvedImports()
-		if importPath, isImport := imports[id.Name]; isImport {
-			if targetPkg != "" && importPath != targetPkg {
-				return Resolution{Kind: NotAReference, NotRef: NotRefOther, Pos: pos}
-			}
-			return f.resolveSelEntry(selEntry{
-				selPos:  pos,
-				xPos:    x.Pos(),
-				xIdent:  id.Name,
-				selName: x.Sel.Name,
-			}, false)
-		}
-		if hasUnknown {
-			if targetPkg != "" && !f.Imports(targetPkg) {
-				return Resolution{Kind: NotAReference, NotRef: NotRefOther, Pos: pos}
-			}
-			return Resolution{Kind: Unresolved, Reason: ReasonUnknownImportName, Pos: pos}
-		}
-		return Resolution{Kind: NotAReference, NotRef: NotRefOther, Pos: pos}
-	case *ast.Ident:
-		pos := x.Pos()
-		if targetName != "" && x.Name != targetName {
-			return Resolution{Kind: NotAReference, NotRef: NotRefOther, Pos: pos}
-		}
-		if len(f.dots) > 0 {
-			if targetPkg != "" && targetPkg != f.ownPkgPath() && !f.DotImports(targetPkg) {
-				return Resolution{Kind: NotAReference, NotRef: NotRefOther, Pos: pos}
-			}
-			return Resolution{Kind: Unresolved, Reason: ReasonDotImport, Pos: pos}
-		}
-		if targetPkg != "" && targetPkg != f.ownPkgPath() {
-			return Resolution{Kind: NotAReference, NotRef: NotRefOther, Pos: pos}
-		}
-		return f.resolveIdentSyntactic(x)
-	default:
-		return Resolution{Kind: NotAReference, NotRef: NotRefOther, Pos: e.Pos()}
-	}
-}
-
 func (f *GoFile) resolveSelEntry(se selEntry, inCall bool) Resolution {
 	pos := se.selPos
 	if se.xIdent == "" {
@@ -444,6 +380,9 @@ func (f *GoFile) resolveSelEntry(se selEntry, inCall bool) Resolution {
 }
 
 func (f *GoFile) resolveUnqualifiedSyntactic(id *ast.Ident, inCall bool, pos token.Pos) Resolution {
+	if id.Name == "_" {
+		return Resolution{Kind: NotAReference, NotRef: NotRefOther, Pos: pos}
+	}
 	shadowed, found := f.synIndex().isShadowed(pos, id.Name)
 	if !found {
 		return Resolution{Kind: Unresolved, Reason: ReasonTypesRequired, Pos: pos}
@@ -500,7 +439,7 @@ func (f *GoFile) resolveUnqualifiedSyntactic(id *ast.Ident, inCall bool, pos tok
 }
 
 func (f *GoFile) lookupPackageDecl(name string) (declEntry, string, bool) {
-	if f.corpus == nil {
+	if f.corpus == nil || name == "_" || name == "init" {
 		return declEntry{}, "", false
 	}
 	if f.IsTest {

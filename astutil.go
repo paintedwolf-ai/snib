@@ -19,34 +19,6 @@ func Under(f *GoFile, dirs ...string) bool {
 	return false
 }
 
-// Calls visits every call below node. pkg and name are set when the callee is a
-// package-qualified function, such as os.Getenv.
-func (f *GoFile) Calls(node ast.Node, visit func(call *ast.CallExpr, pkg, name string)) {
-	ast.Inspect(node, func(n ast.Node) bool {
-		call, ok := n.(*ast.CallExpr)
-		if !ok {
-			return true
-		}
-		pkg, name, _ := f.Qualified(ast.Unparen(call.Fun))
-		visit(call, pkg, name)
-		return true
-	})
-}
-
-// Selectors visits every package-qualified reference below node, called or not.
-func (f *GoFile) Selectors(node ast.Node, visit func(sel *ast.SelectorExpr, pkg, name string)) {
-	ast.Inspect(node, func(n ast.Node) bool {
-		sel, ok := n.(*ast.SelectorExpr)
-		if !ok {
-			return true
-		}
-		if pkg, name, ok := f.Qualified(sel); ok {
-			visit(sel, pkg, name)
-		}
-		return true
-	})
-}
-
 // Funcs visits every function declaration with a body.
 func (f *GoFile) Funcs(visit func(fn *ast.FuncDecl)) {
 	if !f.hasAnyFuncBody() {
@@ -139,6 +111,8 @@ func StringLits(node ast.Node, visit func(lit *ast.BasicLit, value string)) {
 }
 
 // SelectorName returns "X.Sel" for a selector on an identifier, or "".
+// It inspects AST spelling only and makes no identity claim: it does not
+// resolve imports, aliases, shadowing, or types.
 func SelectorName(expr ast.Expr) string {
 	sel, ok := ast.Unparen(expr).(*ast.SelectorExpr)
 	if !ok {
@@ -152,6 +126,8 @@ func SelectorName(expr ast.Expr) string {
 
 // CalleeName returns the called function's bare name: Name for Name(...),
 // pkg.Name(...) and x.y.Name(...).
+// It inspects AST spelling only and makes no identity claim: it does not
+// resolve imports, aliases, shadowing, or types.
 func CalleeName(call *ast.CallExpr) string {
 	switch fun := ast.Unparen(call.Fun).(type) {
 	case *ast.Ident:
@@ -166,29 +142,17 @@ func CalleeName(call *ast.CallExpr) string {
 	return ""
 }
 
-// ConstString resolves a string literal, or a string constant declared in the
-// module and named by an identifier in f's package or a qualified selector. It
-// reads declarations, so it sees every platform's files.
-func (g *GoCorpus) ConstString(f *GoFile, expr ast.Expr) (string, bool) {
-	if value, ok := StringLit(expr); ok {
-		return value, true
+// CallExprs visits every call expression below node, including builtins,
+// conversions, and calls through function variables, struct fields, or
+// closures. It is a plain AST walk and makes no identity claim.
+func CallExprs(node ast.Node, visit func(*ast.CallExpr)) {
+	if node == nil || visit == nil {
+		return
 	}
-	var pkg, name string
-	switch e := ast.Unparen(expr).(type) {
-	case *ast.Ident:
-		pkg, name = f.Pkg, e.Name
-	case *ast.SelectorExpr:
-		p, n, ok := f.Qualified(e)
-		if !ok {
-			return "", false
+	ast.Inspect(node, func(n ast.Node) bool {
+		if call, ok := n.(*ast.CallExpr); ok {
+			visit(call)
 		}
-		pkg, name = p, n
-	default:
-		return "", false
-	}
-	entry, ok := g.decls[pkg+"."+name]
-	if !ok || !entry.hasConstStr {
-		return "", false
-	}
-	return entry.constStr, true
+		return true
+	})
 }

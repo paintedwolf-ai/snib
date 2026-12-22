@@ -781,24 +781,6 @@ func (f *GoFile) DotImports(importPath string) bool {
 	return slices.Contains(f.dots, importPath)
 }
 
-// Qualified resolves pkg.Name through f's imports: it returns the import path
-// and selected name for a package-qualified selector.
-func (f *GoFile) Qualified(expr ast.Expr) (pkg, name string, ok bool) {
-	sel, isSel := expr.(*ast.SelectorExpr)
-	if !isSel {
-		return "", "", false
-	}
-	id, isIdent := sel.X.(*ast.Ident)
-	if !isIdent {
-		return "", "", false
-	}
-	p, imported := f.ImportPath(id.Name)
-	if !imported {
-		return "", "", false
-	}
-	return p, sel.Sel.Name, true
-}
-
 // Files returns every indexed file.
 func (g *GoCorpus) Files() []*GoFile { return g.files }
 
