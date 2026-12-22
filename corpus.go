@@ -120,7 +120,7 @@ type Stats struct {
 	TypeChecks int64
 	// OnDemandUnits counts on-demand units type-checked.
 	OnDemandUnits int64
-	// OnDemandChecks counts total on-demand unit check executions.
+	// OnDemandChecks counts on-demand package type-checks.
 	OnDemandChecks int64
 }
 

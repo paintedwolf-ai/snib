@@ -685,4 +685,91 @@ func TestCgoErr(t *testing.T) {
 			t.Fatalf("Program.TypeErrors = %v, want entry mentioning undefined: missing", errs)
 		}
 	})
+
+	t.Run("bad external import in one test unit does not block other test units", func(t *testing.T) {
+		files := map[string]string{
+			"internal/a/a.go": "package a\n\nfunc Ok() {}\n",
+			"internal/a/a_test.go": `package a
+
+import (
+	"os"
+	"testing"
+)
+
+type fakeOS struct{}
+
+func (fakeOS) Exit(int) {}
+
+func TestShadowed(t *testing.T) {
+	_ = t
+	os := fakeOS{}
+	os.Exit(1)
+	_ = os
+}
+
+func TestReal(t *testing.T) {
+	_ = t
+	os.Exit(0)
+}
+`,
+			"internal/b/b.go": "package b\n\nfunc Ok() {}\n",
+			"internal/b/b_test.go": `package b
+
+import (
+	"testing"
+
+	"example.com/nowhere/gone"
+)
+
+func TestBrokenImport(t *testing.T) {
+	_ = t
+	gone.Run()
+}
+`,
+		}
+		corpus := snibtest.Fixture(t, rootLayout, "", files)
+		defer corpus.Close()
+
+		// A rule asking about internal/a/a_test.go must succeed even though
+		// internal/b/b_test.go has a missing external import.
+		ruleA := snib.Invariant{
+			Name:    "check-a",
+			Anchors: []snib.Anchor{snib.Func("internal/a", "Ok")},
+			Check: func(r *snib.Run) {
+				af := r.GoFile("internal/a/a_test.go")
+				prog := r.Types()
+				shadowCalls := findFileCallsInFunc(prog, af, "TestShadowed")
+				if len(shadowCalls) != 1 || !shadowCalls[0].IsResolved() || shadowCalls[0].Identity.Name != "Exit" || shadowCalls[0].Identity.Pkg == "os" {
+					r.Fatalf("TestShadowed calls = %+v, want resolved fakeOS.Exit", shadowCalls)
+				}
+				realCalls := findFileCallsInFunc(prog, af, "TestReal")
+				if len(realCalls) != 1 || !realCalls[0].IsResolved() || realCalls[0].Identity != (snib.Identity{Pkg: "os", Name: "Exit"}) {
+					r.Fatalf("TestReal calls = %+v, want resolved os.Exit", realCalls)
+				}
+			},
+		}
+		if res := snib.Evaluate(corpus, ruleA); res.Failed() {
+			t.Fatalf("ruleA failed despite valid internal/a/a_test.go:\n%s", res)
+		}
+
+		// A rule asking about internal/b/b_test.go must fail with an error
+		// naming internal/b and the missing import.
+		ruleB := snib.Invariant{
+			Name:    "check-b",
+			Anchors: []snib.Anchor{snib.Func("internal/b", "Ok")},
+			Check: func(r *snib.Run) {
+				bf := r.GoFile("internal/b/b_test.go")
+				prog := r.Types()
+				_ = findFileCallsInFunc(prog, bf, "TestBrokenImport")
+			},
+		}
+		resB := snib.Evaluate(corpus, ruleB)
+		if resB.Err == nil {
+			t.Fatalf("ruleB succeeded, want load/type-check error for internal/b:\n%s", resB)
+		}
+		errMsg := resB.Err.Error()
+		if !strings.Contains(errMsg, "internal/b") || !strings.Contains(errMsg, "example.com/nowhere/gone") {
+			t.Fatalf("ruleB Err = %q, want both internal/b and example.com/nowhere/gone", errMsg)
+		}
+	})
 }

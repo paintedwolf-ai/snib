@@ -718,16 +718,49 @@ func (p *Program) loadOnDemandListing() error {
 			newExternal[dep] = true
 		}
 	}
+	extErrs := map[string]error{}
+	extImports := map[string][]string{}
 	if len(newExternal) > 0 {
-		deps, err := goList(g.ModuleDir, p.layout.GoEnv, append([]string{"-deps", "-export"}, sortedKeys(newExternal)...)...)
+		deps, err := goListRaw(g.ModuleDir, p.layout.GoEnv, fullListFields, append([]string{"-deps", "-export"}, sortedKeys(newExternal)...)...)
 		if err != nil {
 			return err
 		}
 		more := make(map[string]string, len(deps))
 		for _, pkg := range deps {
-			more[pkg.ImportPath] = pkg.Export
+			if pkg.Error != nil {
+				extErrs[pkg.ImportPath] = fmt.Errorf("go list %s: %s", pkg.ImportPath, pkg.Error.Err)
+				continue
+			}
+			extImports[pkg.ImportPath] = pkg.Imports
+			if pkg.Export != "" {
+				more[pkg.ImportPath] = pkg.Export
+			}
 		}
 		p.imp.addExports(more)
+	}
+	findExtErr := func(imports []string) error {
+		if len(extErrs) == 0 {
+			return nil
+		}
+		seen := map[string]bool{}
+		queue := append([]string(nil), imports...)
+		for len(queue) > 0 {
+			dep := queue[0]
+			queue = queue[1:]
+			if seen[dep] {
+				continue
+			}
+			seen[dep] = true
+			if err, ok := extErrs[dep]; ok {
+				return err
+			}
+			for _, next := range extImports[dep] {
+				if !seen[next] {
+					queue = append(queue, next)
+				}
+			}
+		}
+		return nil
 	}
 
 	testUnits := map[string]*onDemandUnit{}
@@ -744,6 +777,8 @@ func (p *Program) loadOnDemandListing() error {
 			}
 			if pkg.Error != nil {
 				u.listErr = fmt.Errorf("go list %s: %s", pkg.ImportPath, pkg.Error.Err)
+			} else if err := findExtErr(pkg.Imports); err != nil {
+				u.listErr = err
 			}
 			for _, gf := range gfiles {
 				if p.byFile[gf] == nil {
@@ -766,8 +801,12 @@ func (p *Program) loadOnDemandListing() error {
 		}
 		u.pkgs = append(u.pkgs, pkg)
 		u.pkgFiles[pkg.ImportPath] = gfiles
-		if pkg.Error != nil && u.listErr == nil {
-			u.listErr = fmt.Errorf("go list %s: %s", pkg.ImportPath, pkg.Error.Err)
+		if u.listErr == nil {
+			if pkg.Error != nil {
+				u.listErr = fmt.Errorf("go list %s: %s", pkg.ImportPath, pkg.Error.Err)
+			} else if err := findExtErr(pkg.Imports); err != nil {
+				u.listErr = err
+			}
 		}
 	}
 	for _, key := range sortedKeys(testUnits) {
