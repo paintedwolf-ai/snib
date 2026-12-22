@@ -18,7 +18,9 @@ const DefaultModule = "module example.com/fixture\n\ngo 1.23.0\n"
 
 // Fixture writes a repository tree, keyed by repository-relative path, and
 // returns a corpus over it using layout. go.mod is added inside the module
-// directory unless supplied; a nil files map writes nothing else.
+// directory unless supplied. A nil files map writes nothing else.
+// Fixtures load offline even when layout.GoEnv sets GOPROXY. Supply external
+// dependencies as local modules with require and replace in the fixture go.mod.
 func Fixture(t *testing.T, layout snib.Layout, moduleHeader string, files map[string]string) *snib.Corpus {
 	t.Helper()
 	root := t.TempDir()

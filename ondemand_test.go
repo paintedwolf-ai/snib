@@ -1,6 +1,7 @@
 package snib
 
 import (
+	"errors"
 	"go/ast"
 	"strings"
 	"testing"
@@ -774,6 +775,10 @@ func TestBrokenImport(t *testing.T) {
 		resB := Evaluate(corpus, ruleB)
 		if resB.Err == nil {
 			t.Fatalf("ruleB succeeded, want load/type-check error for internal/b:\n%s", resB)
+		}
+		var dep *FixtureImportError
+		if !errors.As(resB.Err, &dep) || dep.ImportPath != "example.com/nowhere/gone" {
+			t.Fatalf("unexpected dependency error: %v", resB.Err)
 		}
 		errMsg := resB.Err.Error()
 		if !strings.Contains(errMsg, "internal/b") || !strings.Contains(errMsg, "example.com/nowhere/gone") {
