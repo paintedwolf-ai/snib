@@ -187,6 +187,33 @@ func TestRunPartPropagatesUnresolvedBothOrders(t *testing.T) {
 			}
 		})
 	}
+
+	t.Run("empty part name fails", func(t *testing.T) {
+		t.Parallel()
+
+		corpus := syntacticFixture(t, syntacticRootLayout, map[string]string{
+			"internal/a/a.go": "package a\n\nfunc f() {}\n",
+		})
+		defer corpus.Close()
+
+		rule := Invariant{
+			Name:    "empty-name",
+			Anchors: []Anchor{Func("internal/a", "f")},
+			Check: func(r *Run) {
+				RunPart(r, "", func(rec *Run) (int, error) {
+					rec.Report("bad thing")
+					return 1, nil
+				})
+			},
+		}
+		res := Evaluate(corpus, rule)
+		if res.Err == nil {
+			t.Fatalf("expected error for empty RunPart name, got:\n%s", res)
+		}
+		if !strings.Contains(res.Err.Error(), "empty") {
+			t.Fatalf("Err = %q, want message mentioning empty part name", res.Err.Error())
+		}
+	})
 }
 
 func TestRunPartPropagatesErrors(t *testing.T) {
@@ -296,4 +323,31 @@ func TestRunPartRejectsReportingAndExempt(t *testing.T) {
 			}
 		})
 	}
+
+	t.Run("empty part name fails", func(t *testing.T) {
+		t.Parallel()
+
+		corpus := syntacticFixture(t, syntacticRootLayout, map[string]string{
+			"internal/a/a.go": "package a\n\nfunc f() {}\n",
+		})
+		defer corpus.Close()
+
+		rule := Invariant{
+			Name:    "empty-name",
+			Anchors: []Anchor{Func("internal/a", "f")},
+			Check: func(r *Run) {
+				RunPart(r, "", func(rec *Run) (int, error) {
+					rec.Report("bad thing")
+					return 1, nil
+				})
+			},
+		}
+		res := Evaluate(corpus, rule)
+		if res.Err == nil {
+			t.Fatalf("expected error for empty RunPart name, got:\n%s", res)
+		}
+		if !strings.Contains(res.Err.Error(), "empty") {
+			t.Fatalf("Err = %q, want message mentioning empty part name", res.Err.Error())
+		}
+	})
 }

@@ -265,9 +265,12 @@ type runPartResult struct {
 // or exemptions: calling Report, ReportAt, ReportKey, or Exempt on the part's
 // Run ends the check with an error naming the part. A load error ends the check.
 func RunPart[T any](r *Run, name string, load func(*Run) (T, error)) T {
+	if name == "" {
+		r.Fatalf("RunPart: empty part name")
+	}
 	raw, _ := r.Corpus.runParts.LoadOrStore(name, &onceValue[runPartResult]{})
 	entry, err := raw.(*onceValue[runPartResult]).get(func() (runPartResult, error) {
-		rec := &Run{Corpus: r.Corpus, partName: name}
+		rec := &Run{Corpus: r.Corpus, partName: name, inPart: true}
 		val, err := load(rec)
 		if err != nil {
 			return runPartResult{}, err
