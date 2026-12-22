@@ -68,7 +68,7 @@ type violationSite struct {
 	line                    int
 }
 
-// ViolationRule identifies a violation whose site is unchanged since evaluation.
+// ViolationRule identifies an unchanged violation site for the snibtest fixture check.
 // Unresolved findings and rules evaluated outside a family carry no identity.
 func (f Finding) ViolationRule() (family, rule string, ok bool) {
 	v := f.origin
@@ -280,6 +280,9 @@ func (r *Run) ReportAt(pos token.Pos, format string, args ...any) {
 
 // ReportKey records a violation at pos unless its key is exempt.
 func (r *Run) ReportKey(key string, pos token.Pos, format string, args ...any) {
+	if strings.TrimSpace(key) == "" {
+		r.Fatalf("ReportKey requires a key. Use ReportAt for an unkeyed finding")
+	}
 	r.report(InputSite{Key: key}, pos, format, args...)
 }
 

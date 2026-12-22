@@ -8,7 +8,33 @@ import (
 
 func TestInputSites(t *testing.T) {
 	const path = "config/list"
-	c := Fixture(t, snib.Layout{}, "", map[string]string{path: "alpha\nbeta\n"})
+	c := Fixture(t, snib.Layout{}, "", map[string]string{path: "alpha\nbeta\n", "p.go": "package p"})
+	for _, tc := range []struct {
+		key   string
+		keyed bool
+		want  Outcome
+	}{
+		{"beta", true, Violates},
+		{"", true, Fails},
+		{"", false, Violates},
+	} {
+		res := snib.Evaluate(c, snib.Invariant{
+			Name:    "package",
+			Anchors: []snib.Anchor{snib.GoPath("p.go")},
+			Check: func(r *snib.Run) {
+				pos := r.GoFile("p.go").Syntax().Name.Pos()
+				if tc.keyed {
+					r.ReportKey(tc.key, pos, "invalid package")
+				} else {
+					r.ReportAt(pos, "invalid package")
+				}
+			},
+		})
+		Expect(t, res, tc.want, 1)
+		if tc.want == Violates {
+			ExpectSite(t, res.Violations, "p.go", 1, tc.key)
+		}
+	}
 	for _, tc := range []struct {
 		site snib.InputSite
 		want Outcome

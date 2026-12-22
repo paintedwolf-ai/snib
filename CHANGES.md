@@ -2,6 +2,8 @@
 
 ## v0.3.0
 
+- `ReportKey` rejects blank keys. Use `r.ReportAt(pos, format, args...)`
+  for an unkeyed finding.
 - Enroll complete families with `os.Exit(snibtest.Run(m, family))` in TestMain.
   Select rules with `snibtest.Rule(t, family, name)` or `family.Rule(name)`.
   Use keyed struct literals for `Invariant` and `Result`. Evaluations carry
