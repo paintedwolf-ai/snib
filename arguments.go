@@ -48,7 +48,7 @@ func (r *Run) CallsTo(f *GoFile, node ast.Node, values UsePolicy, visit func(*as
 	}, targets...)
 }
 
-// StringStatus is the outcome of evaluating a string argument.
+// StringStatus is the outcome of evaluating a string expression.
 type StringStatus uint8
 
 const (
@@ -77,8 +77,8 @@ func (r *Run) Argument(call *ast.CallExpr, index int) ast.Expr {
 // where it proves the value and the type checker answers otherwise. In an
 // untyped file, literals, parentheses, string concatenation, and names whose
 // declarations all agree on one string value are folded. An expression that
-// cannot be a constant uses the dynamic policy and returns NotConstant; one that might be and cannot be settled
-// is recorded as unresolved on r.
+// cannot be a constant uses the dynamic policy and returns NotConstant.
+// An unsettled expression records an unresolved site and returns StringUnresolved.
 func (r *Run) StringValue(f *GoFile, expr ast.Expr, dynamic UsePolicy) (string, StringStatus) {
 	dynamic.validate(r)
 	if f == nil || expr == nil {

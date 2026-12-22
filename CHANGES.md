@@ -1,5 +1,13 @@
 # Changelog
 
+## v0.3.0
+
+### Argument rules
+
+- Replace `value, ok := r.ConstString(f, expr)` with `value, status := r.StringValue(f, expr, snib.ReportUse("use a constant string"))`. Replace `ok` with `status == snib.StringConstant`. A `snib.StringUnresolved` result fails the rule. For `snib.NotConstant`, choose `snib.AcceptUse(reason)` if the rule permits dynamic values.
+- Replace a call-only filter inside `RefsTo` with `r.CallsTo(f, node, snib.ReportUse("call directly"), visit, targets...)`. The visitor takes `(*ast.CallExpr, snib.Identity)`. Use `snib.AcceptUse(reason)` to allow value references.
+- Replace unchecked `call.Args[i]` with `r.Argument(call, i)` to fail the rule if the argument is missing.
+
 ## v0.2.0
 
 `v0.2.0` replaces spelling-based call/selector matching with evidence-backed identity resolution, adds on-demand per-unit type-checking for test files and non-`SourceRoots` packages, fails closed on unresolved references, and represents violations and unresolved sites as structured `Finding` values.

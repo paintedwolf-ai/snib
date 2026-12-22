@@ -23,7 +23,8 @@ func check(runtime string) {
 	os.Getenv(keys.Search)
 	os.Getenv("PA" + "TH")
 	os.Getenv(("PATH"))
-	os.Getenv(runtime)
+	os.Getenv(
+		runtime)
 	g := os.Getenv
 	g("PATH")
 	os.Getenv("HOME")
@@ -89,7 +90,7 @@ func check(runtime string) {
 					}
 					lines := []int{8, 9, 10, 11, 12}
 					if strict {
-						lines = append(lines, 13, 14)
+						lines = append(lines, 14, 15)
 					}
 					snibtest.Expect(t, res, snibtest.Violates, len(lines))
 					var sites []snib.Finding
