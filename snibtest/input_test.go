@@ -90,3 +90,25 @@ func TestSummaryCoverage(t *testing.T) {
 		t.Fatal("missing input did not count")
 	}
 }
+
+func TestUnresolvedOutcome(t *testing.T) {
+	t.Parallel()
+
+	if got := unresolved.String(); got != "has unresolved references" {
+		t.Fatalf("unresolved.String() = %q, want %q", got, "has unresolved references")
+	}
+
+	res := snib.Result{
+		Violations: []snib.Finding{{File: "a.go", Line: 1, Key: "k", Message: "v"}},
+		Unresolved: []snib.Finding{
+			{File: "b.go", Line: 4},
+			{File: "b.go", Line: 7},
+		},
+	}
+	Expect(t, res, unresolved, 2)
+	ExpectSite(t, res.Unresolved, "b.go", 4, "")
+	ExpectSites(t, res.Unresolved, []snib.Finding{
+		{File: "b.go", Line: 4},
+		{File: "b.go", Line: 7},
+	})
+}

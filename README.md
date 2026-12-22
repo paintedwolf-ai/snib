@@ -62,9 +62,8 @@ Each `UsePolicy` requires a reason to accept or a message to report. For a close
 ### Whole-package and general queries
 
 - `r.PackageRefs(f, node, pkg, visit)` visits every reference to a package-level declaration in `pkg`, skipping files that neither belong to nor import `pkg`.
-- `r.References(f, node, visit)` visits every resolved reference to a package-level declaration or method below `node`, tagged `snib.RefCall` or `snib.RefValue`.
-- `r.ResolveCall(f, call)`, `r.ResolveSelector(f, sel)`, and `r.ResolveIdent(f, id)` return a three-state `Resolution` (`Resolved`, `NotAReference`, or `Unresolved`).
-- `r.Calls(f, node, visit)`, `r.Selectors(f, node, visit)`, and `r.Qualified(f, expr)` provide resolved convenience walks.
+- Use `r.ResolveCall(f, call)`, `r.ResolveSelector(f, sel)` and `r.ResolveIdent(f, id)` for individual expressions. Read `result.Object` when `result.IsResolved()` is true. A failed resolution adds an unresolved site to the rule.
+- For a general call walk, pass each call from `snib.CallExprs` to `r.ResolveCall`. Use `r.Qualified(f, expr)` to check a qualified name.
 - `snib.CallExprs(node, visit)`, `snib.CalleeName(call)`, and `snib.SelectorName(sel)` inspect AST spelling only (including builtins, conversions, and calls through function variables, struct fields, or closures) and make no identity claim.
 
 ### Shared derived inputs (`RunPart`)
@@ -123,10 +122,10 @@ either direction.
 
 ## Packages
 
-- `github.com/paintedwolf-ai/snib`: `Family`, `Invariant`, `Anchor`, `Exemption`, `Finding`, `Result`, `Evaluate`, `Corpus` with memoized `Part`/`RunPart` and fail-closed accessors, evidence-backed reference resolution (`Identity`, `Resolution`, `Reference`, `RefsTo`, `PackageRefs`, `References`), and the typed Go corpus (`GoCorpus`, `Program`, AST and selector helpers).
-- `github.com/paintedwolf-ai/snib/snibtest`: fixture builder (`Fixture`, `With`, `Rule`, `Bare`) and outcome and site assertions (`Passes`, `Violates`, `Unresolved`, `MissesAnchor`, `StaleExemption`, `Fails`, `Expect`, `ExpectSite`, `ExpectSites`).
+- `github.com/paintedwolf-ai/snib`: `Family`, `Invariant`, `Anchor`, `Exemption`, `Finding`, `Result`, `Evaluate`, `Corpus` with memoized `Part`/`RunPart` and fail-closed accessors, evidence-backed reference resolution (`Identity`, `Reference`, `RefsTo`, `PackageRefs`), and the typed Go corpus (`GoCorpus`, `Program`, AST and selector helpers).
+- `github.com/paintedwolf-ai/snib/snibtest`: fixture builder (`Fixture`, `With`, `Rule`, `Bare`) and outcome and site assertions (`Passes`, `Violates`, `MissesAnchor`, `StaleExemption`, `Fails`, `Expect`, `ExpectSite`, `ExpectSites`).
 
-## Upgrading from v0.1.0
+## Upgrading
 
 See [CHANGES.md](CHANGES.md) for the full list of added, changed, and removed names with replacements.
 

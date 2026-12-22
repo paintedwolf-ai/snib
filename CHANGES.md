@@ -7,6 +7,15 @@
   Supply a `snib.GoItem(key, pos)` or `snib.InputItem(site)` for each entry.
   An empty side requires an explicit `AllowEmptyReason`. Duplicate keys fail.
 
+### Smaller query API
+
+Use `RefsTo` or `PackageRefs` for targeted references. For calls, use
+`CallsTo` with an explicit policy for value uses, or `CallExprs` with
+`ResolveCall` for a general walk. These replace `References`, `Selectors`
+and `Calls`. File coverage, resolution details and on-demand counters are
+internal. Use the returned values directly and inspect `Result.Unresolved`
+for unresolved sites.
+
 ### Reference targets
 
 `RefsTo` and `PackageRefs` fail for missing targets under the main module’s Go roots. Declare each target in fixtures and use the declaring receiver for promoted methods. Inspect `Result.TargetFailures` for the rule, identity and reason. Tests can assert `snibtest.UndeclaredTarget`, `snibtest.UnknownTarget` or `snibtest.PromotedTarget`.

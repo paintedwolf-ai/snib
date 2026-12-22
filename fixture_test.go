@@ -44,7 +44,7 @@ func TestFixtureDependencies(t *testing.T) {
 				defer server.Close()
 				layout.GoEnv = append(layout.GoEnv, "GOPROXY="+server.URL)
 			}
-			mod := snibtest.DefaultModule
+			mod := "module example.com/fixture\n\ngo 1.23.0\n"
 			files := map[string]string{"a/a.go": "package a\n", tc.file: tc.source}
 			if tc.newer {
 				mod = "module example.com/fixture\n\ngo 1.999.0\n"

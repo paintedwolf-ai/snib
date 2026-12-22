@@ -20,7 +20,7 @@ func TestProbeShapesOnReferences(t *testing.T) {
 		files   map[string]string
 		want    snibtest.Outcome
 		sites   []snib.Finding
-		wantUse snib.RefUse
+		wantUse snib.RefUseForTest
 	}{
 		"direct qualified call": {
 			files: map[string]string{
@@ -67,7 +67,7 @@ func TestProbeShapesOnReferences(t *testing.T) {
 			sites: []snib.Finding{
 				{File: "internal/a/val.go", Line: 5, Key: "internal/a/val.go:val"},
 			},
-			wantUse: snib.RefValue,
+			wantUse: snib.RefValueForTest,
 		},
 		"aliased import": {
 			files: map[string]string{
@@ -91,7 +91,7 @@ func TestProbeShapesOnReferences(t *testing.T) {
 			for _, mode := range []string{"RefsTo", "References"} {
 				mode := mode
 				t.Run(mode, func(t *testing.T) {
-					var gotUses []snib.RefUse
+					var gotUses []snib.RefUseForTest
 					rule := snib.Invariant{
 						Name:    "probe-refs-" + mode,
 						Anchors: []snib.Anchor{snib.Package("internal/a")},
@@ -110,7 +110,7 @@ func TestProbeShapesOnReferences(t *testing.T) {
 									}
 									r.RefsTo(f, f.Syntax(), report, target)
 								} else {
-									r.References(f, f.Syntax(), report)
+									r.ReferencesForTest(f, f.Syntax(), report)
 								}
 							}
 						},
@@ -178,8 +178,8 @@ func run() {
 	t.Run("all declaration kinds and uses", func(t *testing.T) {
 		type seenRef struct {
 			obj  snib.Identity
-			kind snib.ObjectKind
-			use  snib.RefUse
+			kind snib.ObjectKindForTest
+			use  snib.RefUseForTest
 		}
 		var got []seenRef
 		rule := snib.Invariant{
@@ -195,17 +195,17 @@ func run() {
 		snibtest.Expect(t, snib.Evaluate(corpus, rule), snibtest.Passes, 0)
 
 		want := []seenRef{
-			{idTag, snib.ObjConst, snib.RefValue},
-			{idHook, snib.ObjVar, snib.RefValue},
-			{idThing, snib.ObjType, snib.RefValue},
-			{idPing, snib.ObjMethod, snib.RefCall},
-			{idPing, snib.ObjMethod, snib.RefValue},
-			{idPing, snib.ObjMethod, snib.RefValue},
-			{idThing, snib.ObjType, snib.RefValue},
-			{idGeneric, snib.ObjFunc, snib.RefCall},
-			{idThing, snib.ObjType, snib.RefValue},
-			{idGeneric, snib.ObjFunc, snib.RefValue},
-			{idThing, snib.ObjType, snib.RefValue},
+			{idTag, snib.ObjConstForTest, snib.RefValueForTest},
+			{idHook, snib.ObjVarForTest, snib.RefValueForTest},
+			{idThing, snib.ObjType, snib.RefValueForTest},
+			{idPing, snib.ObjMethodForTest, snib.RefCall},
+			{idPing, snib.ObjMethodForTest, snib.RefValueForTest},
+			{idPing, snib.ObjMethodForTest, snib.RefValueForTest},
+			{idThing, snib.ObjType, snib.RefValueForTest},
+			{idGeneric, snib.ObjFuncForTest, snib.RefCall},
+			{idThing, snib.ObjType, snib.RefValueForTest},
+			{idGeneric, snib.ObjFuncForTest, snib.RefValueForTest},
+			{idThing, snib.ObjType, snib.RefValueForTest},
 		}
 		if len(got) != len(want) {
 			t.Fatalf("got %d refs:\n%+v\nwant %d:\n%+v", len(got), got, len(want), want)
@@ -293,9 +293,9 @@ func use() {
 			},
 		}
 		res := snib.Evaluate(corpus, rule)
-		snibtest.Expect(t, res, snibtest.Unresolved, 1)
+		expectUnresolved(t, res, 1)
 		snibtest.ExpectSite(t, res.Unresolved, "internal/cgoerr/c.go", 12, "")
-		if res.Unresolved[0].Reason != snib.ReasonCgoTypeError {
+		if res.Unresolved[0].Reason != snib.ReasonCgoTypeErrorForTest {
 			t.Fatalf("reason = %v, want ReasonCgoTypeError", res.Unresolved[0].Reason)
 		}
 	})
@@ -340,7 +340,7 @@ func TestClean(t *testing.T) {
 			},
 		}
 		snibtest.Expect(t, snib.Evaluate(corpus, rule), snibtest.Passes, 0)
-		if stats := corpus.Stats(); stats.TypeChecks != 0 || stats.OnDemandUnits != 0 || stats.OnDemandChecks != 0 {
+		if stats := corpus.Stats(); stats.TypeChecks != 0 || stats.OnDemandUnitsForTest() != 0 || stats.OnDemandChecksForTest() != 0 {
 			t.Fatalf("expected zero type-checking, got stats = %+v", stats)
 		}
 	})
@@ -382,7 +382,7 @@ func TestShadowed(t *testing.T) {
 			},
 		}
 		snibtest.Expect(t, snib.Evaluate(corpus, rule), snibtest.Passes, 0)
-		if stats := corpus.Stats(); stats.TypeChecks != 1 || stats.OnDemandUnits != 1 || stats.OnDemandChecks != 1 {
+		if stats := corpus.Stats(); stats.TypeChecks != 1 || stats.OnDemandUnitsForTest() != 1 || stats.OnDemandChecksForTest() != 1 {
 			t.Fatalf("expected one on-demand check, got stats = %+v", stats)
 		}
 	})
@@ -421,7 +421,7 @@ func TestSync(t *testing.T) {
 		res := snib.Evaluate(corpus, rule)
 		snibtest.Expect(t, res, snibtest.Violates, 1)
 		snibtest.ExpectSite(t, res.Violations, "internal/a/a_test.go", 11, "internal/a/a_test.go:TestSync")
-		if stats := corpus.Stats(); stats.OnDemandUnits != 1 {
+		if stats := corpus.Stats(); stats.OnDemandUnitsForTest() != 1 {
 			t.Fatalf("expected OnDemandUnits=1, got stats = %+v", stats)
 		}
 	})
@@ -461,12 +461,12 @@ func shadowed() {
 			},
 		}
 		res := snib.Evaluate(corpus, rule)
-		snibtest.Expect(t, res, snibtest.Unresolved, 1)
+		expectUnresolved(t, res, 1)
 		snibtest.ExpectSite(t, res.Unresolved, "test/ex/ex.go", 13, "")
-		if res.Unresolved[0].Reason != snib.ReasonShadowedQualifier {
+		if res.Unresolved[0].Reason != snib.ReasonShadowedQualifierForTest {
 			t.Fatalf("reason = %v, want ReasonShadowedQualifier", res.Unresolved[0].Reason)
 		}
-		if stats := corpus.Stats(); stats.TypeChecks != 0 || stats.OnDemandUnits != 0 {
+		if stats := corpus.Stats(); stats.TypeChecks != 0 || stats.OnDemandUnitsForTest() != 0 {
 			t.Fatalf("excluded file must not escalate, got stats = %+v", stats)
 		}
 	})
@@ -553,7 +553,7 @@ func useCgo() {
 			},
 		}
 		snibtest.Expect(t, snib.Evaluate(c, rule), snibtest.Passes, 0)
-		if stats := c.Stats(); stats.TypeChecks != 0 || stats.OnDemandUnits != 0 {
+		if stats := c.Stats(); stats.TypeChecks != 0 || stats.OnDemandUnitsForTest() != 0 {
 			t.Fatalf("non-importing test file should not escalate, got stats = %+v", stats)
 		}
 	})
@@ -667,10 +667,15 @@ func shadowed() {
 			Anchors: []snib.Anchor{snib.Func("internal/app", "use")},
 			Check: func(r *snib.Run) {
 				f := r.GoFile("internal/app/app.go")
-				r.Calls(f, f.Syntax(), func(_ *ast.CallExpr, id snib.Identity) {
+				snib.CallExprs(f.Syntax(), func(call *ast.CallExpr) {
+					result := r.ResolveCall(f, call)
+					if !result.IsResolved() {
+						return
+					}
+					id := result.Object
 					calls = append(calls, id)
 				})
-				r.Selectors(f, f.Syntax(), func(_ *ast.SelectorExpr, id snib.Identity) {
+				r.SelectorsForTest(f, f.Syntax(), func(_ *ast.SelectorExpr, id snib.Identity) {
 					sels = append(sels, id)
 				})
 				ast.Inspect(f.Syntax(), func(n ast.Node) bool {
@@ -757,7 +762,7 @@ func shadowed() {
 					},
 				}
 				res := snib.Evaluate(corpus, rule)
-				snibtest.Expect(t, res, snibtest.Unresolved, 1)
+				expectUnresolved(t, res, 1)
 				snibtest.ExpectSite(t, res.Unresolved, "test/ex/ex.go", 9, "")
 			})
 		}
@@ -795,7 +800,7 @@ func run(b B) {
 				if !ok || fn.Name.Name != "run" {
 					continue
 				}
-				r.References(f, fn.Body, func(ref snib.Reference) {
+				r.ReferencesForTest(f, fn.Body, func(ref snib.Reference) {
 					refs = append(refs, ref)
 				})
 			}
@@ -806,7 +811,7 @@ func run(b B) {
 	pkg := "example.com/fixture/internal/chain"
 	want := []struct {
 		obj snib.Identity
-		use snib.RefUse
+		use snib.RefUseForTest
 	}{
 		{snib.Identity{Pkg: pkg, Recv: "B", Name: "Y"}, snib.RefCall},
 		{snib.Identity{Pkg: pkg, Recv: "B", Name: "X"}, snib.RefCall},
@@ -976,7 +981,12 @@ func run(f *os.File, h holder, g func()) {
 			snib.CallExprs(f.Syntax(), func(call *ast.CallExpr) {
 				astCalls = append(astCalls, snib.CalleeName(call))
 			})
-			r.Calls(f, f.Syntax(), func(_ *ast.CallExpr, id snib.Identity) {
+			snib.CallExprs(f.Syntax(), func(call *ast.CallExpr) {
+				result := r.ResolveCall(f, call)
+				if !result.IsResolved() {
+					return
+				}
+				id := result.Object
 				resolvedCalls = append(resolvedCalls, id)
 			})
 		},
@@ -1039,7 +1049,7 @@ func TestBlank(t *testing.T) {
 			Anchors: []snib.Anchor{snib.Func("internal/a", "Target")},
 			Check: func(r *snib.Run) {
 				f := r.GoFile("internal/a/a_test.go")
-				r.References(f, f.Syntax(), func(ref snib.Reference) {
+				r.ReferencesForTest(f, f.Syntax(), func(ref snib.Reference) {
 					seen = append(seen, ref.Object)
 				})
 				var hits int
@@ -1084,7 +1094,7 @@ func TestLocalInit(t *testing.T) {
 		corpus := snibtest.Fixture(t, rootLayout, "", files)
 		defer corpus.Close()
 
-		var prodRes, testRes snib.Resolution
+		var prodRes, testRes snib.ResolutionForTest
 		rule := snib.Invariant{
 			Name:    "local-init-parity",
 			Anchors: []snib.Anchor{snib.Func("internal/a", "Prod")},
@@ -1106,7 +1116,7 @@ func TestLocalInit(t *testing.T) {
 			},
 		}
 		snibtest.Expect(t, snib.Evaluate(corpus, rule), snibtest.Passes, 0)
-		if prodRes.Kind != snib.NotAReference || prodRes.NotRef != snib.NotRefDynamicCall {
+		if prodRes.Kind != snib.NotAReference || prodRes.NotRef != snib.NotRefDynamicCallForTest {
 			t.Fatalf("prod local init() = %+v, want NotAReference(NotRefDynamicCall)", prodRes)
 		}
 		if testRes.Kind != prodRes.Kind || testRes.NotRef != prodRes.NotRef {
@@ -1152,7 +1162,7 @@ func TestSize(t *testing.T) {
 
 		wantTarget := snib.Identity{Pkg: "unsafe", Name: "Sizeof"}
 		var typedHits, dotHits, untypedHits int
-		var lenRes snib.Resolution
+		var lenRes snib.ResolutionForTest
 
 		rule := snib.Invariant{
 			Name:    "unsafe-identity",
@@ -1160,7 +1170,7 @@ func TestSize(t *testing.T) {
 			Check: func(r *snib.Run) {
 				af := r.GoFile("internal/a/a.go")
 				r.RefsTo(af, af.Syntax(), func(ref snib.Reference) {
-					if ref.Use == snib.RefCall && ref.ObjKind == snib.ObjFunc {
+					if ref.Use == snib.RefCall && ref.ObjKind == snib.ObjFuncForTest {
 						typedHits++
 					}
 				}, wantTarget)
@@ -1173,7 +1183,7 @@ func TestSize(t *testing.T) {
 
 				df := r.GoFile("internal/a/dot.go")
 				r.RefsTo(df, df.Syntax(), func(ref snib.Reference) {
-					if ref.Use == snib.RefCall && ref.ObjKind == snib.ObjFunc {
+					if ref.Use == snib.RefCall && ref.ObjKind == snib.ObjFuncForTest {
 						dotHits++
 					}
 				}, wantTarget)

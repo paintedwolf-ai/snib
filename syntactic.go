@@ -264,9 +264,9 @@ func (f *GoFile) ownPkgPath() string {
 // resolveSelectorSyntactic resolves a selector expression using syntactic
 // evidence alone. A selector whose base is not a known import name may still
 // be a method reference and returns Unresolved with ReasonTypesRequired.
-func (f *GoFile) resolveSelectorSyntactic(sel *ast.SelectorExpr) Resolution {
+func (f *GoFile) resolveSelectorSyntactic(sel *ast.SelectorExpr) resolution {
 	if sel == nil {
-		return Resolution{Kind: NotAReference, NotRef: NotRefOther}
+		return resolution{Kind: NotAReference, NotRef: notRefOther}
 	}
 	xName := ""
 	if id, ok := ast.Unparen(sel.X).(*ast.Ident); ok {
@@ -283,9 +283,9 @@ func (f *GoFile) resolveSelectorSyntactic(sel *ast.SelectorExpr) Resolution {
 // resolveCallSyntactic resolves a call expression using syntactic evidence
 // alone. For external packages, ObjKind stays ObjUnknown because syntax cannot
 // distinguish a function call from a type conversion.
-func (f *GoFile) resolveCallSyntactic(call *ast.CallExpr) Resolution {
+func (f *GoFile) resolveCallSyntactic(call *ast.CallExpr) resolution {
 	if call == nil {
-		return Resolution{Kind: NotAReference, NotRef: NotRefOther}
+		return resolution{Kind: NotAReference, NotRef: notRefOther}
 	}
 	fun := ast.Unparen(call.Fun)
 	switch idx := fun.(type) {
@@ -309,193 +309,193 @@ func (f *GoFile) resolveCallSyntactic(call *ast.CallExpr) Resolution {
 		}, true)
 	case *ast.Ident:
 		if len(f.dots) > 0 {
-			return Resolution{Kind: Unresolved, Reason: ReasonDotImport, Pos: pos}
+			return resolution{Kind: unresolved, reason: reasonDotImport, pos: pos}
 		}
 		return f.resolveUnqualifiedSyntactic(fn, true, pos)
 	case *ast.StarExpr:
 		// (*T)(x) may be a pointer-type conversion or dereferencing a *func.
-		return Resolution{Kind: Unresolved, Reason: ReasonTypesRequired, Pos: pos}
+		return resolution{Kind: unresolved, reason: reasonTypesRequired, pos: pos}
 	case *ast.ArrayType, *ast.MapType, *ast.ChanType, *ast.StructType, *ast.InterfaceType, *ast.FuncType:
-		return Resolution{Kind: NotAReference, NotRef: NotRefConversion, Pos: pos}
+		return resolution{Kind: NotAReference, NotRef: notRefConversion, pos: pos}
 	default:
-		return Resolution{Kind: NotAReference, NotRef: NotRefDynamicCall, Pos: pos}
+		return resolution{Kind: NotAReference, NotRef: notRefDynamicCall, pos: pos}
 	}
 }
 
 // resolveIdentSyntactic resolves an identifier using syntactic evidence alone.
 // Lookups use token.Pos in the file's syntactic index so AST re-parses after
 // cache eviction remain exact; an unknown position fails closed as Unresolved.
-func (f *GoFile) resolveIdentSyntactic(id *ast.Ident) Resolution {
+func (f *GoFile) resolveIdentSyntactic(id *ast.Ident) resolution {
 	if id == nil {
-		return Resolution{Kind: NotAReference, NotRef: NotRefOther}
+		return resolution{Kind: NotAReference, NotRef: notRefOther}
 	}
 	idx := f.synIndex()
 	role, ok := idx.roles[id.Pos()]
 	if !ok {
-		return Resolution{Kind: Unresolved, Reason: ReasonTypesRequired, Pos: id.Pos()}
+		return resolution{Kind: unresolved, reason: reasonTypesRequired, pos: id.Pos()}
 	}
 	switch role {
 	case roleNonUse:
-		return Resolution{Kind: NotAReference, NotRef: NotRefOther, Pos: id.Pos()}
+		return resolution{Kind: NotAReference, NotRef: notRefOther, pos: id.Pos()}
 	case roleCompositeKey:
-		return Resolution{Kind: Unresolved, Reason: ReasonTypesRequired, Pos: id.Pos()}
+		return resolution{Kind: unresolved, reason: reasonTypesRequired, pos: id.Pos()}
 	case roleSelectorSel:
 		entry, ok := idx.sels[id.Pos()]
 		if !ok {
-			return Resolution{Kind: Unresolved, Reason: ReasonTypesRequired, Pos: id.Pos()}
+			return resolution{Kind: unresolved, reason: reasonTypesRequired, pos: id.Pos()}
 		}
 		return f.resolveSelEntry(entry, false)
 	}
 	if len(f.dots) > 0 {
-		return Resolution{Kind: Unresolved, Reason: ReasonDotImport, Pos: id.Pos()}
+		return resolution{Kind: unresolved, reason: reasonDotImport, pos: id.Pos()}
 	}
 	return f.resolveUnqualifiedSyntactic(id, false, id.Pos())
 }
 
-func (f *GoFile) resolveSelEntry(se selEntry, inCall bool) Resolution {
+func (f *GoFile) resolveSelEntry(se selEntry, inCall bool) resolution {
 	pos := se.selPos
 	if se.xIdent == "" {
-		return Resolution{Kind: Unresolved, Reason: ReasonTypesRequired, Pos: pos}
+		return resolution{Kind: unresolved, reason: reasonTypesRequired, pos: pos}
 	}
 	imports, hasUnknown := f.resolvedImports()
 	importPath, isImport := imports[se.xIdent]
 	if isImport {
 		shadowed, found := f.synIndex().isShadowed(se.xPos, se.xIdent)
 		if !found {
-			return Resolution{Kind: Unresolved, Reason: ReasonTypesRequired, Pos: pos}
+			return resolution{Kind: unresolved, reason: reasonTypesRequired, pos: pos}
 		}
 		if shadowed {
-			return Resolution{Kind: Unresolved, Reason: ReasonShadowedQualifier, Pos: pos}
+			return resolution{Kind: unresolved, reason: reasonShadowedQualifier, pos: pos}
 		}
 		if importPath == "C" {
-			return Resolution{
-				Kind:    Resolved,
+			return resolution{
+				Kind:    resolved,
 				Object:  Identity{Pkg: "C", Name: se.selName},
-				ObjKind: ObjUnknown,
-				Pos:     pos,
+				objKind: objUnknown,
+				pos:     pos,
 			}
 		}
-		objKind := ObjUnknown
+		objKind := objUnknown
 		if f.corpus != nil {
 			if entries := f.corpus.decls[importPath+"."+se.selName]; len(entries) > 0 {
 				kind, agreed := agreedDeclKind(entries)
 				if inCall {
 					if !agreed {
-						return Resolution{Kind: Unresolved, Reason: ReasonTypesRequired, Pos: pos}
+						return resolution{Kind: unresolved, reason: reasonTypesRequired, pos: pos}
 					}
 					switch kind {
 					case declType:
-						return Resolution{Kind: NotAReference, NotRef: NotRefConversion, Pos: pos}
+						return resolution{Kind: NotAReference, NotRef: notRefConversion, pos: pos}
 					case declVar, declConst:
-						return Resolution{Kind: NotAReference, NotRef: NotRefDynamicCall, Pos: pos}
+						return resolution{Kind: NotAReference, NotRef: notRefDynamicCall, pos: pos}
 					case declFunc:
-						objKind = ObjFunc
+						objKind = objFunc
 					}
 				} else if agreed {
 					objKind = kind.objKind()
 				}
 			}
 		}
-		return Resolution{
-			Kind:    Resolved,
+		return resolution{
+			Kind:    resolved,
 			Object:  Identity{Pkg: importPath, Name: se.selName},
-			ObjKind: objKind,
-			Pos:     pos,
+			objKind: objKind,
+			pos:     pos,
 		}
 	}
 	if hasUnknown {
-		return Resolution{Kind: Unresolved, Reason: ReasonUnknownImportName, Pos: pos}
+		return resolution{Kind: unresolved, reason: reasonUnknownImportName, pos: pos}
 	}
-	return Resolution{Kind: Unresolved, Reason: ReasonTypesRequired, Pos: pos}
+	return resolution{Kind: unresolved, reason: reasonTypesRequired, pos: pos}
 }
 
-func (f *GoFile) resolveUnqualifiedSyntactic(id *ast.Ident, inCall bool, pos token.Pos) Resolution {
+func (f *GoFile) resolveUnqualifiedSyntactic(id *ast.Ident, inCall bool, pos token.Pos) resolution {
 	if id.Name == "_" {
-		return Resolution{Kind: NotAReference, NotRef: NotRefOther, Pos: pos}
+		return resolution{Kind: NotAReference, NotRef: notRefOther, pos: pos}
 	}
 	shadowed, found := f.synIndex().isShadowed(pos, id.Name)
 	if !found {
-		return Resolution{Kind: Unresolved, Reason: ReasonTypesRequired, Pos: pos}
+		return resolution{Kind: unresolved, reason: reasonTypesRequired, pos: pos}
 	}
 
 	imports, _ := f.resolvedImports()
 	if _, isImport := imports[id.Name]; isImport {
 		if !shadowed {
-			return Resolution{Kind: NotAReference, NotRef: NotRefOther, Pos: pos}
+			return resolution{Kind: NotAReference, NotRef: notRefOther, pos: pos}
 		}
 		if inCall {
-			return Resolution{Kind: NotAReference, NotRef: NotRefDynamicCall, Pos: pos}
+			return resolution{Kind: NotAReference, NotRef: notRefDynamicCall, pos: pos}
 		}
-		return Resolution{Kind: NotAReference, NotRef: NotRefLocal, Pos: pos}
+		return resolution{Kind: NotAReference, NotRef: notRefLocal, pos: pos}
 	}
 
 	if entries, pkgPath, ok := f.lookupPackageDecls(id.Name); ok {
 		if f.isOutsideDirPkg() {
-			return Resolution{Kind: NotAReference, NotRef: NotRefOther, Pos: pos}
+			return resolution{Kind: NotAReference, NotRef: notRefOther, pos: pos}
 		}
 		if shadowed {
-			return Resolution{Kind: Unresolved, Reason: ReasonShadowedQualifier, Pos: pos}
+			return resolution{Kind: unresolved, reason: reasonShadowedQualifier, pos: pos}
 		}
 		kind, agreed := agreedDeclKind(entries)
 		if inCall {
 			if !agreed {
-				return Resolution{Kind: Unresolved, Reason: ReasonTypesRequired, Pos: pos}
+				return resolution{Kind: unresolved, reason: reasonTypesRequired, pos: pos}
 			}
 			switch kind {
 			case declType:
-				return Resolution{Kind: NotAReference, NotRef: NotRefConversion, Pos: pos}
+				return resolution{Kind: NotAReference, NotRef: notRefConversion, pos: pos}
 			case declVar, declConst:
-				return Resolution{Kind: NotAReference, NotRef: NotRefDynamicCall, Pos: pos}
+				return resolution{Kind: NotAReference, NotRef: notRefDynamicCall, pos: pos}
 			}
 		}
-		objKind := ObjUnknown
+		objKind := objUnknown
 		if agreed {
 			objKind = kind.objKind()
 		}
-		return Resolution{
-			Kind:    Resolved,
+		return resolution{
+			Kind:    resolved,
 			Object:  Identity{Pkg: pkgPath, Name: id.Name},
-			ObjKind: objKind,
-			Pos:     pos,
+			objKind: objKind,
+			pos:     pos,
 		}
 	}
 
 	if shadowed {
 		if inCall {
-			return Resolution{Kind: NotAReference, NotRef: NotRefDynamicCall, Pos: pos}
+			return resolution{Kind: NotAReference, NotRef: notRefDynamicCall, pos: pos}
 		}
-		return Resolution{Kind: NotAReference, NotRef: NotRefLocal, Pos: pos}
+		return resolution{Kind: NotAReference, NotRef: notRefLocal, pos: pos}
 	}
 
 	if isPredeclaredBuiltin(id.Name) {
-		return Resolution{Kind: NotAReference, NotRef: NotRefBuiltin, Pos: pos}
+		return resolution{Kind: NotAReference, NotRef: NotRefBuiltin, pos: pos}
 	}
 	if isPredeclaredType(id.Name) {
 		if inCall {
-			return Resolution{Kind: NotAReference, NotRef: NotRefConversion, Pos: pos}
+			return resolution{Kind: NotAReference, NotRef: notRefConversion, pos: pos}
 		}
-		return Resolution{
-			Kind:    Resolved,
+		return resolution{
+			Kind:    resolved,
 			Object:  Identity{Name: id.Name},
-			ObjKind: ObjType,
-			Pos:     pos,
+			objKind: ObjType,
+			pos:     pos,
 		}
 	}
 	if isPredeclaredConst(id.Name) {
 		if inCall {
-			return Resolution{Kind: NotAReference, NotRef: NotRefDynamicCall, Pos: pos}
+			return resolution{Kind: NotAReference, NotRef: notRefDynamicCall, pos: pos}
 		}
-		return Resolution{
-			Kind:    Resolved,
+		return resolution{
+			Kind:    resolved,
 			Object:  Identity{Name: id.Name},
-			ObjKind: ObjConst,
-			Pos:     pos,
+			objKind: objConst,
+			pos:     pos,
 		}
 	}
 	if id.Name == "nil" {
-		return Resolution{Kind: NotAReference, NotRef: NotRefOther, Pos: pos}
+		return resolution{Kind: NotAReference, NotRef: notRefOther, pos: pos}
 	}
-	return Resolution{Kind: Unresolved, Reason: ReasonTypesRequired, Pos: pos}
+	return resolution{Kind: unresolved, reason: reasonTypesRequired, pos: pos}
 }
 
 func (f *GoFile) lookupPackageDecls(name string) ([]declEntry, string, bool) {

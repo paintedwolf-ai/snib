@@ -24,7 +24,12 @@ var probeRule = snib.Invariant{
 	Exempt:  []snib.Exemption{{Key: "internal/app/main.go:main", Reason: "process entry point"}},
 	Check: func(r *snib.Run) {
 		for _, f := range r.GoFiles(snib.Production, "internal") {
-			r.Calls(f, f.Syntax(), func(call *ast.CallExpr, id snib.Identity) {
+			snib.CallExprs(f.Syntax(), func(call *ast.CallExpr) {
+				result := r.ResolveCall(f, call)
+				if !result.IsResolved() {
+					return
+				}
+				id := result.Object
 				if id.Is("os", "Exit") && !snib.Under(f, "internal/door") {
 					r.ReportAt(call.Pos(), f.Site(call.Pos()), "os.Exit outside internal/door")
 				}
@@ -235,7 +240,12 @@ func TestFindingsReportAndReportAt(t *testing.T) {
 			Anchors: []snib.Anchor{snib.Func("internal/app", "main")},
 			Check: func(r *snib.Run) {
 				f := r.GoFile("internal/app/main.go")
-				r.Calls(f, f.Syntax(), func(call *ast.CallExpr, id snib.Identity) {
+				snib.CallExprs(f.Syntax(), func(call *ast.CallExpr) {
+					result := r.ResolveCall(f, call)
+					if !result.IsResolved() {
+						return
+					}
+					id := result.Object
 					if id.Is("os", "Exit") {
 						r.ReportAt(call.Pos(), f.Site(call.Pos()), "os.Exit call")
 					}
@@ -258,7 +268,12 @@ func TestFindingsReportAndReportAt(t *testing.T) {
 			Exempt:  []snib.Exemption{{Key: "internal/app/main.go:main", Reason: "entry point"}},
 			Check: func(r *snib.Run) {
 				f := r.GoFile("internal/app/main.go")
-				r.Calls(f, f.Syntax(), func(call *ast.CallExpr, id snib.Identity) {
+				snib.CallExprs(f.Syntax(), func(call *ast.CallExpr) {
+					result := r.ResolveCall(f, call)
+					if !result.IsResolved() {
+						return
+					}
+					id := result.Object
 					if id.Is("os", "Exit") {
 						r.ReportAt(call.Pos(), f.Site(call.Pos()), "os.Exit call")
 					}
@@ -276,7 +291,11 @@ func TestFindingsReportAndReportAt(t *testing.T) {
 			Exempt:  []snib.Exemption{{Key: "internal/app/clean.go:clean", Reason: "no longer needed"}},
 			Check: func(r *snib.Run) {
 				f := r.GoFile("internal/app/clean.go")
-				r.Calls(f, f.Syntax(), func(call *ast.CallExpr, id snib.Identity) {
+				snib.CallExprs(f.Syntax(), func(call *ast.CallExpr) {
+					result := r.ResolveCall(f, call)
+					if !result.IsResolved() {
+						return
+					}
 					r.ReportAt(call.Pos(), f.Site(call.Pos()), "unexpected call")
 				})
 			},
@@ -306,7 +325,12 @@ func TestReformatMovesLineOnly(t *testing.T) {
 		Anchors: []snib.Anchor{snib.Func("internal/app", "main")},
 		Check: func(r *snib.Run) {
 			f := r.GoFile("internal/app/main.go")
-			r.Calls(f, f.Syntax(), func(call *ast.CallExpr, id snib.Identity) {
+			snib.CallExprs(f.Syntax(), func(call *ast.CallExpr) {
+				result := r.ResolveCall(f, call)
+				if !result.IsResolved() {
+					return
+				}
+				id := result.Object
 				if id.Is("os", "Exit") {
 					r.ReportAt(call.Pos(), f.Site(call.Pos()), "os.Exit call")
 				}
@@ -339,24 +363,9 @@ func TestReformatMovesLineOnly(t *testing.T) {
 	}
 }
 
-func TestSnibtestUnresolvedOutcome(t *testing.T) {
-	t.Parallel()
-
-	if got := snibtest.Unresolved.String(); got != "has unresolved references" {
-		t.Fatalf("Unresolved.String() = %q, want %q", got, "has unresolved references")
+func expectUnresolved(t *testing.T, result snib.Result, count int) {
+	t.Helper()
+	if !result.Failed() || len(result.Unresolved) != count {
+		t.Fatalf("want %d unresolved references, got %s", count, result.String())
 	}
-
-	res := snib.Result{
-		Violations: []snib.Finding{{File: "a.go", Line: 1, Key: "k", Message: "v"}},
-		Unresolved: []snib.Finding{
-			{File: "b.go", Line: 4, Reason: snib.ReasonTypesRequired},
-			{File: "b.go", Line: 7, Reason: snib.ReasonShadowedQualifier},
-		},
-	}
-	snibtest.Expect(t, res, snibtest.Unresolved, 2)
-	snibtest.ExpectSite(t, res.Unresolved, "b.go", 4, "")
-	snibtest.ExpectSites(t, res.Unresolved, []snib.Finding{
-		{File: "b.go", Line: 4},
-		{File: "b.go", Line: 7},
-	})
 }
