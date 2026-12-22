@@ -13,6 +13,19 @@ Use `errors.As` with `*snib.FixtureImportError` to read the missing import's
 `ImportPath`. A fixture that requires a newer Go version fails with the
 toolchain error. Run it with a sufficiently recent Go installation.
 
+### Fixture coverage
+
+- `ReportKey` rejects blank keys. Use `r.ReportAt(pos, format, args...)`
+  for an unkeyed finding.
+- Enroll complete families with `os.Exit(snibtest.Run(m, family))` in TestMain.
+  Select rules with `snibtest.Rule(t, family, name)` or `family.Rule(name)`.
+  Use keyed struct literals for `Invariant` and `Result`. Evaluations carry
+  `Result.Family` and `Result.Rule`, and `Finding.ViolationRule()` identifies
+  an unchanged violation site.
+- Add `snibtest.ExpectSite(t, res.Violations, file, line, key)` or
+  `ExpectSites` to count-only fixtures. For data violations, use
+  `r.ReportInput(snib.InputSite{File: file, Line: line, Key: key}, format, args...)`.
+
 ### Argument rules
 
 - Replace `value, ok := r.ConstString(f, expr)` with `value, status := r.StringValue(f, expr, snib.ReportUse("use a constant string"))`. Replace `ok` with `status == snib.StringConstant`. A `snib.StringUnresolved` result fails the rule. For `snib.NotConstant`, choose `snib.AcceptUse(reason)` if the rule permits dynamic values.
