@@ -12,6 +12,11 @@
 - Add `snibtest.ExpectSite(t, res.Violations, file, line, key)` or
   `ExpectSites` to count-only fixtures. For data violations, use
   `r.ReportInput(snib.InputSite{File: file, Line: line, Key: key}, format, args...)`.
+### Argument rules
+
+- Replace `value, ok := r.ConstString(f, expr)` with `value, status := r.StringValue(f, expr, snib.ReportUse("use a constant string"))`. Replace `ok` with `status == snib.StringConstant`. A `snib.StringUnresolved` result fails the rule. For `snib.NotConstant`, choose `snib.AcceptUse(reason)` if the rule permits dynamic values.
+- Replace a call-only filter inside `RefsTo` with `r.CallsTo(f, node, snib.ReportUse("call directly"), visit, targets...)`. The visitor takes `(*ast.CallExpr, snib.Identity)`. Use `snib.AcceptUse(reason)` to allow value references.
+- Replace unchecked `call.Args[i]` with `r.Argument(call, i)` to fail the rule if the argument is missing.
 
 ## v0.2.0
 
