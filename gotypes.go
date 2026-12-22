@@ -17,17 +17,30 @@ import (
 	"sort"
 	"strings"
 	"sync"
+	"sync/atomic"
 )
 
 // Program is the module's production packages type-checked from the parsed
 // corpus, for the host platform. Dependencies outside the module come from
-// compiler export data.
+// compiler export data. Files outside SourceRoots (tests and other GoRoots)
+// are type-checked on demand per unit.
 type Program struct {
 	Fset     *token.FileSet
 	Packages map[string]*TypedPackage
 	// Order lists package paths with each package after its imports.
 	Order  []string
 	byFile map[*GoFile]*TypedPackage
+
+	corpus         *GoCorpus
+	layout         Layout
+	imp            *programImporter
+	onDemandUnits  *atomic.Int64
+	onDemandChecks *atomic.Int64
+
+	listingOnce sync.Once
+	listingErr  error
+	prodUnits   map[string]*onDemandUnit
+	fileToUnit  map[*GoFile]*onDemandUnit
 }
 
 // PackageForFile returns the typed package owning f, if f is in the typed program.
@@ -81,7 +94,7 @@ func (c *Corpus) Types() *Program {
 	g := c.Go()
 	prog, err := c.typed.get(func() (*Program, error) {
 		c.typings.Add(1)
-		return typeCheck(g, c.layout)
+		return typeCheck(g, c.layout, &c.onDemandUnits, &c.onDemandChecks)
 	})
 	if err != nil {
 		panic(abort{fmt.Errorf("type-check Go corpus: %w", err)})
@@ -91,17 +104,20 @@ func (c *Corpus) Types() *Program {
 
 type listedPackage struct {
 	ImportPath string
+	Name       string
 	Dir        string
 	GoFiles    []string
 	CgoFiles   []string
 	Imports    []string
+	ImportMap  map[string]string
 	Export     string
 	Module     *struct{ Main bool }
+	ForTest    string
 	Error      *struct{ Err string }
 }
 
-func goList(moduleDir string, env []string, args ...string) ([]listedPackage, error) {
-	cmd := exec.Command("go", append([]string{"list", "-e", "-json=ImportPath,Dir,GoFiles,CgoFiles,Imports,Export,Module,Error"}, args...)...)
+func goListRaw(moduleDir string, env []string, args ...string) ([]listedPackage, error) {
+	cmd := exec.Command("go", append([]string{"list", "-e", "-json=ImportPath,Name,Dir,GoFiles,CgoFiles,Imports,ImportMap,Export,Module,ForTest,Error"}, args...)...)
 	cmd.Dir = moduleDir
 	cmd.Env = append(append(os.Environ(), "PWD="+moduleDir), env...)
 	var stderr bytes.Buffer
@@ -119,24 +135,60 @@ func goList(moduleDir string, env []string, args ...string) ([]listedPackage, er
 		} else if err != nil {
 			return nil, err
 		}
-		if pkg.Error != nil {
-			return nil, fmt.Errorf("go list %s: %s", pkg.ImportPath, pkg.Error.Err)
-		}
 		pkgs = append(pkgs, pkg)
 	}
 	return pkgs, nil
 }
 
-func isExcludedPackage(module, importPath string, excludes []string) bool {
-	if len(excludes) == 0 {
+func goList(moduleDir string, env []string, args ...string) ([]listedPackage, error) {
+	pkgs, err := goListRaw(moduleDir, env, args...)
+	if err != nil {
+		return nil, err
+	}
+	for _, pkg := range pkgs {
+		if pkg.Error != nil {
+			return nil, fmt.Errorf("go list %s: %s", pkg.ImportPath, pkg.Error.Err)
+		}
+	}
+	return pkgs, nil
+}
+
+func listPatterns(moduleDir string, roots []string) []string {
+	var patterns []string
+	seen := map[string]bool{}
+	for _, root := range roots {
+		norm := strings.Trim(cleanRel(root), "/")
+		var pat string
+		if norm == "" || norm == "." {
+			pat = "./..."
+		} else {
+			if _, err := os.Stat(filepath.Join(moduleDir, filepath.FromSlash(norm))); err != nil {
+				continue
+			}
+			pat = "./" + norm + "/..."
+		}
+		if !seen[pat] {
+			seen[pat] = true
+			patterns = append(patterns, pat)
+		}
+	}
+	return patterns
+}
+
+func isExcludedDir(moduleDir, pkgDir string, excludes []string) bool {
+	if len(excludes) == 0 || pkgDir == "" {
 		return false
 	}
-	rel := ""
-	if importPath == module {
-		rel = "."
-	} else if strings.HasPrefix(importPath, module+"/") {
-		rel = strings.TrimPrefix(importPath, module+"/")
-	} else {
+	dir, err := filepath.EvalSymlinks(pkgDir)
+	if err != nil {
+		dir = pkgDir
+	}
+	rel, err := filepath.Rel(moduleDir, dir)
+	if err != nil {
+		return false
+	}
+	rel = cleanRel(rel)
+	if rel == ".." || strings.HasPrefix(rel, "../") {
 		return false
 	}
 	for _, ex := range excludes {
@@ -151,25 +203,13 @@ func isExcludedPackage(module, importPath string, excludes []string) bool {
 	return false
 }
 
-func typeCheck(g *GoCorpus, layout Layout) (*Program, error) {
-	var patterns []string
-	seenPattern := map[string]bool{}
-	for _, root := range layout.sourceRoots() {
-		norm := strings.Trim(cleanRel(root), "/")
-		var pat string
-		if norm == "" || norm == "." {
-			pat = "./..."
-		} else {
-			if _, err := os.Stat(filepath.Join(g.ModuleDir, filepath.FromSlash(norm))); err != nil {
-				continue
-			}
-			pat = "./" + norm + "/..."
-		}
-		if !seenPattern[pat] {
-			seenPattern[pat] = true
-			patterns = append(patterns, pat)
-		}
-	}
+func sourceImportPath(importPath string) string {
+	src, _, _ := strings.Cut(importPath, " ")
+	return src
+}
+
+func typeCheck(g *GoCorpus, layout Layout, onDemandUnits, onDemandChecks *atomic.Int64) (*Program, error) {
+	patterns := listPatterns(g.ModuleDir, layout.sourceRoots())
 	if len(patterns) == 0 {
 		return nil, errors.New("no source roots found for type-checking")
 	}
@@ -182,7 +222,7 @@ func typeCheck(g *GoCorpus, layout Layout) (*Program, error) {
 	isLocal := map[string]bool{}
 	for _, pkg := range listed {
 		if pkg.Module != nil && pkg.Module.Main {
-			if isExcludedPackage(g.Module, pkg.ImportPath, excludes) {
+			if isExcludedDir(g.ModuleDir, pkg.Dir, excludes) {
 				continue
 			}
 			if len(pkg.GoFiles) == 0 && len(pkg.CgoFiles) == 0 {
@@ -214,19 +254,16 @@ func typeCheck(g *GoCorpus, layout Layout) (*Program, error) {
 		}
 	}
 
+	imp := newProgramImporter(g.Fset, exports)
 	prog := &Program{
-		Fset:     g.Fset,
-		Packages: map[string]*TypedPackage{},
-		byFile:   map[*GoFile]*TypedPackage{},
-	}
-	imp := &programImporter{
-		local: map[string]*types.Package{},
-		export: importer.ForCompiler(g.Fset, "gc", func(p string) (io.ReadCloser, error) {
-			if exports[p] == "" {
-				return nil, fmt.Errorf("no export data for %s", p)
-			}
-			return os.Open(exports[p])
-		}),
+		Fset:           g.Fset,
+		Packages:       map[string]*TypedPackage{},
+		byFile:         map[*GoFile]*TypedPackage{},
+		corpus:         g,
+		layout:         layout,
+		imp:            imp,
+		onDemandUnits:  onDemandUnits,
+		onDemandChecks: onDemandChecks,
 	}
 	done := map[string]chan struct{}{}
 	for _, pkg := range local {
@@ -260,6 +297,9 @@ func typeCheck(g *GoCorpus, layout Layout) (*Program, error) {
 			slots <- struct{}{}
 			defer func() { <-slots }()
 			typed, err := checkPackage(g, imp, pkg)
+			if err == nil {
+				imp.add(pkg.ImportPath, typed.Types)
+			}
 			mu.Lock()
 			defer mu.Unlock()
 			if err != nil {
@@ -279,12 +319,13 @@ func typeCheck(g *GoCorpus, layout Layout) (*Program, error) {
 	return prog, nil
 }
 
-func checkPackage(g *GoCorpus, imp *programImporter, pkg listedPackage) (*TypedPackage, error) {
+func checkPackage(g *GoCorpus, imp types.Importer, pkg listedPackage) (*TypedPackage, error) {
 	dir, err := filepath.EvalSymlinks(pkg.Dir)
 	if err != nil {
 		return nil, err
 	}
-	typed := &TypedPackage{Path: pkg.ImportPath, Info: &types.Info{
+	srcPath := sourceImportPath(pkg.ImportPath)
+	typed := &TypedPackage{Path: srcPath, Info: &types.Info{
 		Types:      map[ast.Expr]types.TypeAndValue{},
 		Defs:       map[*ast.Ident]types.Object{},
 		Uses:       map[*ast.Ident]types.Object{},
@@ -314,7 +355,7 @@ func checkPackage(g *GoCorpus, imp *programImporter, pkg listedPackage) (*TypedP
 			typeErrs = append(typeErrs, cgoTypeError{pos: pos, msg: err.Error()})
 		},
 	}
-	checked, _ := conf.Check(pkg.ImportPath, g.Fset, files, typed.Info)
+	checked, _ := conf.Check(srcPath, g.Fset, files, typed.Info)
 	typed.hasCgo = len(pkg.CgoFiles) > 0
 	if len(typeErrs) > 0 {
 		if !typed.hasCgo {
@@ -335,20 +376,58 @@ func checkPackage(g *GoCorpus, imp *programImporter, pkg listedPackage) (*TypedP
 		typed.cgoIdents = indexCgoIdents(files, typed.Info)
 	}
 	typed.Types = checked
-	imp.add(pkg.ImportPath, checked)
 	return typed, nil
 }
 
 type programImporter struct {
-	mu     sync.Mutex
-	local  map[string]*types.Package
-	export types.Importer
+	mu      sync.Mutex
+	local   map[string]*types.Package
+	exports map[string]string
+	export  types.Importer
+}
+
+func newProgramImporter(fset *token.FileSet, exports map[string]string) *programImporter {
+	imp := &programImporter{
+		local:   map[string]*types.Package{},
+		exports: exports,
+	}
+	imp.export = importer.ForCompiler(fset, "gc", func(p string) (io.ReadCloser, error) {
+		expPath := imp.exports[p]
+		if expPath == "" {
+			return nil, fmt.Errorf("no export data for %s", p)
+		}
+		return os.Open(expPath)
+	})
+	return imp
 }
 
 func (i *programImporter) add(p string, pkg *types.Package) {
 	i.mu.Lock()
 	defer i.mu.Unlock()
 	i.local[p] = pkg
+}
+
+func (i *programImporter) getLocal(p string) (*types.Package, bool) {
+	i.mu.Lock()
+	defer i.mu.Unlock()
+	pkg, ok := i.local[p]
+	return pkg, ok
+}
+
+func (i *programImporter) hasExport(p string) bool {
+	i.mu.Lock()
+	defer i.mu.Unlock()
+	return i.exports[p] != ""
+}
+
+func (i *programImporter) addExports(more map[string]string) {
+	i.mu.Lock()
+	defer i.mu.Unlock()
+	for k, v := range more {
+		if v != "" {
+			i.exports[k] = v
+		}
+	}
 }
 
 func (i *programImporter) Import(p string) (*types.Package, error) {
@@ -358,6 +437,316 @@ func (i *programImporter) Import(p string) (*types.Package, error) {
 		return pkg, nil
 	}
 	return i.export.Import(p)
+}
+
+type onDemandUnit struct {
+	name       string
+	isProd     bool
+	pkgs       []listedPackage
+	pkgFiles   map[string][]*GoFile
+	ownedFiles map[*GoFile]bool
+	listErr    error
+
+	once  sync.Once
+	err   error
+	prod  *types.Package
+	files map[*GoFile]*onDemandFileIndex
+}
+
+type unitImporter struct {
+	prog      *Program
+	unitPkgs  map[string]*types.Package
+	importMap map[string]string
+}
+
+func (u *unitImporter) Import(path string) (*types.Package, error) {
+	resolved := path
+	if mapped, ok := u.importMap[path]; ok {
+		resolved = mapped
+	}
+	if pkg, ok := u.unitPkgs[resolved]; ok {
+		return pkg, nil
+	}
+	if pkg, ok := u.prog.imp.getLocal(resolved); ok {
+		return pkg, nil
+	}
+	if _, ok := u.prog.prodUnits[resolved]; ok {
+		return u.prog.ensureProdDemand(resolved)
+	}
+	return u.prog.imp.Import(resolved)
+}
+
+func (p *Program) onDemandIndex(f *GoFile) *onDemandFileIndex {
+	p.listingOnce.Do(func() {
+		p.listingErr = p.loadOnDemandListing()
+	})
+	if p.listingErr != nil {
+		panic(abort{fmt.Errorf("list on-demand packages: %w", p.listingErr)})
+	}
+	u, ok := p.fileToUnit[f]
+	if !ok {
+		return nil
+	}
+	if err := u.check(p); err != nil {
+		panic(abort{fmt.Errorf("type-check %s: %w", u.name, err)})
+	}
+	return u.files[f]
+}
+
+func (p *Program) ensureProdDemand(importPath string) (*types.Package, error) {
+	u, ok := p.prodUnits[importPath]
+	if !ok {
+		return nil, fmt.Errorf("on-demand production package %s not found", importPath)
+	}
+	if err := u.check(p); err != nil {
+		return nil, err
+	}
+	return u.prod, nil
+}
+
+func (p *Program) loadOnDemandListing() error {
+	g := p.corpus
+	patterns := listPatterns(g.ModuleDir, p.layout.goRoots())
+	if len(patterns) == 0 {
+		return nil
+	}
+	listed, err := goListRaw(g.ModuleDir, p.layout.GoEnv, append([]string{"-test", "-deps"}, patterns...)...)
+	if err != nil {
+		return err
+	}
+
+	p.prodUnits = map[string]*onDemandUnit{}
+	p.fileToUnit = map[*GoFile]*onDemandUnit{}
+
+	onDemandLocal := map[string]listedPackage{}
+	localFiles := map[string][]*GoFile{}
+	for _, pkg := range listed {
+		if pkg.Module == nil || !pkg.Module.Main {
+			continue
+		}
+		if pkg.Name == "main" && pkg.ForTest != "" && strings.HasSuffix(pkg.ImportPath, ".test") {
+			continue
+		}
+		if isExcludedDir(g.ModuleDir, pkg.Dir, p.layout.ExcludeTypeCheck) {
+			continue
+		}
+		if pkg.ForTest == "" {
+			if _, upFront := p.Packages[pkg.ImportPath]; upFront {
+				continue
+			}
+		}
+		if len(pkg.GoFiles) == 0 && len(pkg.CgoFiles) == 0 {
+			continue
+		}
+		dir, err := filepath.EvalSymlinks(pkg.Dir)
+		if err != nil {
+			continue
+		}
+		var gfiles []*GoFile
+		allInCorpus := true
+		for _, name := range append(append([]string(nil), pkg.GoFiles...), pkg.CgoFiles...) {
+			gf, ok := g.byPath[filepath.Join(dir, name)]
+			if !ok {
+				allInCorpus = false
+				break
+			}
+			gfiles = append(gfiles, gf)
+		}
+		if !allInCorpus {
+			continue
+		}
+		onDemandLocal[pkg.ImportPath] = pkg
+		localFiles[pkg.ImportPath] = gfiles
+	}
+
+	newExternal := map[string]bool{}
+	for _, pkg := range onDemandLocal {
+		if pkg.Error != nil {
+			continue
+		}
+		for _, dep := range pkg.Imports {
+			if dep == "C" || dep == "unsafe" {
+				continue
+			}
+			if _, ok := p.Packages[dep]; ok {
+				continue
+			}
+			if _, ok := onDemandLocal[dep]; ok {
+				continue
+			}
+			if p.imp.hasExport(dep) {
+				continue
+			}
+			newExternal[dep] = true
+		}
+	}
+	if len(newExternal) > 0 {
+		deps, err := goList(g.ModuleDir, p.layout.GoEnv, append([]string{"-deps", "-export"}, sortedKeys(newExternal)...)...)
+		if err != nil {
+			return err
+		}
+		more := make(map[string]string, len(deps))
+		for _, pkg := range deps {
+			more[pkg.ImportPath] = pkg.Export
+		}
+		p.imp.addExports(more)
+	}
+
+	testUnits := map[string]*onDemandUnit{}
+	for _, impPath := range sortedKeys(onDemandLocal) {
+		pkg := onDemandLocal[impPath]
+		gfiles := localFiles[impPath]
+		if pkg.ForTest == "" {
+			u := &onDemandUnit{
+				name:       pkg.ImportPath,
+				isProd:     true,
+				pkgs:       []listedPackage{pkg},
+				pkgFiles:   map[string][]*GoFile{pkg.ImportPath: gfiles},
+				ownedFiles: map[*GoFile]bool{},
+			}
+			if pkg.Error != nil {
+				u.listErr = fmt.Errorf("go list %s: %s", pkg.ImportPath, pkg.Error.Err)
+			}
+			for _, gf := range gfiles {
+				if p.byFile[gf] == nil {
+					u.ownedFiles[gf] = true
+					p.fileToUnit[gf] = u
+				}
+			}
+			p.prodUnits[pkg.ImportPath] = u
+			continue
+		}
+		u, ok := testUnits[pkg.ForTest]
+		if !ok {
+			u = &onDemandUnit{
+				name:       pkg.ForTest + " [test]",
+				pkgs:       nil,
+				pkgFiles:   map[string][]*GoFile{},
+				ownedFiles: map[*GoFile]bool{},
+			}
+			testUnits[pkg.ForTest] = u
+		}
+		u.pkgs = append(u.pkgs, pkg)
+		u.pkgFiles[pkg.ImportPath] = gfiles
+		if pkg.Error != nil && u.listErr == nil {
+			u.listErr = fmt.Errorf("go list %s: %s", pkg.ImportPath, pkg.Error.Err)
+		}
+	}
+	for _, key := range sortedKeys(testUnits) {
+		u := testUnits[key]
+		for _, pkg := range u.pkgs {
+			for _, gf := range u.pkgFiles[pkg.ImportPath] {
+				if p.byFile[gf] == nil && p.fileToUnit[gf] == nil {
+					u.ownedFiles[gf] = true
+					p.fileToUnit[gf] = u
+				}
+			}
+		}
+	}
+	return nil
+}
+
+func (u *onDemandUnit) check(p *Program) error {
+	u.once.Do(func() {
+		if p.onDemandUnits != nil {
+			p.onDemandUnits.Add(1)
+		}
+		if p.onDemandChecks != nil {
+			p.onDemandChecks.Add(1)
+		}
+		if u.listErr != nil {
+			u.err = u.listErr
+			return
+		}
+		ordered, err := topoSortUnit(u.pkgs)
+		if err != nil {
+			u.err = err
+			return
+		}
+		wasCached := map[*GoFile]bool{}
+		for _, pkg := range ordered {
+			for _, f := range u.pkgFiles[pkg.ImportPath] {
+				if _, seen := wasCached[f]; !seen {
+					wasCached[f] = f.hasCachedAST()
+				}
+			}
+		}
+		defer func() {
+			for f, cached := range wasCached {
+				if !cached && p.byFile[f] == nil {
+					f.evictAST()
+				}
+			}
+		}()
+
+		unitPkgs := make(map[string]*types.Package, len(ordered))
+		u.files = make(map[*GoFile]*onDemandFileIndex, len(u.ownedFiles))
+		for _, pkg := range ordered {
+			imp := &unitImporter{
+				prog:      p,
+				unitPkgs:  unitPkgs,
+				importMap: pkg.ImportMap,
+			}
+			typed, err := checkPackage(p.corpus, imp, pkg)
+			if err != nil {
+				u.err = err
+				return
+			}
+			unitPkgs[pkg.ImportPath] = typed.Types
+			if u.isProd {
+				u.prod = typed.Types
+				p.imp.add(pkg.ImportPath, typed.Types)
+			}
+			for i, f := range typed.Files {
+				if u.ownedFiles[f] {
+					u.files[f] = buildOnDemandFileIndex(typed, typed.syntax[i])
+				}
+			}
+		}
+	})
+	return u.err
+}
+
+func topoSortUnit(pkgs []listedPackage) ([]listedPackage, error) {
+	byPath := make(map[string]listedPackage, len(pkgs))
+	paths := make([]string, 0, len(pkgs))
+	for _, pkg := range pkgs {
+		if _, dup := byPath[pkg.ImportPath]; !dup {
+			byPath[pkg.ImportPath] = pkg
+			paths = append(paths, pkg.ImportPath)
+		}
+	}
+	sort.Strings(paths)
+
+	state := make(map[string]uint8, len(paths))
+	order := make([]listedPackage, 0, len(paths))
+	var visit func(p string) error
+	visit = func(p string) error {
+		switch state[p] {
+		case 2:
+			return nil
+		case 1:
+			return fmt.Errorf("import cycle involving %s", p)
+		}
+		state[p] = 1
+		pkg := byPath[p]
+		for _, dep := range pkg.Imports {
+			if _, inUnit := byPath[dep]; inUnit {
+				if err := visit(dep); err != nil {
+					return err
+				}
+			}
+		}
+		state[p] = 2
+		order = append(order, pkg)
+		return nil
+	}
+	for _, p := range paths {
+		if err := visit(p); err != nil {
+			return nil, err
+		}
+	}
+	return order, nil
 }
 
 // TypedPackages returns the typed packages at or below each module-relative

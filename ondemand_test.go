@@ -1,0 +1,521 @@
+package snib_test
+
+import (
+	"go/ast"
+	"testing"
+
+	"github.com/paintedwolf-ai/snib"
+	"github.com/paintedwolf-ai/snib/snibtest"
+)
+
+func findFileCallsInFunc(prog *snib.Program, f *snib.GoFile, funcName string) []snib.Resolution {
+	var out []snib.Resolution
+	for _, decl := range f.Syntax().Decls {
+		fn, ok := decl.(*ast.FuncDecl)
+		if !ok || fn.Name.Name != funcName || fn.Body == nil {
+			continue
+		}
+		ast.Inspect(fn.Body, func(n ast.Node) bool {
+			if call, ok := n.(*ast.CallExpr); ok {
+				out = append(out, prog.ResolveCall(f, call))
+			}
+			return true
+		})
+	}
+	return out
+}
+
+func TestOnDemandResolutionShapesAndRoots(t *testing.T) {
+	t.Parallel()
+
+	layout := snib.Layout{
+		GoRoots:     []string{"."},
+		SourceRoots: []string{"internal"},
+	}
+	files := map[string]string{
+		"internal/yaml.v3/y.go": "package yaml\n\nfunc Load() {}\n",
+		"internal/a/a.go": `package a
+
+func Target() {}
+`,
+		"internal/a/a_test.go": `package a
+
+import (
+	"os"
+	"testing"
+	"example.com/fixture/internal/yaml.v3"
+)
+
+type fake struct{}
+
+func (fake) Exit(int) {}
+
+var _ = os.Exit
+
+func testHelper() {}
+
+func TestInPkg(t *testing.T) {
+	_ = t
+	os := fake{}
+	os.Exit(1)
+	yaml.Load()
+	Target()
+	testHelper()
+}
+`,
+		"internal/a/dot_test.go": `package a
+
+import (
+	. "os"
+	"testing"
+)
+
+func TestInPkgDot(t *testing.T) {
+	_ = t
+	Exit(1)
+}
+`,
+		"internal/a/ext_test.go": `package a_test
+
+import (
+	"os"
+	"testing"
+	"example.com/fixture/internal/a"
+	"example.com/fixture/internal/yaml.v3"
+)
+
+type extFake struct{}
+
+func (extFake) Exit(int) {}
+
+var _ = os.Exit
+
+func TestExternal(t *testing.T) {
+	_ = t
+	os := extFake{}
+	os.Exit(1)
+	yaml.Load()
+	a.Target()
+}
+`,
+		"internal/a/ext_dot_test.go": `package a_test
+
+import (
+	. "os"
+	"testing"
+)
+
+func TestExternalDot(t *testing.T) {
+	_ = t
+	Exit(1)
+}
+`,
+		"config/cfg.go": `package config
+
+import (
+	"os"
+	"example.com/fixture/internal/a"
+	"example.com/fixture/internal/yaml.v3"
+)
+
+func Init() {
+	os.Exit(0)
+	yaml.Load()
+	a.Target()
+}
+`,
+		"internal/b/b.go": `package b
+
+import "example.com/fixture/internal/a"
+
+func CallTarget() {
+	a.Target()
+}
+`,
+	}
+
+	corpus := snibtest.Fixture(t, layout, "", files)
+	defer corpus.Close()
+
+	prog := corpus.Types()
+	g := corpus.Go()
+
+	// Production-only corpus has not triggered any on-demand checking.
+	if stats := corpus.Stats(); stats.TypeChecks != 1 || stats.OnDemandUnits != 0 || stats.OnDemandChecks != 0 {
+		t.Fatalf("before on-demand: stats = %+v, want TypeChecks=1 OnDemandUnits=0 OnDemandChecks=0", stats)
+	}
+
+	// Non-SourceRoots production package config/cfg.go is not in up-front Packages.
+	if _, upFront := prog.Packages["example.com/fixture/config"]; upFront {
+		t.Fatal("config should not be loaded up front when SourceRoots is [internal]")
+	}
+
+	// 1. In-package test: shadowed os.Exit -> fake.Exit, versioned yaml.v3.Load, a.Target.
+	inPkgFile, ok := g.File("internal/a/a_test.go")
+	if !ok {
+		t.Fatal("missing internal/a/a_test.go")
+	}
+	inPkgCalls := findFileCallsInFunc(prog, inPkgFile, "TestInPkg")
+	if len(inPkgCalls) != 4 {
+		t.Fatalf("TestInPkg calls = %d, want 4: %+v", len(inPkgCalls), inPkgCalls)
+	}
+	wantFake := snib.Identity{Pkg: "example.com/fixture/internal/a", Recv: "fake", Name: "Exit"}
+	wantYAML := snib.Identity{Pkg: "example.com/fixture/internal/yaml.v3", Name: "Load"}
+	wantTarget := snib.Identity{Pkg: "example.com/fixture/internal/a", Name: "Target"}
+	if !inPkgCalls[0].IsResolved() || inPkgCalls[0].Object != wantFake {
+		t.Errorf("in-pkg shadowed os.Exit = %+v, want %v", inPkgCalls[0], wantFake)
+	}
+	if !inPkgCalls[1].IsResolved() || inPkgCalls[1].Object != wantYAML {
+		t.Errorf("in-pkg yaml.Load = %+v, want %v", inPkgCalls[1], wantYAML)
+	}
+	if !inPkgCalls[2].IsResolved() || inPkgCalls[2].Object != wantTarget {
+		t.Errorf("in-pkg Target() = %+v, want %v", inPkgCalls[2], wantTarget)
+	}
+
+	// 2. Dot-imported Exit(1) in in-package test (same unit; also exercises re-parse after eviction).
+	inPkgDotFile, ok := g.File("internal/a/dot_test.go")
+	if !ok {
+		t.Fatal("missing internal/a/dot_test.go")
+	}
+	inPkgDotCalls := findFileCallsInFunc(prog, inPkgDotFile, "TestInPkgDot")
+	if len(inPkgDotCalls) != 1 || !inPkgDotCalls[0].IsResolved() || !inPkgDotCalls[0].Object.Is("os", "Exit") {
+		t.Errorf("in-pkg dot Exit(1) = %+v, want resolved os.Exit", inPkgDotCalls)
+	}
+
+	// 3. External _test package: shadowed os.Exit -> extFake.Exit, yaml.v3.Load, a.Target.
+	extFile, ok := g.File("internal/a/ext_test.go")
+	if !ok {
+		t.Fatal("missing internal/a/ext_test.go")
+	}
+	extCalls := findFileCallsInFunc(prog, extFile, "TestExternal")
+	if len(extCalls) != 3 {
+		t.Fatalf("TestExternal calls = %d, want 3: %+v", len(extCalls), extCalls)
+	}
+	wantExtFake := snib.Identity{Pkg: "example.com/fixture/internal/a_test", Recv: "extFake", Name: "Exit"}
+	if !extCalls[0].IsResolved() || extCalls[0].Object != wantExtFake {
+		t.Errorf("ext shadowed os.Exit = %+v, want %v", extCalls[0], wantExtFake)
+	}
+	if !extCalls[1].IsResolved() || extCalls[1].Object != wantYAML {
+		t.Errorf("ext yaml.Load = %+v, want %v", extCalls[1], wantYAML)
+	}
+	if !extCalls[2].IsResolved() || extCalls[2].Object != wantTarget {
+		t.Errorf("ext a.Target = %+v, want %v", extCalls[2], wantTarget)
+	}
+
+	// 4. External _test package dot-imported Exit(1).
+	extDotFile, ok := g.File("internal/a/ext_dot_test.go")
+	if !ok {
+		t.Fatal("missing internal/a/ext_dot_test.go")
+	}
+	extDotCalls := findFileCallsInFunc(prog, extDotFile, "TestExternalDot")
+	if len(extDotCalls) != 1 || !extDotCalls[0].IsResolved() || !extDotCalls[0].Object.Is("os", "Exit") {
+		t.Errorf("ext dot Exit(1) = %+v, want resolved os.Exit", extDotCalls)
+	}
+
+	// All four test files belong to the same test target unit, checked once.
+	if stats := corpus.Stats(); stats.OnDemandUnits != 1 || stats.OnDemandChecks != 1 {
+		t.Fatalf("after one test unit: stats = %+v, want OnDemandUnits=1 OnDemandChecks=1", stats)
+	}
+
+	// 5. Same Identity across production (internal/b), in-package test, and external test.
+	prodBFile, ok := g.File("internal/b/b.go")
+	if !ok {
+		t.Fatal("missing internal/b/b.go")
+	}
+	prodBCalls := findFileCallsInFunc(prog, prodBFile, "CallTarget")
+	if len(prodBCalls) != 1 || !prodBCalls[0].IsResolved() {
+		t.Fatalf("prod b.CallTarget = %+v, want resolved", prodBCalls)
+	}
+	if prodBCalls[0].Object != inPkgCalls[2].Object || inPkgCalls[2].Object != extCalls[2].Object {
+		t.Fatalf("identities differ across prod/in-pkg/ext: prod=%v in-pkg=%v ext=%v",
+			prodBCalls[0].Object, inPkgCalls[2].Object, extCalls[2].Object)
+	}
+
+	// 6. Non-SourceRoots production package config/cfg.go resolves via on-demand typing.
+	cfgFile, ok := g.File("config/cfg.go")
+	if !ok {
+		t.Fatal("missing config/cfg.go")
+	}
+	cfgCalls := findFileCallsInFunc(prog, cfgFile, "Init")
+	if len(cfgCalls) != 3 {
+		t.Fatalf("config.Init calls = %d, want 3: %+v", len(cfgCalls), cfgCalls)
+	}
+	if !cfgCalls[0].IsResolved() || !cfgCalls[0].Object.Is("os", "Exit") {
+		t.Errorf("config os.Exit = %+v, want os.Exit", cfgCalls[0])
+	}
+	if !cfgCalls[1].IsResolved() || cfgCalls[1].Object != wantYAML {
+		t.Errorf("config yaml.Load = %+v, want %v", cfgCalls[1], wantYAML)
+	}
+	if !cfgCalls[2].IsResolved() || cfgCalls[2].Object != wantTarget {
+		t.Errorf("config a.Target = %+v, want %v", cfgCalls[2], wantTarget)
+	}
+	if stats := corpus.Stats(); stats.OnDemandUnits != 2 || stats.OnDemandChecks != 2 {
+		t.Fatalf("after test unit + config unit: stats = %+v, want OnDemandUnits=2 OnDemandChecks=2", stats)
+	}
+}
+
+func TestOnDemandCountercasesAndEviction(t *testing.T) {
+	t.Parallel()
+
+	t.Run("test helper is not visible in production and production identity is unchanged by tests", func(t *testing.T) {
+		prodOnly := map[string]string{
+			"internal/p/p.go": `package p
+
+func Helper() {}
+
+func Run() {
+	Helper()
+}
+`,
+		}
+		withTest := snibtest.With(prodOnly, map[string]string{
+			"internal/p/p_test.go": `package p
+
+import "testing"
+
+func onlyInTest() {}
+
+func TestP(t *testing.T) {
+	_ = t
+	onlyInTest()
+	Helper()
+}
+`,
+		})
+
+		c1 := snibtest.Fixture(t, rootLayout, "", prodOnly)
+		defer c1.Close()
+		c2 := snibtest.Fixture(t, rootLayout, "", withTest)
+		defer c2.Close()
+
+		p1 := c1.Types()
+		p2 := c2.Types()
+
+		// Trigger on-demand check of p_test.go in c2.
+		tf, ok := c2.Go().File("internal/p/p_test.go")
+		if !ok {
+			t.Fatal("missing internal/p/p_test.go")
+		}
+		testCalls := findFileCallsInFunc(p2, tf, "TestP")
+		if len(testCalls) != 2 || !testCalls[0].IsResolved() || !testCalls[0].Object.Is("example.com/fixture/internal/p", "onlyInTest") {
+			t.Fatalf("TestP calls = %+v, want onlyInTest resolved", testCalls)
+		}
+
+		// Production package scope must not contain onlyInTest.
+		prodPkg := p2.Packages["example.com/fixture/internal/p"]
+		if prodPkg.Types.Scope().Lookup("onlyInTest") != nil {
+			t.Fatal("onlyInTest from _test.go leaked into production package scope")
+		}
+
+		// Production resolution yields identical Identity with or without tests.
+		f1, _ := c1.Go().File("internal/p/p.go")
+		f2, _ := c2.Go().File("internal/p/p.go")
+		calls1 := findFileCallsInFunc(p1, f1, "Run")
+		calls2 := findFileCallsInFunc(p2, f2, "Run")
+		if len(calls1) != 1 || len(calls2) != 1 || calls1[0].Object != calls2[0].Object {
+			t.Fatalf("production identity changed with tests: without=%+v with=%+v", calls1, calls2)
+		}
+	})
+
+	t.Run("re-parsing evicted test file resolves identically for Call, Selector, and Ident", func(t *testing.T) {
+		files := map[string]string{
+			"internal/ev/ev.go": "package ev\n\nfunc Ping() {}\n",
+			"internal/ev/first_test.go": `package ev
+
+import "testing"
+
+func TestFirst(t *testing.T) {
+	_ = t
+	Ping()
+}
+`,
+			"internal/ev/second_test.go": `package ev
+
+import (
+	"os"
+	"testing"
+)
+
+func TestSecond(t *testing.T) {
+	_ = t
+	os.Exit(1)
+	Ping()
+}
+`,
+		}
+		corpus := snibtest.Fixture(t, rootLayout, "", files)
+		defer corpus.Close()
+
+		prog := corpus.Types()
+		g := corpus.Go()
+
+		// Resolve first_test.go first; second_test.go is not yet cached, so its AST is
+		// parsed during unit checking and evicted immediately after indexing.
+		first, _ := g.File("internal/ev/first_test.go")
+		second, _ := g.File("internal/ev/second_test.go")
+		firstCalls := findFileCallsInFunc(prog, first, "TestFirst")
+		if len(firstCalls) != 1 || !firstCalls[0].IsResolved() || !firstCalls[0].Object.Is("example.com/fixture/internal/ev", "Ping") {
+			t.Fatalf("TestFirst = %+v, want ev.Ping", firstCalls)
+		}
+
+		// Calling second.Syntax() now re-parses from disk using the preserved tokenFile base.
+		sf := second.Syntax()
+		var gotExitCall, gotExitSel, gotExitIdent, gotPingCall snib.Resolution
+		ast.Inspect(sf, func(n ast.Node) bool {
+			switch node := n.(type) {
+			case *ast.CallExpr:
+				res := prog.ResolveCall(second, node)
+				if res.IsResolved() && res.Object.Is("os", "Exit") {
+					gotExitCall = res
+				}
+				if res.IsResolved() && res.Object.Is("example.com/fixture/internal/ev", "Ping") {
+					gotPingCall = res
+				}
+			case *ast.SelectorExpr:
+				if node.Sel.Name == "Exit" {
+					gotExitSel = prog.ResolveSelector(second, node)
+					gotExitIdent = prog.ResolveIdent(second, node.Sel)
+				}
+			}
+			return true
+		})
+		if !gotExitCall.IsResolved() || !gotExitCall.Object.Is("os", "Exit") {
+			t.Errorf("re-parsed ResolveCall(os.Exit) = %+v, want resolved os.Exit", gotExitCall)
+		}
+		if !gotExitSel.IsResolved() || !gotExitSel.Object.Is("os", "Exit") {
+			t.Errorf("re-parsed ResolveSelector(os.Exit) = %+v, want resolved os.Exit", gotExitSel)
+		}
+		if !gotExitIdent.IsResolved() || !gotExitIdent.Object.Is("os", "Exit") {
+			t.Errorf("re-parsed ResolveIdent(Exit) = %+v, want resolved os.Exit", gotExitIdent)
+		}
+		if !gotPingCall.IsResolved() || !gotPingCall.Object.Is("example.com/fixture/internal/ev", "Ping") {
+			t.Errorf("re-parsed ResolveCall(Ping) = %+v, want resolved ev.Ping", gotPingCall)
+		}
+		if stats := corpus.Stats(); stats.OnDemandUnits != 1 || stats.OnDemandChecks != 1 {
+			t.Fatalf("stats = %+v, want OnDemandUnits=1 OnDemandChecks=1", stats)
+		}
+	})
+
+	t.Run("excluded and build-constrained files return Unresolved ReasonMissingTypeInfo", func(t *testing.T) {
+		files := map[string]string{
+			"internal/a/a.go": "package a\n\nfunc Ok() {}\n",
+			"internal/a/win_only.go": `//go:build ignore
+
+package a
+
+import "os"
+
+func win() { os.Exit(1) }
+`,
+			"test/ex/ex.go": `package ex
+
+import "os"
+
+func excluded() { os.Exit(1) }
+`,
+		}
+		corpus := snibtest.Fixture(t, rootLayout, "", files)
+		defer corpus.Close()
+
+		prog := corpus.Types()
+		g := corpus.Go()
+
+		for _, rel := range []string{"internal/a/win_only.go", "test/ex/ex.go"} {
+			f, ok := g.File(rel)
+			if !ok {
+				t.Fatalf("missing %s", rel)
+			}
+			var calls []snib.Resolution
+			ast.Inspect(f.Syntax(), func(n ast.Node) bool {
+				if call, ok := n.(*ast.CallExpr); ok {
+					calls = append(calls, prog.ResolveCall(f, call))
+				}
+				return true
+			})
+			if len(calls) != 1 || !calls[0].IsUnresolved() || calls[0].Reason != snib.ReasonMissingTypeInfo {
+				t.Errorf("%s call = %+v, want Unresolved(ReasonMissingTypeInfo)", rel, calls)
+			}
+		}
+	})
+
+	t.Run("type error in _test.go fails closed when asked while production-only check passes", func(t *testing.T) {
+		files := map[string]string{
+			"internal/a/a.go": `package a
+
+func Good() int { return 1 }
+`,
+			"internal/a/broken_test.go": `package a
+
+import "testing"
+
+func TestBroken(t *testing.T) {
+	_ = t
+	var x int = "not an int"
+	_ = x
+	Good()
+}
+`,
+		}
+		corpus := snibtest.Fixture(t, rootLayout, "", files)
+		defer corpus.Close()
+
+		prodRule := snib.Invariant{
+			Name:    "prod-only",
+			Anchors: []snib.Anchor{snib.Func("internal/a", "Good")},
+			Check: func(r *snib.Run) {
+				prog := r.Types()
+				f := r.GoFile("internal/a/a.go")
+				if _, ok := prog.PackageForFile(f); !ok {
+					r.Fatalf("expected production file in typed program")
+				}
+			},
+		}
+		snibtest.Expect(t, snib.Evaluate(corpus, prodRule), snibtest.Passes, 0)
+		if stats := corpus.Stats(); stats.TypeChecks != 1 || stats.OnDemandUnits != 0 {
+			t.Fatalf("after prod-only rule: stats = %+v, want TypeChecks=1 OnDemandUnits=0", stats)
+		}
+
+		testRule := snib.Invariant{
+			Name:    "asks-broken-test",
+			Anchors: []snib.Anchor{snib.Func("internal/a", "Good")},
+			Check: func(r *snib.Run) {
+				prog := r.Types()
+				f := r.GoFile("internal/a/broken_test.go")
+				ast.Inspect(f.Syntax(), func(n ast.Node) bool {
+					if call, ok := n.(*ast.CallExpr); ok {
+						_ = prog.ResolveCall(f, call)
+					}
+					return true
+				})
+			},
+		}
+		snibtest.Expect(t, snib.Evaluate(corpus, testRule), snibtest.Fails, 0)
+		if stats := corpus.Stats(); stats.OnDemandUnits != 1 || stats.OnDemandChecks != 1 {
+			t.Fatalf("after broken test rule: stats = %+v, want OnDemandUnits=1 OnDemandChecks=1", stats)
+		}
+	})
+
+	t.Run("test unit importing local package outside SourceRoots resolves cleanly", func(t *testing.T) {
+		layout := snib.Layout{
+			GoRoots:     []string{"internal", "test"},
+			SourceRoots: []string{"internal"},
+		}
+		files := map[string]string{
+			"internal/app/app.go":     "package app\n\nfunc Run() {}\n",
+			"test/helper/helper.go":   "package helper\n\nfunc Assert() {}\n",
+			"internal/app/app_test.go": "package app_test\n\nimport (\n\t\"testing\"\n\t\"example.com/fixture/test/helper\"\n)\n\nfunc TestApp(t *testing.T) {\n\t_ = t\n\thelper.Assert()\n}\n",
+		}
+		corpus := snibtest.Fixture(t, layout, "", files)
+		defer corpus.Close()
+
+		prog := corpus.Types()
+		tf, ok := corpus.Go().File("internal/app/app_test.go")
+		if !ok {
+			t.Fatal("missing internal/app/app_test.go")
+		}
+		calls := findFileCallsInFunc(prog, tf, "TestApp")
+		if len(calls) != 1 || !calls[0].IsResolved() || !calls[0].Object.Is("example.com/fixture/test/helper", "Assert") {
+			t.Fatalf("TestApp calls = %+v, want resolved helper.Assert", calls)
+		}
+	})
+}

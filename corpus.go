@@ -95,16 +95,18 @@ type Corpus struct {
 	root   string
 	layout Layout
 
-	goOnce  sync.Once
-	goSrc   *GoCorpus
-	goErr   error
-	typed   onceValue[*Program]
-	texts   sync.Map // repo-relative path -> *onceValue[[]byte]
-	trees   sync.Map // cache key -> *onceValue[[]TreeFile]
-	parts   sync.Map // part name -> *onceValue[any]
-	parses  atomic.Int64
-	typings atomic.Int64
-	scratch onceValue[string]
+	goOnce         sync.Once
+	goSrc          *GoCorpus
+	goErr          error
+	typed          onceValue[*Program]
+	texts          sync.Map // repo-relative path -> *onceValue[[]byte]
+	trees          sync.Map // cache key -> *onceValue[[]TreeFile]
+	parts          sync.Map // part name -> *onceValue[any]
+	parses         atomic.Int64
+	typings        atomic.Int64
+	onDemandUnits  atomic.Int64
+	onDemandChecks atomic.Int64
+	scratch        onceValue[string]
 
 	closeMu sync.Mutex
 	closers []func() error
@@ -116,6 +118,10 @@ type Stats struct {
 	GoParses int64
 	// TypeChecks counts type-checks of the Go production packages.
 	TypeChecks int64
+	// OnDemandUnits counts on-demand units type-checked.
+	OnDemandUnits int64
+	// OnDemandChecks counts total on-demand unit check executions.
+	OnDemandChecks int64
 }
 
 // Load returns a corpus rooted at a repository checkout or a fixture tree.
@@ -166,7 +172,12 @@ func (c *Corpus) ModuleDir() string { return c.layout.moduleDir(c.root) }
 
 // Stats reports the loads performed so far.
 func (c *Corpus) Stats() Stats {
-	return Stats{GoParses: c.parses.Load(), TypeChecks: c.typings.Load()}
+	return Stats{
+		GoParses:       c.parses.Load(),
+		TypeChecks:     c.typings.Load(),
+		OnDemandUnits:  c.onDemandUnits.Load(),
+		OnDemandChecks: c.onDemandChecks.Load(),
+	}
 }
 
 // OnClose registers a cleanup function invoked by Close.
