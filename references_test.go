@@ -1107,37 +1107,84 @@ func TestLocalInit(t *testing.T) {
 		}
 	})
 
-	t.Run("unsafe builtin call resolves as NotRefBuiltin rather than unresolved", func(t *testing.T) {
+	t.Run("unsafe functions have identity in typed, untyped, and dot-imported files while len stays NotRefBuiltin", func(t *testing.T) {
 		files := map[string]string{
 			"internal/a/a.go": `package a
 
 import "unsafe"
 
-func Size(x int) uintptr {
+func Size(x []int) uintptr {
+	_ = len(x)
 	return unsafe.Sizeof(x)
+}
+`,
+			"internal/a/dot.go": `package a
+
+import . "unsafe"
+
+func DotSize(x int) uintptr {
+	return Sizeof(x)
+}
+`,
+			"internal/a/a_test.go": `package a
+
+import (
+	"testing"
+	"unsafe"
+)
+
+func TestSize(t *testing.T) {
+	_ = t
+	var x int
+	_ = unsafe.Sizeof(x)
 }
 `,
 		}
 		corpus := snibtest.Fixture(t, rootLayout, "", files)
 		defer corpus.Close()
 
-		var callRes snib.Resolution
+		wantTarget := snib.Identity{Pkg: "unsafe", Name: "Sizeof"}
+		var typedHits, dotHits, untypedHits int
+		var lenRes snib.Resolution
+
 		rule := snib.Invariant{
-			Name:    "unsafe-builtin",
+			Name:    "unsafe-identity",
 			Anchors: []snib.Anchor{snib.Func("internal/a", "Size")},
 			Check: func(r *snib.Run) {
-				f := r.GoFile("internal/a/a.go")
-				ast.Inspect(f.Syntax(), func(n ast.Node) bool {
-					if call, ok := n.(*ast.CallExpr); ok {
-						callRes = r.ResolveCall(f, call)
+				af := r.GoFile("internal/a/a.go")
+				r.RefsTo(af, af.Syntax(), func(ref snib.Reference) {
+					if ref.Use == snib.RefCall && ref.ObjKind == snib.ObjFunc {
+						typedHits++
+					}
+				}, wantTarget)
+				ast.Inspect(af.Syntax(), func(n ast.Node) bool {
+					if call, ok := n.(*ast.CallExpr); ok && snib.CalleeName(call) == "len" {
+						lenRes = r.ResolveCall(af, call)
 					}
 					return true
 				})
+
+				df := r.GoFile("internal/a/dot.go")
+				r.RefsTo(df, df.Syntax(), func(ref snib.Reference) {
+					if ref.Use == snib.RefCall && ref.ObjKind == snib.ObjFunc {
+						dotHits++
+					}
+				}, wantTarget)
+
+				tf := r.GoFile("internal/a/a_test.go")
+				r.RefsTo(tf, tf.Syntax(), func(ref snib.Reference) {
+					if ref.Use == snib.RefCall && ref.Object == wantTarget {
+						untypedHits++
+					}
+				}, wantTarget)
 			},
 		}
 		snibtest.Expect(t, snib.Evaluate(corpus, rule), snibtest.Passes, 0)
-		if callRes.Kind != snib.NotAReference || callRes.NotRef != snib.NotRefBuiltin {
-			t.Fatalf("unsafe.Sizeof call = %+v, want NotAReference(NotRefBuiltin)", callRes)
+		if typedHits != 1 || dotHits != 1 || untypedHits != 1 {
+			t.Fatalf("unsafe.Sizeof hits = (typed=%d, dot=%d, untyped=%d), want (1, 1, 1)", typedHits, dotHits, untypedHits)
+		}
+		if lenRes.Kind != snib.NotAReference || lenRes.NotRef != snib.NotRefBuiltin {
+			t.Fatalf("len(x) = %+v, want NotAReference(NotRefBuiltin)", lenRes)
 		}
 	})
 }

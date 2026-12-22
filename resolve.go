@@ -249,6 +249,14 @@ func IdentityOf(obj types.Object) (Identity, ObjectKind, bool) {
 			}, ObjType, true
 		}
 		return Identity{}, ObjUnknown, false
+	case *types.Builtin:
+		if o != nil && o.Pkg() != nil && o.Name() != "_" {
+			return Identity{
+				Pkg:  o.Pkg().Path(),
+				Name: o.Name(),
+			}, ObjFunc, true
+		}
+		return Identity{}, ObjUnknown, false
 	default:
 		return Identity{}, ObjUnknown, false
 	}
@@ -371,6 +379,9 @@ func (p *TypedPackage) resolveIdent(id *ast.Ident) Resolution {
 		}
 		switch o := obj.(type) {
 		case *types.Builtin:
+			if ident, okind, ok := IdentityOf(o); ok {
+				return Resolution{Kind: Resolved, Object: ident, ObjKind: okind, Pos: id.Pos()}
+			}
 			return Resolution{Kind: NotAReference, NotRef: NotRefBuiltin, Pos: id.Pos()}
 		case *types.PkgName:
 			return Resolution{Kind: NotAReference, NotRef: NotRefOther, Pos: id.Pos()}
@@ -431,7 +442,10 @@ func (p *TypedPackage) resolveSelector(sel *ast.SelectorExpr) Resolution {
 		}
 	}
 	if obj, ok := p.Info.Uses[sel.Sel]; ok && obj != nil {
-		if _, isBuiltin := obj.(*types.Builtin); isBuiltin {
+		if b, isBuiltin := obj.(*types.Builtin); isBuiltin {
+			if ident, okind, ok := IdentityOf(b); ok {
+				return Resolution{Kind: Resolved, Object: ident, ObjKind: okind, Pos: pos}
+			}
 			return Resolution{Kind: NotAReference, NotRef: NotRefBuiltin, Pos: pos}
 		}
 		if ident, okind, ok := IdentityOf(obj); ok {
@@ -475,6 +489,9 @@ func (p *TypedPackage) resolveCall(call *ast.CallExpr) Resolution {
 		}
 		switch o := obj.(type) {
 		case *types.Builtin:
+			if ident, okind, ok := IdentityOf(o); ok {
+				return Resolution{Kind: Resolved, Object: ident, ObjKind: okind, Pos: pos}
+			}
 			return Resolution{Kind: NotAReference, NotRef: NotRefBuiltin, Pos: pos}
 		case *types.TypeName:
 			return Resolution{Kind: NotAReference, NotRef: NotRefConversion, Pos: pos}
@@ -516,6 +533,9 @@ func (p *TypedPackage) resolveCall(call *ast.CallExpr) Resolution {
 		if obj, ok := p.Info.Uses[f.Sel]; ok && obj != nil {
 			switch o := obj.(type) {
 			case *types.Builtin:
+				if ident, okind, ok := IdentityOf(o); ok {
+					return Resolution{Kind: Resolved, Object: ident, ObjKind: okind, Pos: pos}
+				}
 				return Resolution{Kind: NotAReference, NotRef: NotRefBuiltin, Pos: pos}
 			case *types.Func:
 				if ident, okind, ok := IdentityOf(o); ok {

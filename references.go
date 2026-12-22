@@ -11,7 +11,11 @@ import (
 type RefUse uint8
 
 const (
-	// RefCall means the reference is invoked in call position.
+	// RefCall means the reference is invoked in call position. In an untyped
+	// file without type information, a conversion to a type declared in another
+	// package (such as time.Duration(x)) looks like a call and is reported with
+	// RefCall rather than RefValue, so rules should not depend on RefCall vs
+	// RefValue for types.
 	RefCall RefUse = iota + 1
 	// RefValue means the reference is named outside call position (function or
 	// method value, type, variable, constant, or conversion target).
