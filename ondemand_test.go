@@ -739,11 +739,11 @@ func TestBrokenImport(t *testing.T) {
 				af := r.GoFile("internal/a/a_test.go")
 				prog := r.Types()
 				shadowCalls := findFileCallsInFunc(prog, af, "TestShadowed")
-				if len(shadowCalls) != 1 || !shadowCalls[0].IsResolved() || shadowCalls[0].Identity.Name != "Exit" || shadowCalls[0].Identity.Pkg == "os" {
+				if len(shadowCalls) != 1 || !shadowCalls[0].IsResolved() || shadowCalls[0].Target.Name != "Exit" || shadowCalls[0].Target.Pkg == "os" {
 					r.Fatalf("TestShadowed calls = %+v, want resolved fakeOS.Exit", shadowCalls)
 				}
 				realCalls := findFileCallsInFunc(prog, af, "TestReal")
-				if len(realCalls) != 1 || !realCalls[0].IsResolved() || realCalls[0].Identity != (snib.Identity{Pkg: "os", Name: "Exit"}) {
+				if len(realCalls) != 1 || !realCalls[0].IsResolved() || realCalls[0].Target != (snib.Identity{Pkg: "os", Name: "Exit"}) {
 					r.Fatalf("TestReal calls = %+v, want resolved os.Exit", realCalls)
 				}
 			},
