@@ -78,6 +78,34 @@ index := snib.RunPart(r, "call-index", func(r *snib.Run) (*myIndex, error) {
 
 A `RunPart` loader has no rule of its own and may not call `Report`, `ReportAt`, `ReportKey`, or `Exempt`.
 
+## Proving a family can fail
+
+Enroll complete families in the package that holds their fixtures. In its
+`TestMain(m *testing.M)`, call `os.Exit(snibtest.Run(m, family))`. Pass more
+families as additional arguments. The check runs after parallel tests finish.
+A full run fails with a sorted list of uncovered rules. Fixtures in another
+package run in a separate process and cannot contribute. A nonempty `-run`,
+`-skip`, `-list` or `-fuzz` filter reports coverage unchecked and preserves
+the test exit status. Run the package without filters in CI.
+
+In each fixture or matrix row, use `rule := snibtest.Rule(t, family, name)`.
+Evaluate that rule as declared or use `snibtest.Bare(rule)` to remove repository
+exemptions. Pair a passing control with a fixture that asserts `Violates` and
+checks the actual violations with `ExpectSite` or `ExpectSites`. Match file,
+line and key exactly, including an empty key for `ReportAt`. Only a matched
+violation site credits the named rule. An outcome count, an unresolved site
+or an invariant taken directly from a slice cannot supply that evidence.
+A misspelled external target can pass shape validation but leaves its rule
+uncovered when no fixture can make it match.
+
+For data, use `r.ReportInput(snib.InputSite{File: "config/list", Line: 2, Key: "beta"}, "invalid entry")`.
+Supply a clean slash-separated repository-relative path and a nonempty key.
+The key consumes an exemption just as in `ReportKey`. Use a one-based line
+where the input has lines. Zero asserts that the input has no lines, including
+a missing file. The caller supplies this fact because reporting need not read
+the input. Use `Report` and `Diff` for summaries beside specific findings.
+A rule reporting only summaries remains uncovered.
+
 ## Packages
 
 - `github.com/paintedwolf-ai/snib`: `Family`, `Invariant`, `Anchor`, `Exemption`, `Finding`, `Result`, `Evaluate`, `Corpus` with memoized `Part`/`RunPart` and fail-closed accessors, evidence-backed reference resolution (`Identity`, `Resolution`, `Reference`, `RefsTo`, `PackageRefs`, `References`), and the typed Go corpus (`GoCorpus`, `Program`, AST and selector helpers).

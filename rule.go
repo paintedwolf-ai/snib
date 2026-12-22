@@ -9,6 +9,7 @@ import (
 	"errors"
 	"fmt"
 	"go/token"
+	"io/fs"
 	"path/filepath"
 	"sort"
 	"strings"
@@ -20,10 +21,22 @@ type Family struct {
 	Invariants []Invariant
 }
 
+// Rule selects a named rule and binds its family to subsequent evaluations.
+func (f Family) Rule(name string) (Invariant, bool) {
+	for _, rule := range f.Invariants {
+		if rule.Name == name {
+			rule.family = f.Name
+			return rule, true
+		}
+	}
+	return Invariant{}, false
+}
+
 // Invariant is one checked property of a repository. Check reports through the
 // Run; it never touches testing.T.
 type Invariant struct {
-	Name string
+	family string
+	Name   string
 	// Anchors must resolve in the corpus, so a rename cannot silence the invariant.
 	Anchors []Anchor
 	// Exempt entries are consumed by Run.Exempt; one never consumed fails.
@@ -47,6 +60,22 @@ type Finding struct {
 	Message string
 	Reason  UnresolvedReason
 	pos     token.Pos
+	origin  violationSite
+}
+
+type violationSite struct {
+	family, rule, file, key string
+	line                    int
+}
+
+// ViolationRule identifies an unchanged violation site for the snibtest fixture check.
+// Unresolved findings and rules evaluated outside a family carry no identity.
+func (f Finding) ViolationRule() (family, rule string, ok bool) {
+	v := f.origin
+	if v.family == "" || v.rule == "" || v.file != f.File || v.line != f.Line || v.key != f.Key {
+		return "", "", false
+	}
+	return v.family, v.rule, true
 }
 
 // String renders the finding for diagnostic output.
@@ -73,7 +102,10 @@ func (f Finding) String() string {
 
 // Result is what one evaluation found.
 type Result struct {
-	TargetFailures  []TargetFailure
+	TargetFailures []TargetFailure
+	// Family is empty for a rule selected without Family.Rule.
+	Family          string
+	Rule            string
 	Violations      []Finding
 	Unresolved      []Finding
 	MissingAnchors  []string
@@ -151,6 +183,15 @@ func (a abort) Error() string { return a.err.Error() }
 
 // Evaluate checks one invariant against c.
 func Evaluate(c *Corpus, rule Invariant) (res Result) {
+	defer func() {
+		res.Family, res.Rule = rule.family, rule.Name
+		if rule.family != "" {
+			for i := range res.Violations {
+				f := &res.Violations[i]
+				f.origin = violationSite{rule.family, rule.Name, f.File, f.Key, f.Line}
+			}
+		}
+	}()
 	if rule.Check == nil {
 		return Result{Err: fmt.Errorf("rule %s has no check", rule.Name)}
 	}
@@ -220,53 +261,52 @@ func (r *Run) Must(err error) {
 	}
 }
 
-// Report records a violation.
-func (r *Run) Report(format string, args ...any) {
-	if r.inPart {
-		r.Fatalf("RunPart %q cannot call Report; report from the rule instead", r.partName)
+// InputSite locates a violation in a repository-relative input file.
+// Line is one-based. Use zero for an input without line numbers.
+type InputSite struct {
+	File string
+	Line int
+	Key  string
+}
+
+// ReportInput records a data violation unless its key is exempt.
+func (r *Run) ReportInput(site InputSite, format string, args ...any) {
+	if !fs.ValidPath(site.File) || site.File == "." || strings.Contains(site.File, `\`) || !filepath.IsLocal(site.File) || strings.TrimSpace(site.Key) == "" || site.Line < 0 {
+		r.Fatalf("invalid input site %+v", site)
 	}
-	r.violations = append(r.violations, Finding{
-		Message: fmt.Sprintf(format, args...),
-	})
+	r.report(site, token.NoPos, format, args...)
+}
+
+// Report records a summary without a site.
+func (r *Run) Report(format string, args ...any) {
+	r.report(InputSite{}, token.NoPos, format, args...)
 }
 
 // ReportAt records a violation at a Go source position.
 func (r *Run) ReportAt(pos token.Pos, format string, args ...any) {
-	if r.inPart {
-		r.Fatalf("RunPart %q cannot call ReportAt; report from the rule instead", r.partName)
-	}
-	var file string
-	var line int
-	if pos.IsValid() && r.Corpus != nil {
-		file, line = r.Go().fileLine(pos)
-	}
-	r.violations = append(r.violations, Finding{
-		File:    file,
-		Line:    line,
-		Message: fmt.Sprintf(format, args...),
-		pos:     pos,
-	})
+	r.report(InputSite{}, pos, format, args...)
 }
 
-// ReportKey records a violation with an exemption key at pos, unless key is
-// exempt. When key is exempt, the exemption is marked used and nothing is
-// recorded.
+// ReportKey records a violation at pos unless its key is exempt.
 func (r *Run) ReportKey(key string, pos token.Pos, format string, args ...any) {
-	if r.inPart {
-		r.Fatalf("RunPart %q cannot call ReportKey; report from the rule instead", r.partName)
+	if strings.TrimSpace(key) == "" {
+		r.Fatalf("ReportKey requires a key. Use ReportAt for an unkeyed finding")
 	}
-	if r.Exempt(key) {
+	r.report(InputSite{Key: key}, pos, format, args...)
+}
+
+func (r *Run) report(site InputSite, pos token.Pos, format string, args ...any) {
+	if r.inPart {
+		r.Fatalf("RunPart %q cannot report a violation. Report from the rule instead", r.partName)
+	}
+	if site.Key != "" && r.Exempt(site.Key) {
 		return
 	}
-	var file string
-	var line int
 	if pos.IsValid() && r.Corpus != nil {
-		file, line = r.Go().fileLine(pos)
+		site.File, site.Line = r.Go().fileLine(pos)
 	}
 	r.violations = append(r.violations, Finding{
-		File:    file,
-		Line:    line,
-		Key:     key,
+		File: site.File, Line: site.Line, Key: site.Key,
 		Message: fmt.Sprintf(format, args...),
 		pos:     pos,
 	})
