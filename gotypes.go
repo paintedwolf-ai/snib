@@ -26,16 +26,49 @@ type Program struct {
 	Fset     *token.FileSet
 	Packages map[string]*TypedPackage
 	// Order lists package paths with each package after its imports.
-	Order []string
+	Order  []string
+	byFile map[*GoFile]*TypedPackage
+}
+
+// PackageForFile returns the typed package owning f, if f is in the typed program.
+func (p *Program) PackageForFile(f *GoFile) (*TypedPackage, bool) {
+	if p == nil || f == nil {
+		return nil, false
+	}
+	tp, ok := p.byFile[f]
+	return tp, ok
+}
+
+type cgoTypeError struct {
+	pos token.Pos
+	msg string
 }
 
 // TypedPackage is one type-checked package.
 type TypedPackage struct {
-	Path   string
-	Types  *types.Package
-	Info   *types.Info
-	Files  []*GoFile
-	syntax []*ast.File
+	Path      string
+	Types     *types.Package
+	Info      *types.Info
+	Files     []*GoFile
+	syntax    []*ast.File
+	hasCgo    bool
+	cgoErrs   []cgoTypeError
+	cgoIdents map[*ast.Ident]bool
+}
+
+// TypeErrors returns any type-checker errors recorded while checking a cgo
+// package, in deterministic order. Non-cgo packages fail loading on any type
+// error and always return nil.
+func (p *TypedPackage) TypeErrors() []string {
+	if p == nil || len(p.cgoErrs) == 0 {
+		return nil
+	}
+	out := make([]string, len(p.cgoErrs))
+	for i, e := range p.cgoErrs {
+		out[i] = e.msg
+	}
+	sort.Strings(out)
+	return out
 }
 
 // Syntax returns the package's parsed files matching Info.
@@ -284,7 +317,11 @@ func typeCheck(g *GoCorpus, layout Layout) (*Program, error) {
 		}
 	}
 
-	prog := &Program{Fset: g.Fset, Packages: map[string]*TypedPackage{}}
+	prog := &Program{
+		Fset:     g.Fset,
+		Packages: map[string]*TypedPackage{},
+		byFile:   map[*GoFile]*TypedPackage{},
+	}
 	imp := &programImporter{
 		local: map[string]*types.Package{},
 		export: importer.ForCompiler(g.Fset, "gc", func(p string) (io.ReadCloser, error) {
@@ -333,6 +370,9 @@ func typeCheck(g *GoCorpus, layout Layout) (*Program, error) {
 				return
 			}
 			prog.Packages[pkg.ImportPath] = typed
+			for _, f := range typed.Files {
+				prog.byFile[f] = typed
+			}
 		}()
 	}
 	wg.Wait()
@@ -365,20 +405,37 @@ func checkPackage(g *GoCorpus, imp *programImporter, pkg listedPackage) (*TypedP
 		files = append(files, f.Syntax())
 	}
 	typed.syntax = files
-	var typeErrs []string
+	var typeErrs []cgoTypeError
 	conf := types.Config{
 		Importer:    imp,
 		FakeImportC: len(pkg.CgoFiles) > 0,
-		Error:       func(err error) { typeErrs = append(typeErrs, err.Error()) },
+		Error: func(err error) {
+			var pos token.Pos
+			if te, ok := err.(types.Error); ok {
+				pos = te.Pos
+			}
+			typeErrs = append(typeErrs, cgoTypeError{pos: pos, msg: err.Error()})
+		},
 	}
 	checked, _ := conf.Check(pkg.ImportPath, g.Fset, files, typed.Info)
-	if len(typeErrs) > 0 && len(pkg.CgoFiles) == 0 {
-		sort.Strings(typeErrs)
-		n := len(typeErrs)
-		if n > 5 {
-			n = 5
+	typed.hasCgo = len(pkg.CgoFiles) > 0
+	if len(typeErrs) > 0 {
+		if !typed.hasCgo {
+			msgs := make([]string, len(typeErrs))
+			for i, e := range typeErrs {
+				msgs[i] = e.msg
+			}
+			sort.Strings(msgs)
+			n := len(msgs)
+			if n > 5 {
+				n = 5
+			}
+			return nil, fmt.Errorf("type-check %s:\n  %s", pkg.ImportPath, strings.Join(msgs[:n], "\n  "))
 		}
-		return nil, fmt.Errorf("type-check %s:\n  %s", pkg.ImportPath, strings.Join(typeErrs[:n], "\n  "))
+		typed.cgoErrs = typeErrs
+	}
+	if typed.hasCgo {
+		typed.cgoIdents = indexCgoIdents(files, typed.Info)
 	}
 	typed.Types = checked
 	imp.add(pkg.ImportPath, checked)
@@ -441,26 +498,7 @@ func (r *Run) TypedPackage(dir string) *TypedPackage {
 	return pkg
 }
 
-// Callee returns the function or method a call statically invokes, or nil.
-func (p *TypedPackage) Callee(call *ast.CallExpr) *types.Func {
-	fun := ast.Unparen(call.Fun)
-	if index, ok := fun.(*ast.IndexExpr); ok {
-		fun = index.X
-	}
-	if index, ok := fun.(*ast.IndexListExpr); ok {
-		fun = index.X
-	}
-	switch f := fun.(type) {
-	case *ast.Ident:
-		fn, _ := p.Info.Uses[f].(*types.Func)
-		return fn
-	case *ast.SelectorExpr:
-		if sel, ok := p.Info.Selections[f]; ok {
-			fn, _ := sel.Obj().(*types.Func)
-			return fn
-		}
-		fn, _ := p.Info.Uses[f.Sel].(*types.Func)
-		return fn
-	}
-	return nil
+// Callee resolves the callee of call through the package's type information.
+func (p *TypedPackage) Callee(call *ast.CallExpr) Resolution {
+	return p.ResolveCall(call)
 }

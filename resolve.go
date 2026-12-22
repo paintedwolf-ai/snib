@@ -2,6 +2,7 @@ package snib
 
 import (
 	"fmt"
+	"go/ast"
 	"go/token"
 	"go/types"
 )
@@ -81,6 +82,10 @@ const (
 	// ReasonMissingTypeInfo means a typed file had no type-checker entry for
 	// the expression.
 	ReasonMissingTypeInfo
+	// ReasonTypesRequired means syntactic evidence alone cannot answer the
+	// question (for example a method call, a composite-literal key, or an
+	// unqualified identifier not declared in the package or predeclared).
+	ReasonTypesRequired
 )
 
 func (r UnresolvedReason) String() string {
@@ -97,6 +102,8 @@ func (r UnresolvedReason) String() string {
 		return "cgo type error"
 	case ReasonMissingTypeInfo:
 		return "missing type information"
+	case ReasonTypesRequired:
+		return "types required"
 	default:
 		return fmt.Sprintf("UnresolvedReason(%d)", r)
 	}
@@ -134,30 +141,28 @@ func (k ObjectKind) String() string {
 }
 
 // Identity uniquely identifies a Go package-level declaration or method by
-// canonical source import path, receiver type name (for methods on named types),
-// name, and kind. Comparable directly with ==.
+// canonical source import path, receiver type name (non-empty for methods),
+// and name. Comparable directly with ==.
 type Identity struct {
 	Pkg  string
 	Recv string
 	Name string
-	Kind ObjectKind
 }
 
 // Is reports whether id is a package-level declaration named name in pkg.
-// It ignores Kind apart from methods (which lets C.name match without a kind)
-// and never matches a method.
+// It never matches a method (which always has a non-empty Recv).
 func (id Identity) Is(pkg, name string) bool {
-	return id.Kind != ObjMethod && id.Recv == "" && id.Pkg == pkg && id.Name == name
+	return id.Recv == "" && id.Pkg == pkg && id.Name == name
 }
 
 // IsMethod reports whether id is a method named name on receiver type recv in pkg.
 func (id Identity) IsMethod(pkg, recv, name string) bool {
-	return id.Kind == ObjMethod && id.Pkg == pkg && id.Recv == recv && id.Name == name
+	return id.Recv != "" && id.Pkg == pkg && id.Recv == recv && id.Name == name
 }
 
 // String renders id as "pkg.Name" or "(pkg.Recv).Name".
 func (id Identity) String() string {
-	if id.Kind == ObjMethod {
+	if id.Recv != "" {
 		if id.Pkg == "" {
 			return "(" + id.Recv + ")." + id.Name
 		}
@@ -170,12 +175,12 @@ func (id Identity) String() string {
 }
 
 // IdentityOf converts a package-level declaration or method types.Object to its
-// canonical Identity. Locals, parameters, results, struct fields, and methods
-// on receivers with no package-level name (unnamed interfaces or function-local
-// types) have no Identity and return (Identity{}, false).
-func IdentityOf(obj types.Object) (Identity, bool) {
+// canonical Identity and ObjectKind. Locals, parameters, results, struct fields,
+// and methods on receivers with no package-level name (unnamed interfaces or
+// function-local types) have no Identity and return (Identity{}, ObjUnknown, false).
+func IdentityOf(obj types.Object) (Identity, ObjectKind, bool) {
 	if obj == nil {
-		return Identity{}, false
+		return Identity{}, ObjUnknown, false
 	}
 	pkgPath := ""
 	if p := obj.Pkg(); p != nil {
@@ -187,52 +192,47 @@ func IdentityOf(obj types.Object) (Identity, bool) {
 		if sig != nil && sig.Recv() != nil {
 			recv, ok := receiverTypeName(sig.Recv().Type())
 			if !ok {
-				return Identity{}, false
+				return Identity{}, ObjUnknown, false
 			}
 			return Identity{
 				Pkg:  pkgPath,
 				Recv: recv,
 				Name: o.Name(),
-				Kind: ObjMethod,
-			}, true
+			}, ObjMethod, true
 		}
 		if isPackageScope(o) {
 			return Identity{
 				Pkg:  pkgPath,
 				Name: o.Name(),
-				Kind: ObjFunc,
-			}, true
+			}, ObjFunc, true
 		}
-		return Identity{}, false
+		return Identity{}, ObjUnknown, false
 	case *types.Var:
 		if isPackageScope(o) && !o.IsField() {
 			return Identity{
 				Pkg:  pkgPath,
 				Name: o.Name(),
-				Kind: ObjVar,
-			}, true
+			}, ObjVar, true
 		}
-		return Identity{}, false
+		return Identity{}, ObjUnknown, false
 	case *types.Const:
 		if isPackageScope(o) {
 			return Identity{
 				Pkg:  pkgPath,
 				Name: o.Name(),
-				Kind: ObjConst,
-			}, true
+			}, ObjConst, true
 		}
-		return Identity{}, false
+		return Identity{}, ObjUnknown, false
 	case *types.TypeName:
 		if isPackageScope(o) {
 			return Identity{
 				Pkg:  pkgPath,
 				Name: o.Name(),
-				Kind: ObjType,
-			}, true
+			}, ObjType, true
 		}
-		return Identity{}, false
+		return Identity{}, ObjUnknown, false
 	default:
-		return Identity{}, false
+		return Identity{}, ObjUnknown, false
 	}
 }
 
@@ -263,11 +263,13 @@ func receiverTypeName(t types.Type) (string, bool) {
 
 // Resolution is the three-state result of resolving a reference.
 type Resolution struct {
-	Kind   ResolutionKind
-	Object Identity
-	NotRef NotRefKind
-	Reason UnresolvedReason
-	Pos    token.Pos
+	Kind    ResolutionKind
+	Object  Identity
+	ObjKind ObjectKind
+	NotRef  NotRefKind
+	Reason  UnresolvedReason
+	Detail  string
+	Pos     token.Pos
 }
 
 // IsResolved reports whether r resolved to a declared object.
@@ -290,6 +292,9 @@ func (r Resolution) String() string {
 	case NotAReference:
 		return "not a reference (" + r.NotRef.String() + ")"
 	case Unresolved:
+		if r.Detail != "" {
+			return "unresolved (" + r.Reason.String() + ": " + r.Detail + ")"
+		}
 		return "unresolved (" + r.Reason.String() + ")"
 	default:
 		return "invalid resolution"
@@ -301,7 +306,8 @@ func (r Resolution) String() string {
 type FileCoverage uint8
 
 const (
-	CoverageTyped FileCoverage = iota + 1
+	CoverageTypedUpFront FileCoverage = iota + 1
+	CoverageTypedOnDemand
 	CoverageBuildConstraint
 	CoverageExcludedLayout
 	CoverageNotListed
@@ -309,8 +315,10 @@ const (
 
 func (c FileCoverage) String() string {
 	switch c {
-	case CoverageTyped:
-		return "typed"
+	case CoverageTypedUpFront:
+		return "typed up front"
+	case CoverageTypedOnDemand:
+		return "typed on demand"
 	case CoverageBuildConstraint:
 		return "excluded by build constraint"
 	case CoverageExcludedLayout:
@@ -320,4 +328,277 @@ func (c FileCoverage) String() string {
 	default:
 		return fmt.Sprintf("FileCoverage(%d)", c)
 	}
+}
+
+// ResolveIdent resolves an identifier use through the package's type information.
+func (p *TypedPackage) ResolveIdent(id *ast.Ident) Resolution {
+	if id == nil {
+		return Resolution{Kind: NotAReference, NotRef: NotRefOther}
+	}
+	if p == nil || p.Info == nil {
+		return Resolution{Kind: Unresolved, Reason: ReasonMissingTypeInfo, Pos: id.Pos()}
+	}
+	if p.cgoIdents[id] {
+		return Resolution{
+			Kind:   Resolved,
+			Object: Identity{Pkg: "C", Name: id.Name},
+			Pos:    id.Pos(),
+		}
+	}
+	if _, inDefs := p.Info.Defs[id]; inDefs {
+		return Resolution{Kind: NotAReference, NotRef: NotRefOther, Pos: id.Pos()}
+	}
+	for _, sf := range p.syntax {
+		if sf.Name == id {
+			return Resolution{Kind: NotAReference, NotRef: NotRefOther, Pos: id.Pos()}
+		}
+	}
+	obj, ok := p.Info.Uses[id]
+	if !ok || obj == nil {
+		return p.unresolvedFor(id.Pos())
+	}
+	switch o := obj.(type) {
+	case *types.Builtin:
+		return Resolution{Kind: NotAReference, NotRef: NotRefBuiltin, Pos: id.Pos()}
+	case *types.PkgName:
+		return Resolution{Kind: NotAReference, NotRef: NotRefOther, Pos: id.Pos()}
+	case *types.Var:
+		if o.IsField() {
+			return Resolution{Kind: NotAReference, NotRef: NotRefOther, Pos: id.Pos()}
+		}
+		if ident, okind, ok := IdentityOf(o); ok {
+			return Resolution{Kind: Resolved, Object: ident, ObjKind: okind, Pos: id.Pos()}
+		}
+		return Resolution{Kind: NotAReference, NotRef: NotRefLocal, Pos: id.Pos()}
+	case *types.Func, *types.Const, *types.TypeName:
+		if ident, okind, ok := IdentityOf(o); ok {
+			return Resolution{Kind: Resolved, Object: ident, ObjKind: okind, Pos: id.Pos()}
+		}
+		return Resolution{Kind: NotAReference, NotRef: NotRefLocal, Pos: id.Pos()}
+	default:
+		return Resolution{Kind: NotAReference, NotRef: NotRefOther, Pos: id.Pos()}
+	}
+}
+
+// ResolveSelector resolves a selector expression through the package's type information.
+// Its position is sel.Sel.Pos() so chained selectors have distinct positions.
+func (p *TypedPackage) ResolveSelector(sel *ast.SelectorExpr) Resolution {
+	if sel == nil {
+		return Resolution{Kind: NotAReference, NotRef: NotRefOther}
+	}
+	pos := sel.Sel.Pos()
+	if p == nil || p.Info == nil {
+		return Resolution{Kind: Unresolved, Reason: ReasonMissingTypeInfo, Pos: pos}
+	}
+	if p.isCgoSelector(sel) {
+		return Resolution{
+			Kind:   Resolved,
+			Object: Identity{Pkg: "C", Name: sel.Sel.Name},
+			Pos:    pos,
+		}
+	}
+	if s, ok := p.Info.Selections[sel]; ok {
+		switch s.Kind() {
+		case types.MethodVal, types.MethodExpr:
+			if ident, okind, ok := IdentityOf(s.Obj()); ok {
+				return Resolution{Kind: Resolved, Object: ident, ObjKind: okind, Pos: pos}
+			}
+			return Resolution{Kind: NotAReference, NotRef: NotRefOther, Pos: pos}
+		case types.FieldVal:
+			return Resolution{Kind: NotAReference, NotRef: NotRefOther, Pos: pos}
+		}
+	}
+	if obj, ok := p.Info.Uses[sel.Sel]; ok && obj != nil {
+		if ident, okind, ok := IdentityOf(obj); ok {
+			return Resolution{Kind: Resolved, Object: ident, ObjKind: okind, Pos: pos}
+		}
+		return Resolution{Kind: NotAReference, NotRef: NotRefOther, Pos: pos}
+	}
+	return p.unresolvedFor(pos)
+}
+
+// ResolveCall resolves the callee of a call expression through the package's type information.
+// Its position is the callee identifier (Sel.Pos() for a selector, ident.Pos() for a plain call,
+// or call.Lparen when there is no callee identifier) so chained calls have distinct positions.
+func (p *TypedPackage) ResolveCall(call *ast.CallExpr) Resolution {
+	if call == nil {
+		return Resolution{Kind: NotAReference, NotRef: NotRefOther}
+	}
+	fun := ast.Unparen(call.Fun)
+	pos := callPos(call, fun)
+	if p == nil || p.Info == nil {
+		return Resolution{Kind: Unresolved, Reason: ReasonMissingTypeInfo, Pos: pos}
+	}
+	if tv, ok := p.Info.Types[fun]; ok && tv.IsType() {
+		return Resolution{Kind: NotAReference, NotRef: NotRefConversion, Pos: pos}
+	}
+	if idx, ok := fun.(*ast.IndexExpr); ok {
+		fun = ast.Unparen(idx.X)
+	}
+	if idx, ok := fun.(*ast.IndexListExpr); ok {
+		fun = ast.Unparen(idx.X)
+	}
+	pos = callPos(call, fun)
+	if tv, ok := p.Info.Types[fun]; ok && tv.IsType() {
+		return Resolution{Kind: NotAReference, NotRef: NotRefConversion, Pos: pos}
+	}
+	switch f := fun.(type) {
+	case *ast.Ident:
+		obj, ok := p.Info.Uses[f]
+		if !ok || obj == nil {
+			return p.unresolvedFor(pos)
+		}
+		switch o := obj.(type) {
+		case *types.Builtin:
+			return Resolution{Kind: NotAReference, NotRef: NotRefBuiltin, Pos: pos}
+		case *types.TypeName:
+			return Resolution{Kind: NotAReference, NotRef: NotRefConversion, Pos: pos}
+		case *types.Func:
+			if ident, okind, ok := IdentityOf(o); ok {
+				return Resolution{Kind: Resolved, Object: ident, ObjKind: okind, Pos: pos}
+			}
+			return Resolution{Kind: NotAReference, NotRef: NotRefDynamicCall, Pos: pos}
+		case *types.Var:
+			if p.hasInvalidType(o.Type()) {
+				return p.unresolvedFor(pos)
+			}
+			return Resolution{Kind: NotAReference, NotRef: NotRefDynamicCall, Pos: pos}
+		default:
+			return Resolution{Kind: NotAReference, NotRef: NotRefDynamicCall, Pos: pos}
+		}
+	case *ast.SelectorExpr:
+		if p.isCgoSelector(f) {
+			return Resolution{
+				Kind:   Resolved,
+				Object: Identity{Pkg: "C", Name: f.Sel.Name},
+				Pos:    pos,
+			}
+		}
+		if s, ok := p.Info.Selections[f]; ok {
+			switch s.Kind() {
+			case types.MethodVal, types.MethodExpr:
+				if ident, okind, ok := IdentityOf(s.Obj()); ok {
+					return Resolution{Kind: Resolved, Object: ident, ObjKind: okind, Pos: pos}
+				}
+				return Resolution{Kind: NotAReference, NotRef: NotRefDynamicCall, Pos: pos}
+			case types.FieldVal:
+				if p.hasInvalidType(s.Obj().Type()) {
+					return p.unresolvedFor(pos)
+				}
+				return Resolution{Kind: NotAReference, NotRef: NotRefDynamicCall, Pos: pos}
+			}
+		}
+		if obj, ok := p.Info.Uses[f.Sel]; ok && obj != nil {
+			switch o := obj.(type) {
+			case *types.Func:
+				if ident, okind, ok := IdentityOf(o); ok {
+					return Resolution{Kind: Resolved, Object: ident, ObjKind: okind, Pos: pos}
+				}
+				return Resolution{Kind: NotAReference, NotRef: NotRefDynamicCall, Pos: pos}
+			case *types.TypeName:
+				return Resolution{Kind: NotAReference, NotRef: NotRefConversion, Pos: pos}
+			case *types.Var:
+				if p.hasInvalidType(o.Type()) {
+					return p.unresolvedFor(pos)
+				}
+				return Resolution{Kind: NotAReference, NotRef: NotRefDynamicCall, Pos: pos}
+			}
+		}
+		return p.unresolvedFor(pos)
+	default:
+		if tv, ok := p.Info.Types[fun]; ok && p.hasInvalidType(tv.Type) {
+			return p.unresolvedFor(pos)
+		}
+		return Resolution{Kind: NotAReference, NotRef: NotRefDynamicCall, Pos: pos}
+	}
+}
+
+func callPos(call *ast.CallExpr, fun ast.Expr) token.Pos {
+	switch f := fun.(type) {
+	case *ast.Ident:
+		return f.Pos()
+	case *ast.SelectorExpr:
+		return f.Sel.Pos()
+	default:
+		return call.Lparen
+	}
+}
+
+func indexCgoIdents(files []*ast.File, info *types.Info) map[*ast.Ident]bool {
+	var out map[*ast.Ident]bool
+	for _, sf := range files {
+		ast.Inspect(sf, func(n ast.Node) bool {
+			sel, ok := n.(*ast.SelectorExpr)
+			if !ok {
+				return true
+			}
+			id, ok := sel.X.(*ast.Ident)
+			if !ok {
+				return true
+			}
+			pkgName, ok := info.Uses[id].(*types.PkgName)
+			if ok && pkgName.Imported() != nil && pkgName.Imported().Path() == "C" {
+				if out == nil {
+					out = map[*ast.Ident]bool{}
+				}
+				out[sel.Sel] = true
+			}
+			return true
+		})
+	}
+	return out
+}
+
+func (p *TypedPackage) isCgoSelector(sel *ast.SelectorExpr) bool {
+	id, ok := sel.X.(*ast.Ident)
+	if !ok {
+		return false
+	}
+	pkgName, ok := p.Info.Uses[id].(*types.PkgName)
+	return ok && pkgName.Imported() != nil && pkgName.Imported().Path() == "C"
+}
+
+func (p *TypedPackage) hasInvalidType(t types.Type) bool {
+	return t == nil || t == types.Typ[types.Invalid]
+}
+
+func (p *TypedPackage) unresolvedFor(pos token.Pos) Resolution {
+	if p.hasCgo {
+		return Resolution{
+			Kind:   Unresolved,
+			Reason: ReasonCgoTypeError,
+			Detail: p.cgoErrorNear(pos),
+			Pos:    pos,
+		}
+	}
+	return Resolution{Kind: Unresolved, Reason: ReasonMissingTypeInfo, Pos: pos}
+}
+
+func (p *TypedPackage) cgoErrorNear(pos token.Pos) string {
+	if len(p.cgoErrs) == 0 {
+		return ""
+	}
+	if len(p.Files) > 0 && p.Files[0].corpus != nil && pos.IsValid() {
+		fset := p.Files[0].corpus.Fset
+		want := fset.Position(pos)
+		var sameFile string
+		for _, e := range p.cgoErrs {
+			if !e.pos.IsValid() {
+				continue
+			}
+			ep := fset.Position(e.pos)
+			if ep.Filename == want.Filename {
+				if ep.Line == want.Line {
+					return e.msg
+				}
+				if sameFile == "" {
+					sameFile = e.msg
+				}
+			}
+		}
+		if sameFile != "" {
+			return sameFile
+		}
+	}
+	return p.cgoErrs[0].msg
 }
