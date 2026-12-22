@@ -97,8 +97,8 @@ func TestSummaryCoverage(t *testing.T) {
 func TestUnresolvedOutcome(t *testing.T) {
 	t.Parallel()
 
-	if got := unresolved.String(); got != "has unresolved references" {
-		t.Fatalf("unresolved.String() = %q, want %q", got, "has unresolved references")
+	if got := Unresolved.String(); got != "has unresolved references" {
+		t.Fatalf("Unresolved.String() = %q, want %q", got, "has unresolved references")
 	}
 
 	res := snib.Result{
@@ -108,7 +108,7 @@ func TestUnresolvedOutcome(t *testing.T) {
 			{File: "b.go", Line: 7},
 		},
 	}
-	Expect(t, res, unresolved, 2)
+	Expect(t, res, Unresolved, 2)
 	ExpectSite(t, res.Unresolved, "b.go", 4, "")
 	ExpectSites(t, res.Unresolved, []snib.Finding{
 		{File: "b.go", Line: 4},

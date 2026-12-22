@@ -60,7 +60,7 @@ func TestClean(t *testing.T) {
 		if !ok {
 			t.Fatal("missing internal/a/a_test.go")
 		}
-		var callRes, selRes resolution
+		var callRes, selRes Resolution
 		ast.Inspect(tf.Syntax(), func(n ast.Node) bool {
 			switch node := n.(type) {
 			case *ast.CallExpr:
@@ -96,7 +96,7 @@ func TestClean(t *testing.T) {
 		if len(gotRefs) != 1 || !gotRefs[0].Object.Is("os", "Exit") || gotRefs[0].Use != RefCall {
 			t.Fatalf("RefsTo = %+v, want [RefCall os.Exit]", gotRefs)
 		}
-		if stats := corpus.Stats(); stats.TypeChecks != 0 || stats.onDemandUnits != 0 || stats.onDemandChecks != 0 {
+		if stats := corpus.Stats(); stats.TypeChecks != 0 || stats.OnDemandUnits != 0 || stats.OnDemandChecks != 0 {
 			t.Fatalf("clean syntactic call should not trigger type-checking: stats = %+v", stats)
 		}
 	})
@@ -131,7 +131,7 @@ func TestShadowed(t *testing.T) {
 		if !ok {
 			t.Fatal("missing internal/a/a_test.go")
 		}
-		var callRes resolution
+		var callRes Resolution
 		ast.Inspect(tf.Syntax(), func(n ast.Node) bool {
 			if call, ok := n.(*ast.CallExpr); ok {
 				callRes = corpus.resolveCall(tf, call)
@@ -142,7 +142,7 @@ func TestShadowed(t *testing.T) {
 		if !callRes.IsResolved() || callRes.Object != want {
 			t.Fatalf("shadowed resolveCall = %+v, want %v", callRes, want)
 		}
-		if stats := corpus.Stats(); stats.TypeChecks != 1 || stats.onDemandUnits != 1 || stats.onDemandChecks != 1 {
+		if stats := corpus.Stats(); stats.TypeChecks != 1 || stats.OnDemandUnits != 1 || stats.OnDemandChecks != 1 {
 			t.Fatalf("shadowed call should escalate once: stats = %+v, want TypeChecks=1 OnDemandUnits=1 OnDemandChecks=1", stats)
 		}
 	})
@@ -173,17 +173,17 @@ func shadowed() {
 		if !ok {
 			t.Fatal("missing test/ex/ex.go")
 		}
-		var callRes resolution
+		var callRes Resolution
 		ast.Inspect(ef.Syntax(), func(n ast.Node) bool {
 			if call, ok := n.(*ast.CallExpr); ok {
 				callRes = corpus.resolveCall(ef, call)
 			}
 			return true
 		})
-		if !callRes.isUnresolved() || callRes.reason != reasonShadowedQualifier {
+		if !callRes.IsUnresolved() || callRes.reason != ReasonShadowedQualifier {
 			t.Fatalf("excluded shadowed call = %+v, want Unresolved(ReasonShadowedQualifier)", callRes)
 		}
-		if stats := corpus.Stats(); stats.TypeChecks != 0 || stats.onDemandUnits != 0 {
+		if stats := corpus.Stats(); stats.TypeChecks != 0 || stats.OnDemandUnits != 0 {
 			t.Fatalf("excluded file must not escalate to type-checking: stats = %+v", stats)
 		}
 	})

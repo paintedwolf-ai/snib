@@ -86,15 +86,15 @@ func TestSyntacticBuildConstrainedPositive(t *testing.T) {
 	want := []struct {
 		line    int
 		obj     Identity
-		objKind objectKind
+		objKind ObjectKind
 	}{
-		{line: 11, obj: Identity{Pkg: "os", Name: "Exit"}, objKind: objUnknown},
-		{line: 12, obj: Identity{Pkg: "example.com/fixture/internal/yaml.v3", Name: "Load"}, objKind: objFunc},
+		{line: 11, obj: Identity{Pkg: "os", Name: "Exit"}, objKind: ObjUnknown},
+		{line: 12, obj: Identity{Pkg: "example.com/fixture/internal/yaml.v3", Name: "Load"}, objKind: ObjFunc},
 	}
 	for i, w := range want {
 		res := f.resolveCallSyntactic(calls[i])
-		if res.Kind != resolved {
-			t.Fatalf("call %d: kind = %v (reason %v), want %v", i, res.Kind, res.reason, resolved)
+		if res.kind != resolved {
+			t.Fatalf("call %d: kind = %v (reason %v), want %v", i, res.kind, res.reason, resolved)
 		}
 		if res.Object != w.obj {
 			t.Fatalf("call %d: object = %+v, want %+v", i, res.Object, w.obj)
@@ -184,11 +184,11 @@ func shadowTypeSwitch(v any) {
 	}
 	for i, call := range calls {
 		res := f.resolveCallSyntactic(call)
-		if res.Kind != unresolved {
-			t.Fatalf("call %d (line %d): kind = %v, want %v", i, g.Line(call.Pos()), res.Kind, unresolved)
+		if res.kind != unresolved {
+			t.Fatalf("call %d (line %d): kind = %v, want %v", i, g.Line(call.Pos()), res.kind, unresolved)
 		}
-		if res.reason != reasonShadowedQualifier {
-			t.Fatalf("call %d (line %d): reason = %v, want %v", i, g.Line(call.Pos()), res.reason, reasonShadowedQualifier)
+		if res.reason != ReasonShadowedQualifier {
+			t.Fatalf("call %d (line %d): reason = %v, want %v", i, g.Line(call.Pos()), res.reason, ReasonShadowedQualifier)
 		}
 		if gotLine := g.Line(res.pos); gotLine != wantLines[i] {
 			t.Fatalf("call %d: line = %d, want %d", i, gotLine, wantLines[i])
@@ -215,7 +215,7 @@ func TestSyntacticDotImportUnresolved(t *testing.T) {
 		t.Fatalf("got %d calls, want 1", len(calls))
 	}
 	res := f.resolveCallSyntactic(calls[0])
-	if res.Kind != unresolved || res.reason != reasonDotImport {
+	if res.kind != unresolved || res.reason != ReasonDotImport {
 		t.Fatalf("call resolution = %+v, want Unresolved/ReasonDotImport", res)
 	}
 	if gotLine := g.Line(res.pos); gotLine != 8 {
@@ -227,7 +227,7 @@ func TestSyntacticDotImportUnresolved(t *testing.T) {
 		t.Fatalf("call.Fun = %T, want *ast.Ident", calls[0].Fun)
 	}
 	idRes := f.resolveIdentSyntactic(id)
-	if idRes.Kind != unresolved || idRes.reason != reasonDotImport {
+	if idRes.kind != unresolved || idRes.reason != ReasonDotImport {
 		t.Fatalf("ident resolution = %+v, want Unresolved/ReasonDotImport", idRes)
 	}
 	if gotLine := g.Line(idRes.pos); gotLine != 8 {
@@ -263,7 +263,7 @@ func TestSyntacticPackageNameDiffersFromDir(t *testing.T) {
 	}
 	res := f.resolveCallSyntactic(calls[0])
 	want := Identity{Pkg: "example.com/fixture/internal/my-pkg", Name: "Ping"}
-	if res.Kind != resolved || res.Object != want || res.objKind != objFunc {
+	if res.kind != resolved || res.Object != want || res.objKind != ObjFunc {
 		t.Fatalf("resolution = %+v, want Resolved %+v (ObjFunc)", res, want)
 	}
 	if gotLine := g.Line(res.pos); gotLine != 8 {
@@ -292,7 +292,7 @@ func TestSyntacticCgoAndUnknownImport(t *testing.T) {
 	}
 	cgoRes := cgoFile.resolveCallSyntactic(calls[0])
 	wantCall := Identity{Pkg: "C", Name: "puts"}
-	if cgoRes.Kind != resolved || cgoRes.Object != wantCall || cgoRes.objKind != objUnknown {
+	if cgoRes.kind != resolved || cgoRes.Object != wantCall || cgoRes.objKind != ObjUnknown {
 		t.Fatalf("cgo call = %+v, want Resolved %+v (ObjUnknown)", cgoRes, wantCall)
 	}
 	if gotLine := g.Line(cgoRes.pos); gotLine != 8 {
@@ -305,7 +305,7 @@ func TestSyntacticCgoAndUnknownImport(t *testing.T) {
 	}
 	errnoRes := cgoFile.resolveSelectorSyntactic(sels[1])
 	wantSel := Identity{Pkg: "C", Name: "errno"}
-	if errnoRes.Kind != resolved || errnoRes.Object != wantSel || errnoRes.objKind != objUnknown {
+	if errnoRes.kind != resolved || errnoRes.Object != wantSel || errnoRes.objKind != ObjUnknown {
 		t.Fatalf("cgo selector = %+v, want Resolved %+v (ObjUnknown)", errnoRes, wantSel)
 	}
 	if gotLine := g.Line(errnoRes.pos); gotLine != 9 {
@@ -321,7 +321,7 @@ func TestSyntacticCgoAndUnknownImport(t *testing.T) {
 		t.Fatalf("got %d unknown calls, want 1", len(unkCalls))
 	}
 	unkRes := unkFile.resolveCallSyntactic(unkCalls[0])
-	if unkRes.Kind != unresolved || unkRes.reason != reasonUnknownImportName {
+	if unkRes.kind != unresolved || unkRes.reason != ReasonUnknownImportName {
 		t.Fatalf("unknown import call = %+v, want Unresolved/ReasonUnknownImportName", unkRes)
 	}
 	if gotLine := g.Line(unkRes.pos); gotLine != 8 {
@@ -387,13 +387,13 @@ func use(t time.Time) {
 	// time.Duration(5): external package, cannot tell conversion from call.
 	durRes := appFile.resolveCallSyntactic(calls[0])
 	wantDur := Identity{Pkg: "time", Name: "Duration"}
-	if durRes.Kind != resolved || durRes.Object != wantDur || durRes.objKind != objUnknown {
+	if durRes.kind != resolved || durRes.Object != wantDur || durRes.objKind != ObjUnknown {
 		t.Fatalf("time.Duration(5) = %+v, want Resolved %+v with ObjUnknown", durRes, wantDur)
 	}
 
 	// t.Unix(): non-import base may be a method -> ReasonTypesRequired for general question.
 	unixRes := appFile.resolveCallSyntactic(calls[1])
-	if unixRes.Kind != unresolved || unixRes.reason != reasonTypesRequired {
+	if unixRes.kind != unresolved || unixRes.reason != ReasonTypesRequired {
 		t.Fatalf("t.Unix() general = %+v, want Unresolved/ReasonTypesRequired", unixRes)
 	}
 
@@ -410,7 +410,7 @@ func use(t time.Time) {
 		t.Fatal("missing composite literal key Name")
 	}
 	keyRes := appFile.resolveIdentSyntactic(keyIdent)
-	if keyRes.Kind != unresolved || keyRes.reason != reasonTypesRequired {
+	if keyRes.kind != unresolved || keyRes.reason != ReasonTypesRequired {
 		t.Fatalf("S{Name: 1} key = %+v, want Unresolved/ReasonTypesRequired", keyRes)
 	}
 
@@ -439,10 +439,10 @@ func use(t time.Time) {
 		}
 	}
 	sameNameRes := runRefsTo(Identity{Pkg: "example.com/fixture/test/app", Name: "Name"})
-	if len(sameNameRes.Unresolved) != 1 || sameNameRes.Unresolved[0].Reason != reasonTypesRequired {
+	if len(sameNameRes.Unresolved) != 1 || sameNameRes.Unresolved[0].Reason != ReasonTypesRequired {
 		t.Fatalf("RefsTo(test/app.Name) = %+v, want 1 Unresolved(ReasonTypesRequired)", sameNameRes)
 	}
-	if stats := corpus.Stats(); stats.TypeChecks != 0 || stats.onDemandUnits != 0 {
+	if stats := corpus.Stats(); stats.TypeChecks != 0 || stats.OnDemandUnits != 0 {
 		t.Fatalf("excluded file must not escalate to type-checking: stats = %+v", stats)
 	}
 
@@ -457,7 +457,7 @@ func use(t time.Time) {
 	}
 	helperRes := testFile.resolveCallSyntactic(testCalls[0])
 	wantHelper := Identity{Pkg: "example.com/fixture/internal/app", Name: "helper"}
-	if helperRes.Kind != resolved || helperRes.Object != wantHelper || helperRes.objKind != objFunc {
+	if helperRes.kind != resolved || helperRes.Object != wantHelper || helperRes.objKind != ObjFunc {
 		t.Fatalf("helper() in test file = %+v, want Resolved %+v (ObjFunc)", helperRes, wantHelper)
 	}
 }
@@ -511,16 +511,16 @@ func run() {
 	f.cachedAST = nil
 	f.mu.Unlock()
 
-	if res := f.resolveIdentSyntactic(keyIdent); res.Kind != unresolved || res.reason != reasonTypesRequired {
+	if res := f.resolveIdentSyntactic(keyIdent); res.kind != unresolved || res.reason != ReasonTypesRequired {
 		t.Fatalf("after eviction S{Name: 1} = %+v, want Unresolved/ReasonTypesRequired", res)
 	}
-	if res := f.resolveCallSyntactic(calls[0]); res.Kind != unresolved || res.reason != reasonShadowedQualifier {
+	if res := f.resolveCallSyntactic(calls[0]); res.kind != unresolved || res.reason != ReasonShadowedQualifier {
 		t.Fatalf("after eviction shadowed os.Exit = %+v, want Unresolved/ReasonShadowedQualifier", res)
 	}
 
 	// A synthetic identifier whose Pos is not in f's index must fail closed.
 	foreign := &ast.Ident{NamePos: 0, Name: "Name"}
-	if res := f.resolveIdentSyntactic(foreign); res.Kind != unresolved || res.reason != reasonTypesRequired {
+	if res := f.resolveIdentSyntactic(foreign); res.kind != unresolved || res.reason != ReasonTypesRequired {
 		t.Fatalf("missing pos ident = %+v, want Unresolved/ReasonTypesRequired", res)
 	}
 }
@@ -550,7 +550,7 @@ func use(x *T, p *func(int)) {
 	}
 	for i, call := range calls {
 		res := f.resolveCallSyntactic(call)
-		if res.Kind != unresolved || res.reason != reasonTypesRequired {
+		if res.kind != unresolved || res.reason != ReasonTypesRequired {
 			t.Fatalf("call %d: got %+v, want Unresolved/ReasonTypesRequired", i, res)
 		}
 		if res.pos != call.Lparen {
@@ -766,32 +766,32 @@ func constUsers() {
 	shadowUnresolved := 0
 	dotUnresolved := 0
 
-	checkAgree := func(fileRel string, kind string, syn, typed resolution) {
+	checkAgree := func(fileRel string, kind string, syn, typed Resolution) {
 		t.Helper()
 		if syn.pos != typed.pos {
 			t.Errorf("%s:%d (%s): syntactic Pos=%d != typed Pos=%d",
 				fileRel, g.Line(typed.pos), kind, syn.pos, typed.pos)
 		}
-		if syn.Kind == unresolved {
+		if syn.kind == unresolved {
 			return
 		}
 		// External-package type conversion: syntax cannot distinguish time.Duration(5)
 		// from a call and leaves ObjKind unset.
-		if kind == "call" && typed.Kind == NotAReference && typed.NotRef == notRefConversion &&
-			syn.Kind == resolved && syn.objKind == objUnknown {
+		if kind == "call" && typed.kind == notAReference && typed.notRef == notRefConversion &&
+			syn.kind == resolved && syn.objKind == ObjUnknown {
 			return
 		}
-		if syn.Kind != typed.Kind {
+		if syn.kind != typed.kind {
 			t.Errorf("%s:%d (%s): syntactic Kind=%v (%v) != typed Kind=%v (%v)",
-				fileRel, g.Line(typed.pos), kind, syn.Kind, syn, typed.Kind, typed)
+				fileRel, g.Line(typed.pos), kind, syn.kind, syn, typed.kind, typed)
 			return
 		}
-		if syn.Kind == resolved {
+		if syn.kind == resolved {
 			if syn.Object != typed.Object {
 				t.Errorf("%s:%d (%s): syntactic Object=%v != typed Object=%v",
 					fileRel, g.Line(typed.pos), kind, syn.Object, typed.Object)
 			}
-			if syn.objKind != objUnknown && syn.objKind != typed.objKind {
+			if syn.objKind != ObjUnknown && syn.objKind != typed.objKind {
 				t.Errorf("%s:%d (%s): syntactic ObjKind=%v != typed ObjKind=%v",
 					fileRel, g.Line(typed.pos), kind, syn.objKind, typed.objKind)
 			}
@@ -800,11 +800,11 @@ func constUsers() {
 
 	type refRecord struct {
 		obj  Identity
-		kind objectKind
-		use  refUse
-		res  resolution
+		kind ObjectKind
+		use  RefUse
+		res  Resolution
 	}
-	collectRefs := func(f *GoFile, resolveCall func(*ast.CallExpr) resolution, resolveSel func(*ast.SelectorExpr) resolution, resolveIdent func(*ast.Ident) resolution) map[token.Pos]refRecord {
+	collectRefs := func(f *GoFile, resolveCall func(*ast.CallExpr) Resolution, resolveSel func(*ast.SelectorExpr) Resolution, resolveIdent func(*ast.Ident) Resolution) map[token.Pos]refRecord {
 		out := map[token.Pos]refRecord{}
 		skip := map[ast.Node]bool{}
 		ast.Inspect(f.Syntax(), func(n ast.Node) bool {
@@ -817,9 +817,9 @@ func constUsers() {
 				if res.IsResolved() {
 					markHandledCallee(skip, fun, res)
 					out[res.pos] = refRecord{obj: res.Object, kind: res.objKind, use: RefCall, res: res}
-				} else if res.isUnresolved() {
+				} else if res.IsUnresolved() {
 					markHandledCallee(skip, fun, res)
-				} else if res.NotRef == NotRefBuiltin {
+				} else if res.notRef == notRefBuiltin {
 					if id, ok := fun.(*ast.Ident); ok {
 						skip[id] = true
 					}
@@ -834,7 +834,7 @@ func constUsers() {
 					skip[ast.Unparen(x.X)] = true
 				}
 				if res.IsResolved() {
-					out[res.pos] = refRecord{obj: res.Object, kind: res.objKind, use: refValue, res: res}
+					out[res.pos] = refRecord{obj: res.Object, kind: res.objKind, use: RefValue, res: res}
 				}
 			case *ast.Ident:
 				if skip[x] {
@@ -842,7 +842,7 @@ func constUsers() {
 				}
 				res := resolveIdent(x)
 				if res.IsResolved() {
-					out[res.pos] = refRecord{obj: res.Object, kind: res.objKind, use: refValue, res: res}
+					out[res.pos] = refRecord{obj: res.Object, kind: res.objKind, use: RefValue, res: res}
 				}
 			}
 			return true
@@ -860,13 +860,13 @@ func constUsers() {
 				typed := pkg.resolveCall(node)
 				checkAgree(f.Rel, "call", syn, typed)
 				if f.Rel == "internal/agree/shadow.go" {
-					if syn.Kind != unresolved || syn.reason != reasonShadowedQualifier {
+					if syn.kind != unresolved || syn.reason != ReasonShadowedQualifier {
 						t.Errorf("%s:%d: got %+v, want Unresolved/ReasonShadowedQualifier", f.Rel, g.Line(node.Pos()), syn)
 					}
 					shadowUnresolved++
 				}
 				if f.Rel == "internal/agree/dot.go" {
-					if syn.Kind != unresolved || syn.reason != reasonDotImport {
+					if syn.kind != unresolved || syn.reason != ReasonDotImport {
 						t.Errorf("%s:%d: got %+v, want Unresolved/ReasonDotImport", f.Rel, g.Line(node.Pos()), syn)
 					}
 					dotUnresolved++
@@ -883,7 +883,7 @@ func constUsers() {
 			if expr, ok := n.(ast.Expr); ok {
 				synVal, synOK, synUnres := f.foldConstString(expr)
 				typedVal, typedOK, _ := typedConstString(pkg.Info, expr)
-				if !synUnres.isUnresolved() && (synOK != typedOK || (synOK && synVal != typedVal)) {
+				if !synUnres.IsUnresolved() && (synOK != typedOK || (synOK && synVal != typedVal)) {
 					t.Errorf("%s:%d (ConstString): syntactic (%q, %v) != typed (%q, %v)",
 						f.Rel, g.Line(expr.Pos()), synVal, synOK, typedVal, typedOK)
 				}
@@ -902,11 +902,11 @@ func constUsers() {
 			if sr.obj != tr.obj {
 				t.Errorf("%s:%d (RefUse): syntactic obj %v != typed obj %v", f.Rel, g.Line(pos), sr.obj, tr.obj)
 			}
-			if sr.kind != objUnknown && sr.kind != tr.kind {
+			if sr.kind != ObjUnknown && sr.kind != tr.kind {
 				t.Errorf("%s:%d (RefUse): syntactic kind %v != typed kind %v", f.Rel, g.Line(pos), sr.kind, tr.kind)
 			}
 			// Documented conversion case: external-package type conversion looks like a call syntactically.
-			if sr.use != tr.use && !(sr.use == RefCall && tr.use == refValue && tr.kind == ObjType && sr.kind == objUnknown) {
+			if sr.use != tr.use && !(sr.use == RefCall && tr.use == RefValue && tr.kind == ObjType && sr.kind == ObjUnknown) {
 				t.Errorf("%s:%d (RefUse): syntactic use %v != typed use %v (%v)", f.Rel, g.Line(pos), sr.use, tr.use, sr.obj)
 			}
 		}

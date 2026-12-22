@@ -20,7 +20,7 @@ func TestProbeShapesOnReferences(t *testing.T) {
 		files   map[string]string
 		want    snibtest.Outcome
 		sites   []snib.Finding
-		wantUse snib.RefUseForTest
+		wantUse snib.RefUse
 	}{
 		"direct qualified call": {
 			files: map[string]string{
@@ -67,7 +67,7 @@ func TestProbeShapesOnReferences(t *testing.T) {
 			sites: []snib.Finding{
 				{File: "internal/a/val.go", Line: 5, Key: "internal/a/val.go:val"},
 			},
-			wantUse: snib.RefValueForTest,
+			wantUse: snib.RefValue,
 		},
 		"aliased import": {
 			files: map[string]string{
@@ -91,7 +91,7 @@ func TestProbeShapesOnReferences(t *testing.T) {
 			for _, mode := range []string{"RefsTo", "References"} {
 				mode := mode
 				t.Run(mode, func(t *testing.T) {
-					var gotUses []snib.RefUseForTest
+					var gotUses []snib.RefUse
 					rule := snib.Invariant{
 						Name:    "probe-refs-" + mode,
 						Claim:   "Every targeted use must resolve so forbidden calls and values are visible.",
@@ -179,8 +179,8 @@ func run() {
 	t.Run("all declaration kinds and uses", func(t *testing.T) {
 		type seenRef struct {
 			obj  snib.Identity
-			kind snib.ObjectKindForTest
-			use  snib.RefUseForTest
+			kind snib.ObjectKind
+			use  snib.RefUse
 		}
 		var got []seenRef
 		rule := snib.Invariant{
@@ -197,17 +197,17 @@ func run() {
 		snibtest.Expect(t, snib.Evaluate(corpus, rule), snibtest.Passes, 0)
 
 		want := []seenRef{
-			{idTag, snib.ObjConstForTest, snib.RefValueForTest},
-			{idHook, snib.ObjVarForTest, snib.RefValueForTest},
-			{idThing, snib.ObjType, snib.RefValueForTest},
-			{idPing, snib.ObjMethodForTest, snib.RefCall},
-			{idPing, snib.ObjMethodForTest, snib.RefValueForTest},
-			{idPing, snib.ObjMethodForTest, snib.RefValueForTest},
-			{idThing, snib.ObjType, snib.RefValueForTest},
-			{idGeneric, snib.ObjFuncForTest, snib.RefCall},
-			{idThing, snib.ObjType, snib.RefValueForTest},
-			{idGeneric, snib.ObjFuncForTest, snib.RefValueForTest},
-			{idThing, snib.ObjType, snib.RefValueForTest},
+			{idTag, snib.ObjConst, snib.RefValue},
+			{idHook, snib.ObjVar, snib.RefValue},
+			{idThing, snib.ObjType, snib.RefValue},
+			{idPing, snib.ObjMethod, snib.RefCall},
+			{idPing, snib.ObjMethod, snib.RefValue},
+			{idPing, snib.ObjMethod, snib.RefValue},
+			{idThing, snib.ObjType, snib.RefValue},
+			{idGeneric, snib.ObjFunc, snib.RefCall},
+			{idThing, snib.ObjType, snib.RefValue},
+			{idGeneric, snib.ObjFunc, snib.RefValue},
+			{idThing, snib.ObjType, snib.RefValue},
 		}
 		if len(got) != len(want) {
 			t.Fatalf("got %d refs:\n%+v\nwant %d:\n%+v", len(got), got, len(want), want)
@@ -299,9 +299,9 @@ func use() {
 			},
 		}
 		res := snib.Evaluate(corpus, rule)
-		expectUnresolved(t, res, 1)
+		snibtest.Expect(t, res, snibtest.Unresolved, 1)
 		snibtest.ExpectSite(t, res.Unresolved, "internal/cgoerr/c.go", 12, "")
-		if res.Unresolved[0].Reason != snib.ReasonCgoTypeErrorForTest {
+		if res.Unresolved[0].Reason != snib.ReasonCgoTypeError {
 			t.Fatalf("reason = %v, want ReasonCgoTypeError", res.Unresolved[0].Reason)
 		}
 	})
@@ -347,7 +347,7 @@ func TestClean(t *testing.T) {
 			},
 		}
 		snibtest.Expect(t, snib.Evaluate(corpus, rule), snibtest.Passes, 0)
-		if stats := corpus.Stats(); stats.TypeChecks != 0 || stats.OnDemandUnitsForTest() != 0 || stats.OnDemandChecksForTest() != 0 {
+		if stats := corpus.Stats(); stats.TypeChecks != 0 || stats.OnDemandUnits != 0 || stats.OnDemandChecks != 0 {
 			t.Fatalf("expected zero type-checking, got stats = %+v", stats)
 		}
 	})
@@ -390,7 +390,7 @@ func TestShadowed(t *testing.T) {
 			},
 		}
 		snibtest.Expect(t, snib.Evaluate(corpus, rule), snibtest.Passes, 0)
-		if stats := corpus.Stats(); stats.TypeChecks != 1 || stats.OnDemandUnitsForTest() != 1 || stats.OnDemandChecksForTest() != 1 {
+		if stats := corpus.Stats(); stats.TypeChecks != 1 || stats.OnDemandUnits != 1 || stats.OnDemandChecks != 1 {
 			t.Fatalf("expected one on-demand check, got stats = %+v", stats)
 		}
 	})
@@ -430,7 +430,7 @@ func TestSync(t *testing.T) {
 		res := snib.Evaluate(corpus, rule)
 		snibtest.Expect(t, res, snibtest.Violates, 1)
 		snibtest.ExpectSite(t, res.Violations, "internal/a/a_test.go", 11, "internal/a/a_test.go:TestSync")
-		if stats := corpus.Stats(); stats.OnDemandUnitsForTest() != 1 {
+		if stats := corpus.Stats(); stats.OnDemandUnits != 1 {
 			t.Fatalf("expected OnDemandUnits=1, got stats = %+v", stats)
 		}
 	})
@@ -471,12 +471,12 @@ func shadowed() {
 			},
 		}
 		res := snib.Evaluate(corpus, rule)
-		expectUnresolved(t, res, 1)
+		snibtest.Expect(t, res, snibtest.Unresolved, 1)
 		snibtest.ExpectSite(t, res.Unresolved, "test/ex/ex.go", 13, "")
-		if res.Unresolved[0].Reason != snib.ReasonShadowedQualifierForTest {
+		if res.Unresolved[0].Reason != snib.ReasonShadowedQualifier {
 			t.Fatalf("reason = %v, want ReasonShadowedQualifier", res.Unresolved[0].Reason)
 		}
-		if stats := corpus.Stats(); stats.TypeChecks != 0 || stats.OnDemandUnitsForTest() != 0 {
+		if stats := corpus.Stats(); stats.TypeChecks != 0 || stats.OnDemandUnits != 0 {
 			t.Fatalf("excluded file must not escalate, got stats = %+v", stats)
 		}
 	})
@@ -565,7 +565,7 @@ func useCgo() {
 			},
 		}
 		snibtest.Expect(t, snib.Evaluate(c, rule), snibtest.Passes, 0)
-		if stats := c.Stats(); stats.TypeChecks != 0 || stats.OnDemandUnitsForTest() != 0 {
+		if stats := c.Stats(); stats.TypeChecks != 0 || stats.OnDemandUnits != 0 {
 			t.Fatalf("non-importing test file should not escalate, got stats = %+v", stats)
 		}
 	})
@@ -778,7 +778,7 @@ func shadowed() {
 					},
 				}
 				res := snib.Evaluate(corpus, rule)
-				expectUnresolved(t, res, 1)
+				snibtest.Expect(t, res, snibtest.Unresolved, 1)
 				snibtest.ExpectSite(t, res.Unresolved, "test/ex/ex.go", 9, "")
 			})
 		}
@@ -828,7 +828,7 @@ func run(b B) {
 	pkg := "example.com/fixture/internal/chain"
 	want := []struct {
 		obj snib.Identity
-		use snib.RefUseForTest
+		use snib.RefUse
 	}{
 		{snib.Identity{Pkg: pkg, Recv: "B", Name: "Y"}, snib.RefCall},
 		{snib.Identity{Pkg: pkg, Recv: "B", Name: "X"}, snib.RefCall},
@@ -1116,7 +1116,7 @@ func TestLocalInit(t *testing.T) {
 		corpus := snibtest.Fixture(t, rootLayout, "", files)
 		defer corpus.Close()
 
-		var prodRes, testRes snib.ResolutionForTest
+		var prodRes, testRes snib.Resolution
 		rule := snib.Invariant{
 			Name:    "local-init-parity",
 			Claim:   "Every targeted use must resolve so forbidden calls and values are visible.",
@@ -1139,10 +1139,10 @@ func TestLocalInit(t *testing.T) {
 			},
 		}
 		snibtest.Expect(t, snib.Evaluate(corpus, rule), snibtest.Passes, 0)
-		if prodRes.Kind != snib.NotAReference || prodRes.NotRef != snib.NotRefDynamicCallForTest {
+		if !prodRes.IsNotReference() || !prodRes.IsDynamicCall() {
 			t.Fatalf("prod local init() = %+v, want NotAReference(NotRefDynamicCall)", prodRes)
 		}
-		if testRes.Kind != prodRes.Kind || testRes.NotRef != prodRes.NotRef {
+		if !testRes.IsNotReference() || !testRes.IsDynamicCall() {
 			t.Fatalf("test local init() = %+v, want same as prod %+v", testRes, prodRes)
 		}
 	})
@@ -1185,7 +1185,7 @@ func TestSize(t *testing.T) {
 
 		wantTarget := snib.Identity{Pkg: "unsafe", Name: "Sizeof"}
 		var typedHits, dotHits, untypedHits int
-		var lenRes snib.ResolutionForTest
+		var lenRes snib.Resolution
 
 		rule := snib.Invariant{
 			Name:    "unsafe-identity",
@@ -1194,7 +1194,7 @@ func TestSize(t *testing.T) {
 			Check: func(r *snib.Run) {
 				af := r.GoFile("internal/a/a.go")
 				r.RefsTo(af, af.Syntax(), func(ref snib.Reference) {
-					if ref.Use == snib.RefCall && ref.ObjKind == snib.ObjFuncForTest {
+					if ref.Use == snib.RefCall && ref.ObjKind == snib.ObjFunc {
 						typedHits++
 					}
 				}, wantTarget)
@@ -1207,7 +1207,7 @@ func TestSize(t *testing.T) {
 
 				df := r.GoFile("internal/a/dot.go")
 				r.RefsTo(df, df.Syntax(), func(ref snib.Reference) {
-					if ref.Use == snib.RefCall && ref.ObjKind == snib.ObjFuncForTest {
+					if ref.Use == snib.RefCall && ref.ObjKind == snib.ObjFunc {
 						dotHits++
 					}
 				}, wantTarget)
@@ -1224,7 +1224,7 @@ func TestSize(t *testing.T) {
 		if typedHits != 1 || dotHits != 1 || untypedHits != 1 {
 			t.Fatalf("unsafe.Sizeof hits = (typed=%d, dot=%d, untyped=%d), want (1, 1, 1)", typedHits, dotHits, untypedHits)
 		}
-		if lenRes.Kind != snib.NotAReference || lenRes.NotRef != snib.NotRefBuiltin {
+		if name, ok := lenRes.Builtin(); !lenRes.IsNotReference() || !ok || name != "len" {
 			t.Fatalf("len(x) = %+v, want NotAReference(NotRefBuiltin)", lenRes)
 		}
 	})

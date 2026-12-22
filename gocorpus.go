@@ -45,18 +45,18 @@ const (
 	declMember
 )
 
-func (k declKind) objKind() objectKind {
+func (k declKind) objKind() ObjectKind {
 	switch k {
 	case declFunc:
-		return objFunc
+		return ObjFunc
 	case declType:
 		return ObjType
 	case declVar:
-		return objVar
+		return ObjVar
 	case declConst:
-		return objConst
+		return ObjConst
 	default:
-		return objUnknown
+		return ObjUnknown
 	}
 }
 
@@ -138,8 +138,8 @@ type GoCorpus struct {
 	extNameErrs map[string]error
 }
 
-// declaration is one top-level declaration, a method, or a struct field.
-type declaration struct {
+// Declaration is one top-level declaration, a method, or a struct field.
+type Declaration struct {
 	File *GoFile
 	Node ast.Node
 	Pos  token.Pos
@@ -748,24 +748,24 @@ func (g *GoCorpus) hasFunc(pkg, name string) bool {
 
 // Decl looks up a production declaration by import path and name, parsing only
 // the declaring file on demand. Methods and fields are named Type.Member.
-func (g *GoCorpus) decl(pkg, name string) (declaration, bool) {
+func (g *GoCorpus) decl(pkg, name string) (Declaration, bool) {
 	entries := g.decls[pkg+"."+name]
 	if len(entries) == 0 {
-		return declaration{}, false
+		return Declaration{}, false
 	}
 	for _, entry := range entries {
 		if entry.kind == declFunc && entry.hasBody {
 			if node, pos, found := findDeclInAST(entry.file.Syntax(), name); found {
-				return declaration{File: entry.file, Node: node, Pos: pos}, true
+				return Declaration{File: entry.file, Node: node, Pos: pos}, true
 			}
 		}
 	}
 	entry := entries[0]
 	node, pos, found := findDeclInAST(entry.file.Syntax(), name)
 	if !found {
-		return declaration{}, false
+		return Declaration{}, false
 	}
-	return declaration{File: entry.file, Node: node, Pos: pos}, true
+	return Declaration{File: entry.file, Node: node, Pos: pos}, true
 }
 
 func indexMembers(s *ast.TypeSpec, add func(string, token.Pos)) {

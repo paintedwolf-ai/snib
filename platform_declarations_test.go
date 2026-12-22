@@ -60,7 +60,7 @@ func NAME() {
 		target      string
 		wantCov     snib.FileCoverageForTest
 		wantCall    bool
-		wantValKind snib.ObjectKindForTest
+		wantValKind snib.ObjectKind
 		wantSep     string
 		wantSepOK   bool
 		wantUnres   bool
@@ -69,7 +69,7 @@ func NAME() {
 			target:      "internal/a/a.go",
 			wantCov:     snib.CoverageTypedUpFrontForTest,
 			wantCall:    true,
-			wantValKind: snib.ObjFuncForTest,
+			wantValKind: snib.ObjFunc,
 			wantSep:     "/",
 			wantSepOK:   true,
 		},
@@ -77,7 +77,7 @@ func NAME() {
 			target:      "internal/a/a_test.go",
 			wantCov:     snib.CoverageTypedOnDemandForTest,
 			wantCall:    true,
-			wantValKind: snib.ObjUnknownForTest,
+			wantValKind: snib.ObjUnknown,
 			wantSep:     "/",
 			wantSepOK:   true,
 		},
@@ -85,7 +85,7 @@ func NAME() {
 			target:      "internal/a/a_plan9.go",
 			wantCov:     snib.CoverageBuildConstraintForTest,
 			wantCall:    false,
-			wantValKind: snib.ObjUnknownForTest,
+			wantValKind: snib.ObjUnknown,
 			wantSep:     "",
 			wantSepOK:   false,
 			wantUnres:   true,
@@ -95,15 +95,15 @@ func NAME() {
 			var (
 				sawCall   bool
 				sawVal    bool
-				valKind   snib.ObjectKindForTest
+				valKind   snib.ObjectKind
 				sepVal    string
 				sepOK     bool
 				joinedVal string
 				joinedOK  bool
 				sawInt    bool
 				sawTrue   bool
-				intKind   snib.ObjectKindForTest
-				trueKind  snib.ObjectKindForTest
+				intKind   snib.ObjectKind
+				trueKind  snib.ObjectKind
 				unresInt  bool
 				unresTrue bool
 			)
@@ -119,7 +119,7 @@ func NAME() {
 					}
 				})
 				r.RefsTo(f, f.Syntax(), func(ref snib.Reference) {
-					if ref.Use == snib.RefValueForTest && ref.Object == exitID {
+					if ref.Use == snib.RefValue && ref.Object == exitID {
 						sawVal = true
 						valKind = ref.ObjKind
 					}
@@ -176,7 +176,7 @@ func NAME() {
 			if !sawInt || intKind != snib.ObjType {
 				t.Errorf("int reference = (seen=%v, kind=%v), want (true, ObjType)", sawInt, intKind)
 			}
-			if !sawTrue || trueKind != snib.ObjConstForTest {
+			if !sawTrue || trueKind != snib.ObjConst {
 				t.Errorf("true reference = (seen=%v, kind=%v), want (true, ObjConst)", sawTrue, trueKind)
 			}
 			for _, u := range res.Unresolved {
@@ -390,7 +390,7 @@ func TestIgnoredMainBesideLibrary(t *testing.T) {
 	if len(res.Unresolved) > 0 {
 		t.Fatalf("unexpected unresolved: %v", res.Unresolved)
 	}
-	if !sawRef || gotRef.Use != snib.RefCall || gotRef.ObjKind != snib.ObjFuncForTest {
+	if !sawRef || gotRef.Use != snib.RefCall || gotRef.ObjKind != snib.ObjFunc {
 		t.Errorf("RefsTo(sys.Exit) = (seen=%v, use=%v, kind=%v), want (true, call, func)", sawRef, gotRef.Use, gotRef.ObjKind)
 	}
 	if !gotOK || gotSep != "/" {
@@ -541,7 +541,7 @@ func cgoPtr() *C.char { return nil }
 			if cOK || cVal != "" {
 				t.Errorf("missingConst: got (%q, %v), want (\"\", false)", cVal, cOK)
 			}
-			if len(resCgo.Unresolved) != 1 || resCgo.Unresolved[0].Reason != snib.ReasonCgoTypeErrorForTest {
+			if len(resCgo.Unresolved) != 1 || resCgo.Unresolved[0].Reason != snib.ReasonCgoTypeError {
 				t.Errorf("missingConst unresolved = %v, want 1 ReasonCgoTypeError", resCgo.Unresolved)
 			}
 		})

@@ -115,15 +115,15 @@ type Corpus struct {
 }
 
 // Stats counts the expensive loads one Corpus performed.
-type stats struct {
+type Stats struct {
 	// GoParses counts full parses of the Go source tree.
 	GoParses int64
 	// TypeChecks counts type-checks of the Go production packages.
 	TypeChecks int64
 	// onDemandUnits counts on-demand units type-checked.
-	onDemandUnits int64
+	OnDemandUnits int64
 	// onDemandChecks counts on-demand package type-checks.
-	onDemandChecks int64
+	OnDemandChecks int64
 }
 
 // Load returns a corpus rooted at a repository checkout or a fixture tree.
@@ -189,12 +189,12 @@ func (c *Corpus) Root() string { return c.root }
 func (c *Corpus) ModuleDir() string { return c.layout.moduleDir(c.root) }
 
 // Stats reports the loads performed so far.
-func (c *Corpus) Stats() stats {
-	return stats{
+func (c *Corpus) Stats() Stats {
+	return Stats{
 		GoParses:       c.parses.Load(),
 		TypeChecks:     c.typings.Load(),
-		onDemandUnits:  c.onDemandUnits.Load(),
-		onDemandChecks: c.onDemandChecks.Load(),
+		OnDemandUnits:  c.onDemandUnits.Load(),
+		OnDemandChecks: c.onDemandChecks.Load(),
 	}
 }
 

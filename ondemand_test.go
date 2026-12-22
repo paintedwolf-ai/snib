@@ -7,8 +7,8 @@ import (
 	"testing"
 )
 
-func findFileCallsInFunc(prog *Program, f *GoFile, funcName string) []resolution {
-	var out []resolution
+func findFileCallsInFunc(prog *Program, f *GoFile, funcName string) []Resolution {
+	var out []Resolution
 	for _, decl := range f.Syntax().Decls {
 		fn, ok := decl.(*ast.FuncDecl)
 		if !ok || fn.Name.Name != funcName || fn.Body == nil {
@@ -135,7 +135,7 @@ func CallTarget() {
 	g := corpus.Go()
 
 	// Production-only corpus has not triggered any on-demand checking.
-	if stats := corpus.Stats(); stats.TypeChecks != 1 || stats.onDemandUnits != 0 || stats.onDemandChecks != 0 {
+	if stats := corpus.Stats(); stats.TypeChecks != 1 || stats.OnDemandUnits != 0 || stats.OnDemandChecks != 0 {
 		t.Fatalf("before on-demand: stats = %+v, want TypeChecks=1 OnDemandUnits=0 OnDemandChecks=0", stats)
 	}
 
@@ -207,7 +207,7 @@ func CallTarget() {
 	}
 
 	// All four test files belong to the same test target unit (2 listed packages: a [a.test] and a_test [a.test]).
-	if stats := corpus.Stats(); stats.onDemandUnits != 1 || stats.onDemandChecks != 2 {
+	if stats := corpus.Stats(); stats.OnDemandUnits != 1 || stats.OnDemandChecks != 2 {
 		t.Fatalf("after one test unit: stats = %+v, want OnDemandUnits=1 OnDemandChecks=2", stats)
 	}
 
@@ -243,7 +243,7 @@ func CallTarget() {
 	if !cfgCalls[2].IsResolved() || cfgCalls[2].Object != wantTarget {
 		t.Errorf("config a.Target = %+v, want %v", cfgCalls[2], wantTarget)
 	}
-	if stats := corpus.Stats(); stats.onDemandUnits != 2 || stats.onDemandChecks != 3 {
+	if stats := corpus.Stats(); stats.OnDemandUnits != 2 || stats.OnDemandChecks != 3 {
 		t.Fatalf("after test unit + config unit: stats = %+v, want OnDemandUnits=2 OnDemandChecks=3", stats)
 	}
 }
@@ -356,7 +356,7 @@ func TestSecond(t *testing.T) {
 
 		// Calling second.Syntax() now re-parses from disk using the preserved tokenFile base.
 		sf := second.Syntax()
-		var gotExitCall, gotExitSel, gotExitIdent, gotPingCall resolution
+		var gotExitCall, gotExitSel, gotExitIdent, gotPingCall Resolution
 		ast.Inspect(sf, func(n ast.Node) bool {
 			switch node := n.(type) {
 			case *ast.CallExpr:
@@ -387,7 +387,7 @@ func TestSecond(t *testing.T) {
 		if !gotPingCall.IsResolved() || !gotPingCall.Object.Is("example.com/fixture/internal/ev", "Ping") {
 			t.Errorf("re-parsed ResolveCall(Ping) = %+v, want resolved ev.Ping", gotPingCall)
 		}
-		if stats := corpus.Stats(); stats.onDemandUnits != 1 || stats.onDemandChecks != 1 {
+		if stats := corpus.Stats(); stats.OnDemandUnits != 1 || stats.OnDemandChecks != 1 {
 			t.Fatalf("stats = %+v, want OnDemandUnits=1 OnDemandChecks=1", stats)
 		}
 	})
@@ -423,14 +423,14 @@ func excluded() { os.Exit(1) }
 			if !ok {
 				t.Fatalf("missing %s", rel)
 			}
-			var calls []resolution
+			var calls []Resolution
 			ast.Inspect(f.Syntax(), func(n ast.Node) bool {
 				if call, ok := n.(*ast.CallExpr); ok {
 					calls = append(calls, prog.resolveCall(f, call))
 				}
 				return true
 			})
-			if len(calls) != 1 || !calls[0].isUnresolved() || calls[0].reason != reasonMissingTypeInfo {
+			if len(calls) != 1 || !calls[0].IsUnresolved() || calls[0].reason != ReasonMissingTypeInfo {
 				t.Errorf("%s call = %+v, want Unresolved(ReasonMissingTypeInfo)", rel, calls)
 			}
 		}
@@ -474,7 +474,7 @@ func TestBroken(t *testing.T) {
 		if res := Evaluate(corpus, prodRule); res.Failed() {
 			t.Fatalf("prodRule failed:\n%s", res)
 		}
-		if stats := corpus.Stats(); stats.TypeChecks != 1 || stats.onDemandUnits != 0 {
+		if stats := corpus.Stats(); stats.TypeChecks != 1 || stats.OnDemandUnits != 0 {
 			t.Fatalf("after prod-only rule: stats = %+v, want TypeChecks=1 OnDemandUnits=0", stats)
 		}
 
@@ -496,7 +496,7 @@ func TestBroken(t *testing.T) {
 		if res := Evaluate(corpus, testRule); res.Err == nil {
 			t.Fatalf("testRule succeeded, want load/type error:\n%s", res)
 		}
-		if stats := corpus.Stats(); stats.onDemandUnits != 1 || stats.onDemandChecks != 1 {
+		if stats := corpus.Stats(); stats.OnDemandUnits != 1 || stats.OnDemandChecks != 1 {
 			t.Fatalf("after broken test rule: stats = %+v, want OnDemandUnits=1 OnDemandChecks=1", stats)
 		}
 	})
@@ -585,21 +585,21 @@ func TestB(t *testing.T) {
 		if res := Evaluate(corpus, checkTestFile("rule-a-1", "internal/a/a_test.go")); res.Failed() {
 			t.Fatalf("rule-a-1 failed:\n%s", res)
 		}
-		if stats := corpus.Stats(); stats.onDemandUnits != 2 || stats.onDemandChecks != 2 {
+		if stats := corpus.Stats(); stats.OnDemandUnits != 2 || stats.OnDemandChecks != 2 {
 			t.Fatalf("after first importer: stats = %+v, want OnDemandUnits=2 OnDemandChecks=2", stats)
 		}
 
 		if res := Evaluate(corpus, checkTestFile("rule-a-2", "internal/a/a_test.go")); res.Failed() {
 			t.Fatalf("rule-a-2 failed:\n%s", res)
 		}
-		if stats := corpus.Stats(); stats.onDemandUnits != 2 || stats.onDemandChecks != 2 {
+		if stats := corpus.Stats(); stats.OnDemandUnits != 2 || stats.OnDemandChecks != 2 {
 			t.Fatalf("after second rule on same file: stats = %+v, want OnDemandUnits=2 OnDemandChecks=2", stats)
 		}
 
 		if res := Evaluate(corpus, checkTestFile("rule-b", "internal/b/b_test.go")); res.Failed() {
 			t.Fatalf("rule-b failed:\n%s", res)
 		}
-		if stats := corpus.Stats(); stats.onDemandUnits != 3 || stats.onDemandChecks != 3 {
+		if stats := corpus.Stats(); stats.OnDemandUnits != 3 || stats.OnDemandChecks != 3 {
 			t.Fatalf("after second importer: stats = %+v, want OnDemandUnits=3 OnDemandChecks=3", stats)
 		}
 	})
@@ -630,17 +630,17 @@ func excluded() { os.Exit(1) }
 			t.Fatalf("FileCoverage(test/ex/ex.go) = %v, want CoverageExcludedLayout", cov)
 		}
 		prog := corpus.Types()
-		var calls []resolution
+		var calls []Resolution
 		ast.Inspect(exFile.Syntax(), func(n ast.Node) bool {
 			if call, ok := n.(*ast.CallExpr); ok {
 				calls = append(calls, prog.resolveCall(exFile, call))
 			}
 			return true
 		})
-		if len(calls) != 1 || !calls[0].isUnresolved() || calls[0].reason != reasonMissingTypeInfo {
+		if len(calls) != 1 || !calls[0].IsUnresolved() || calls[0].reason != ReasonMissingTypeInfo {
 			t.Fatalf("excluded test/ex/ex.go call = %+v, want Unresolved(ReasonMissingTypeInfo)", calls)
 		}
-		if stats := corpus.Stats(); stats.onDemandUnits != 0 || stats.onDemandChecks != 0 {
+		if stats := corpus.Stats(); stats.OnDemandUnits != 0 || stats.OnDemandChecks != 0 {
 			t.Fatalf("excluded package must not be typed on demand: stats = %+v", stats)
 		}
 	})
@@ -679,7 +679,7 @@ func TestCgoErr(t *testing.T) {
 			t.Fatal("missing internal/cgotest/c_test.go")
 		}
 		calls := findFileCallsInFunc(prog, tf, "TestCgoErr")
-		if len(calls) != 1 || !calls[0].isUnresolved() || calls[0].reason != reasonCgoTypeError {
+		if len(calls) != 1 || !calls[0].IsUnresolved() || calls[0].reason != ReasonCgoTypeError {
 			t.Fatalf("TestCgoErr calls = %+v, want Unresolved(ReasonCgoTypeError)", calls)
 		}
 		errs := prog.typeErrors(tf)
@@ -899,7 +899,7 @@ func TestUseHelperToo(t *testing.T) {
 			t.Fatalf("a_test.go calls = %+v, want [b.Use, helper.Mk]", aCalls)
 		}
 		// 2 checks: a [test] + test/helper (dependency only).
-		if stats := corpus.Stats(); stats.onDemandChecks != 2 {
+		if stats := corpus.Stats(); stats.OnDemandChecks != 2 {
 			t.Fatalf("after first importer: stats = %+v, want OnDemandChecks=2", stats)
 		}
 
@@ -914,7 +914,7 @@ func TestUseHelperToo(t *testing.T) {
 			t.Fatalf("c_test.go calls = %+v, want [b.Use, helper.Mk]", cCalls)
 		}
 		// 3 checks total: test/helper was typed once and reused by c [test].
-		if stats := corpus.Stats(); stats.onDemandChecks != 3 {
+		if stats := corpus.Stats(); stats.OnDemandChecks != 3 {
 			t.Fatalf("after second importer: stats = %+v, want OnDemandChecks=3", stats)
 		}
 
@@ -923,14 +923,14 @@ func TestUseHelperToo(t *testing.T) {
 		if len(hCalls) != 0 {
 			t.Fatalf("expected 0 calls in Mk, got %+v", hCalls)
 		}
-		var hSels []resolution
+		var hSels []Resolution
 		ast.Inspect(hFile.Syntax(), func(n ast.Node) bool {
 			if sel, ok := n.(*ast.SelectorExpr); ok {
 				hSels = append(hSels, prog.resolveSelector(hFile, sel))
 			}
 			return true
 		})
-		if len(hSels) == 0 || !hSels[0].isUnresolved() || hSels[0].reason != reasonMissingTypeInfo {
+		if len(hSels) == 0 || !hSels[0].IsUnresolved() || hSels[0].reason != ReasonMissingTypeInfo {
 			t.Fatalf("excluded h.go selector = %+v, want Unresolved(ReasonMissingTypeInfo)", hSels)
 		}
 	})
@@ -993,14 +993,14 @@ func Mk() b.T { return b.T{} }
 		}
 
 		// Excluded helper file still has no index and remains unresolved.
-		var hSels []resolution
+		var hSels []Resolution
 		ast.Inspect(hFile.Syntax(), func(n ast.Node) bool {
 			if sel, ok := n.(*ast.SelectorExpr); ok {
 				hSels = append(hSels, prog.resolveSelector(hFile, sel))
 			}
 			return true
 		})
-		if len(hSels) == 0 || !hSels[0].isUnresolved() || hSels[0].reason != reasonMissingTypeInfo {
+		if len(hSels) == 0 || !hSels[0].IsUnresolved() || hSels[0].reason != ReasonMissingTypeInfo {
 			t.Fatalf("excluded h.go selector = %+v, want Unresolved(ReasonMissingTypeInfo)", hSels)
 		}
 	})

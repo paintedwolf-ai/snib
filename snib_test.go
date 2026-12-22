@@ -392,10 +392,3 @@ func TestReformatMovesLineOnly(t *testing.T) {
 		t.Fatalf("message changed across reformat: %q vs %q", r1.Violations[0].Message, r2.Violations[0].Message)
 	}
 }
-
-func expectUnresolved(t *testing.T, result snib.Result, count int) {
-	t.Helper()
-	if !result.Failed() || len(result.Unresolved) != count {
-		t.Fatalf("want %d unresolved references, got %s", count, result.String())
-	}
-}

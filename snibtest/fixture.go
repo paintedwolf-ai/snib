@@ -102,7 +102,7 @@ type Outcome int
 const (
 	Passes Outcome = iota
 	Violates
-	unresolved
+	Unresolved
 	MissesAnchor
 	StaleExemption
 	Fails
@@ -155,7 +155,7 @@ func Expect(t *testing.T, res snib.Result, want Outcome, count int) {
 	case len(res.StaleExemptions) > 0:
 		got = StaleExemption
 	case len(res.Unresolved) > 0:
-		got = unresolved
+		got = Unresolved
 	case len(res.Violations) > 0:
 		got = Violates
 	}
@@ -165,7 +165,7 @@ func Expect(t *testing.T, res snib.Result, want Outcome, count int) {
 	if want == Violates && count > 0 && len(res.Violations) != count {
 		t.Fatalf("%d violations, want %d:\n%s", len(res.Violations), count, res)
 	}
-	if want == unresolved && count > 0 && len(res.Unresolved) != count {
+	if want == Unresolved && count > 0 && len(res.Unresolved) != count {
 		t.Fatalf("%d unresolved references, want %d:\n%s", len(res.Unresolved), count, res)
 	}
 }

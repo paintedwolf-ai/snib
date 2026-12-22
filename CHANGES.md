@@ -15,9 +15,9 @@
 Use `RefsTo` or `PackageRefs` for targeted references. For calls, use
 `CallsTo` with an explicit policy for value uses, or `CallExprs` with
 `ResolveCall` for a general walk. These replace `References`, `Selectors`
-and `Calls`. File coverage, resolution details and on-demand counters are
+and `Calls`. File coverage and resolution kinds are
 internal. Use the returned values directly and inspect `Result.Unresolved`
-for unresolved sites.
+for unresolved sites. Use `Resolution.Builtin()` for builtin names, `IsNotReference()` for other non-references and `IsUnresolved()` for insufficient evidence.
 
 ### Reference targets
 
