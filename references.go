@@ -280,7 +280,7 @@ func (r *Run) PackageRefs(f *GoFile, node ast.Node, pkg string, visit func(Refer
 		return
 	}
 	ownPkg := f.ownPkgPath()
-	isMainLib := f.isMainBesideLib()
+	isOutside := f.isOutsideDirPkg()
 	if !f.Imports(pkg) && ownPkg != pkg {
 		return
 	}
@@ -297,7 +297,7 @@ func (r *Run) PackageRefs(f *GoFile, node ast.Node, pkg string, visit func(Refer
 		}
 		return cov
 	}
-	if isMainLib && ownPkg == pkg {
+	if isOutside && ownPkg == pkg {
 		if fileCov() != CoverageTypedUpFront {
 			if !f.Imports(pkg) {
 				return
@@ -575,9 +575,9 @@ func (f *GoFile) foldConstString(expr ast.Expr) (string, bool, Resolution) {
 			if res.Kind == NotAReference && res.NotRef == NotRefLocal && f.synIndex().hasLocalConst(e.Pos(), e.Name) {
 				return "", false, Resolution{Kind: Unresolved, Reason: ReasonTypesRequired, Pos: e.Pos()}
 			}
-			if f.isMainBesideLib() || f.isIgnoredOtherPkg() {
+			if f.isOutsideDirPkg() {
 				if shadowed, found := f.synIndex().isShadowed(e.Pos(), e.Name); found && !shadowed {
-					if entries := f.corpus.mainDecls[f.Pkg+"."+e.Name]; len(entries) > 0 {
+					if entries := f.corpus.outsideDecls[f.outsideDeclKey(e.Name)]; len(entries) > 0 {
 						return f.constStringFromEntries(entries, e.Pos())
 					}
 				}
@@ -675,9 +675,9 @@ func (f *GoFile) mayBeConst(expr ast.Expr) bool {
 		if res.Kind == NotAReference && res.NotRef == NotRefLocal {
 			return f.synIndex().hasLocalConst(e.Pos(), e.Name)
 		}
-		if f.isMainBesideLib() || f.isIgnoredOtherPkg() {
+		if f.isOutsideDirPkg() {
 			if shadowed, found := f.synIndex().isShadowed(e.Pos(), e.Name); found && !shadowed {
-				if entries := f.corpus.mainDecls[f.Pkg+"."+e.Name]; len(entries) > 0 {
+				if entries := f.corpus.outsideDecls[f.outsideDeclKey(e.Name)]; len(entries) > 0 {
 					kind, agreed := agreedDeclKind(entries)
 					return !agreed || kind == declConst
 				}
@@ -736,7 +736,7 @@ func (f *GoFile) constStringFromObject(obj Identity, pos token.Pos) (string, boo
 		// Predeclared universe names (like int, true) cannot be string constants.
 		return "", false, Resolution{}
 	}
-	if obj.Pkg == f.ownPkgPath() && !f.isMainBesideLib() {
+	if obj.Pkg == f.ownPkgPath() && !f.isOutsideDirPkg() {
 		entries, _, _ = f.lookupPackageDecls(obj.Name)
 	} else {
 		entries = f.corpus.decls[obj.Pkg+"."+obj.Name]
@@ -851,7 +851,7 @@ func (f *GoFile) resolveTargetIdentSyntactic(id *ast.Ident, wantPkgs map[string]
 		}
 	}
 	ownPkg := f.ownPkgPath()
-	canMatch := (!f.isMainBesideLib() && wantPkgs[ownPkg]) || wantPkgs[""]
+	canMatch := (!f.isOutsideDirPkg() && wantPkgs[ownPkg]) || wantPkgs[""]
 	if !canMatch && len(f.dots) > 0 {
 		for p := range wantPkgs {
 			if p != "" && f.DotImports(p) {

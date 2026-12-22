@@ -116,7 +116,7 @@ func Func(dir, name string) Anchor {
 func Named(dir, name string) Anchor {
 	return AnchorFunc("func named "+name+" below "+dir, func(c *Corpus) error {
 		for _, f := range c.Go().files {
-			if f.IsTest || f.isMainBesideLib() || !Under(f, dir) {
+			if f.IsTest || f.isOutsideDirPkg() || !Under(f, dir) {
 				continue
 			}
 			if f.hasFuncName(name) {
@@ -197,7 +197,7 @@ func (r *Run) FuncNamed(dir, name string) (*GoFile, *ast.FuncDecl) {
 	var file *GoFile
 	matches := 0
 	for _, f := range r.Go().files {
-		if f.IsTest || f.isMainBesideLib() || f.Dir != norm {
+		if f.IsTest || f.isOutsideDirPkg() || f.Dir != norm {
 			continue
 		}
 		for _, fn := range f.funcs {

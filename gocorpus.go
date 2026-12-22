@@ -109,19 +109,19 @@ type GoFile struct {
 // GoCorpus is every Go file below Layout.GoRoots, indexed once with comments
 // validated. Full syntax trees are parsed on demand per file.
 type GoCorpus struct {
-	Fset        *token.FileSet
-	Module      string
-	ModuleDir   string
-	layout      Layout
-	files       []*GoFile
-	byRel       map[string]*GoFile
-	byPath      map[string]*GoFile
-	decls       map[string][]declEntry
-	testDecls   map[string][]declEntry
-	mainDecls   map[string][]declEntry
-	libPkgs     map[string]bool
-	mainPkgs    map[string]bool
-	modPkgNames map[string]string
+	Fset         *token.FileSet
+	Module       string
+	ModuleDir    string
+	layout       Layout
+	files        []*GoFile
+	byRel        map[string]*GoFile
+	byPath       map[string]*GoFile
+	decls        map[string][]declEntry
+	testDecls    map[string][]declEntry
+	outsideDecls map[string][]declEntry
+	libPkgs      map[string]bool
+	dirPkg       map[string]string
+	modPkgNames  map[string]string
 
 	listOnce       sync.Once
 	listed         []listedPackage
@@ -212,19 +212,19 @@ func parseGo(moduleDir string, layout Layout) (*GoCorpus, error) {
 	sort.Strings(paths)
 
 	g := &GoCorpus{
-		Fset:        token.NewFileSet(),
-		Module:      module,
-		ModuleDir:   moduleDir,
-		layout:      layout,
-		files:       make([]*GoFile, len(paths)),
-		byRel:       make(map[string]*GoFile, len(paths)),
-		byPath:      make(map[string]*GoFile, len(paths)),
-		decls:       map[string][]declEntry{},
-		testDecls:   map[string][]declEntry{},
-		mainDecls:   map[string][]declEntry{},
-		libPkgs:     map[string]bool{},
-		mainPkgs:    map[string]bool{},
-		modPkgNames: map[string]string{},
+		Fset:         token.NewFileSet(),
+		Module:       module,
+		ModuleDir:    moduleDir,
+		layout:       layout,
+		files:        make([]*GoFile, len(paths)),
+		byRel:        make(map[string]*GoFile, len(paths)),
+		byPath:       make(map[string]*GoFile, len(paths)),
+		decls:        map[string][]declEntry{},
+		testDecls:    map[string][]declEntry{},
+		outsideDecls: map[string][]declEntry{},
+		libPkgs:      map[string]bool{},
+		dirPkg:       map[string]string{},
+		modPkgNames:  map[string]string{},
 	}
 	fileDecls := make([][]indexedDecl, len(paths))
 	errs := make([]error, len(paths))
@@ -251,23 +251,41 @@ func parseGo(moduleDir string, layout Layout) (*GoCorpus, error) {
 	if err := errors.Join(errs...); err != nil {
 		return nil, err
 	}
+	mainPkgs := map[string]bool{}
+	dirNonMain := map[string]string{}
+	dirConflict := map[string]bool{}
 	for _, f := range g.files {
 		g.byRel[f.Rel] = f
 		g.byPath[f.Path] = f
 		if !f.IsTest && !f.ignoreOnly {
 			if f.PkgName == "main" {
-				g.mainPkgs[f.Pkg] = true
+				mainPkgs[f.Pkg] = true
 			} else if f.PkgName != "" {
 				g.libPkgs[f.Pkg] = true
+				if prev, ok := dirNonMain[f.Pkg]; ok && prev != f.PkgName {
+					dirConflict[f.Pkg] = true
+				} else {
+					dirNonMain[f.Pkg] = f.PkgName
+				}
 			}
+		}
+	}
+	for pkg, name := range dirNonMain {
+		if !dirConflict[pkg] {
+			g.dirPkg[pkg] = name
+		}
+	}
+	for pkg := range mainPkgs {
+		if !g.libPkgs[pkg] {
+			g.dirPkg[pkg] = "main"
 		}
 	}
 	modPkgConflict := map[string]bool{}
 	for i, f := range g.files {
-		if f.isMainBesideLib() || f.isIgnoredOtherPkg() {
+		if f.isOutsideDirPkg() {
 			for _, d := range fileDecls[i] {
-				key := f.Pkg + "." + d.name
-				g.mainDecls[key] = append(g.mainDecls[key], declEntry{
+				key := f.outsideDeclKey(d.name)
+				g.outsideDecls[key] = append(g.outsideDecls[key], declEntry{
 					file:        f,
 					kind:        d.kind,
 					hasBody:     d.hasBody,
@@ -600,17 +618,25 @@ func (g *GoCorpus) File(rel string) (*GoFile, bool) {
 	return f, ok
 }
 
-// isMainBesideLib reports whether f is a non-test package main file sharing a
-// directory with a non-main library package.
-func (f *GoFile) isMainBesideLib() bool {
-	return !f.IsTest && f.PkgName == "main" && f.corpus != nil && f.corpus.libPkgs[f.Pkg]
+// isOutsideDirPkg reports whether a non-test file is outside its directory's
+// package: either its package clause differs from the clause of the files that
+// do not require the ignore build tag, or it is package main beside a library.
+// A directory with only ignored files keeps all of its files inside.
+func (f *GoFile) isOutsideDirPkg() bool {
+	if f == nil || f.IsTest || f.corpus == nil {
+		return false
+	}
+	if f.PkgName == "main" && f.corpus.libPkgs[f.Pkg] {
+		return true
+	}
+	if dirPkg := f.corpus.dirPkg[f.Pkg]; dirPkg != "" && f.PkgName != dirPkg {
+		return true
+	}
+	return false
 }
 
-// isIgnoredOtherPkg reports whether f is an ignore-only non-main file sharing a
-// directory with a real package main command.
-func (f *GoFile) isIgnoredOtherPkg() bool {
-	return !f.IsTest && f.ignoreOnly && f.PkgName != "" && f.PkgName != "main" &&
-		f.corpus != nil && f.corpus.mainPkgs[f.Pkg] && !f.corpus.libPkgs[f.Pkg]
+func (f *GoFile) outsideDeclKey(name string) string {
+	return f.Pkg + "\x00" + f.PkgName + "." + name
 }
 
 func requiresIgnoreTag(file *ast.File) bool {

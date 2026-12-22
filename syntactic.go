@@ -430,7 +430,7 @@ func (f *GoFile) resolveUnqualifiedSyntactic(id *ast.Ident, inCall bool, pos tok
 	}
 
 	if entries, pkgPath, ok := f.lookupPackageDecls(id.Name); ok {
-		if f.isMainBesideLib() {
+		if f.isOutsideDirPkg() {
 			return Resolution{Kind: NotAReference, NotRef: NotRefOther, Pos: pos}
 		}
 		if shadowed {
@@ -502,8 +502,8 @@ func (f *GoFile) lookupPackageDecls(name string) ([]declEntry, string, bool) {
 	if f.corpus == nil || name == "_" || name == "init" {
 		return nil, "", false
 	}
-	if f.isMainBesideLib() {
-		if entries := f.corpus.mainDecls[f.Pkg+"."+name]; len(entries) > 0 {
+	if f.isOutsideDirPkg() {
+		if entries := f.corpus.outsideDecls[f.outsideDeclKey(name)]; len(entries) > 0 {
 			return entries, "", true
 		}
 		return nil, "", false

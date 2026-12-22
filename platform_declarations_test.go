@@ -569,6 +569,110 @@ func TestIgnoredLibraryBesideCommand(t *testing.T) {
 	}
 }
 
+func TestOutsideDirPkgNeighbours(t *testing.T) {
+	t.Run("ignored tooldoc beside command excludes Named anchor", func(t *testing.T) {
+		corpus := snibtest.Fixture(t, rootLayout, "", map[string]string{
+			"cmd/tool/main.go":    "package main\n\nfunc main() {}\n",
+			"cmd/tool/doc_gen.go": "//go:build ignore\n\npackage tooldoc\n\nfunc docOnly() {}\n",
+		})
+		defer corpus.Close()
+		res := snib.Evaluate(corpus, snib.Invariant{
+			Name:    "named",
+			Anchors: []snib.Anchor{snib.Named("cmd/tool", "docOnly")},
+			Check:   func(*snib.Run) {},
+		})
+		if !res.Failed() {
+			t.Fatalf("Named(cmd/tool, docOnly) passed, want fail")
+		}
+	})
+
+	t.Run("ignored gen beside library excludes Func and Named anchors", func(t *testing.T) {
+		corpus := snibtest.Fixture(t, rootLayout, "", map[string]string{
+			"internal/sys/sys.go": "package sys\n\nfunc Ok() {}\n",
+			"internal/sys/gen.go": "//go:build ignore\n\npackage gen\n\nfunc genOnly() {}\n",
+		})
+		defer corpus.Close()
+		for _, tc := range []struct {
+			name   string
+			anchor snib.Anchor
+		}{
+			{"Func", snib.Func("internal/sys", "genOnly")},
+			{"Named", snib.Named("internal/sys", "genOnly")},
+		} {
+			res := snib.Evaluate(corpus, snib.Invariant{
+				Name:    tc.name,
+				Anchors: []snib.Anchor{tc.anchor},
+				Check:   func(*snib.Run) {},
+			})
+			if !res.Failed() {
+				t.Errorf("%s(internal/sys, genOnly) passed, want fail", tc.name)
+			}
+		}
+	})
+
+	t.Run("ignored gen beside library does not conflict with library Sep and Exit", func(t *testing.T) {
+		files := map[string]string{
+			"internal/sys/gen.go":   "//go:build ignore\n\npackage gen\n\nvar Exit = func(int) {}\n\nconst Sep = \"GEN\"\n",
+			"internal/sys/sys.go":   "package sys\n\nfunc Exit(int) {}\n\nconst Sep = \"/\"\n",
+			"internal/a/a.go":       "package a\n\nfunc Ok() {}\n",
+			"internal/a/a_plan9.go": "package a\n\nimport \"example.com/fixture/internal/sys\"\n\nfunc p() { sys.Exit(1); _ = sys.Sep }\n",
+		}
+		exitID := snib.Identity{Pkg: "example.com/fixture/internal/sys", Name: "Exit"}
+		var (
+			sawCall bool
+			sepVal  string
+			sepOK   bool
+		)
+		res, _ := evalOnFile(t, files, "internal/a/a_plan9.go", func(r *snib.Run, f *snib.GoFile) {
+			r.Calls(f, f.Syntax(), func(_ *ast.CallExpr, id snib.Identity) {
+				if id == exitID {
+					sawCall = true
+				}
+			})
+			ast.Inspect(f.Syntax(), func(n ast.Node) bool {
+				if sel, ok := n.(*ast.SelectorExpr); ok && sel.Sel.Name == "Sep" {
+					sepVal, sepOK = r.ConstString(f, sel)
+				}
+				return true
+			})
+		})
+		if !sawCall {
+			t.Errorf("Calls missed %v", exitID)
+		}
+		if !sepOK || sepVal != "/" {
+			t.Errorf("ConstString(sys.Sep) = (%q, %v), want (\"/\", true)", sepVal, sepOK)
+		}
+		if len(res.Unresolved) != 0 {
+			t.Errorf("unexpected unresolved: %v", res.Unresolved)
+		}
+	})
+
+	t.Run("ignored tooldoc declaring helper does not match command helper inside itself", func(t *testing.T) {
+		corpus := snibtest.Fixture(t, rootLayout, "", map[string]string{
+			"cmd/tool/main.go":    "package main\n\nfunc helper() {}\n\nfunc main() { helper() }\n",
+			"cmd/tool/doc_gen.go": "//go:build ignore\n\npackage tooldoc\n\nfunc helper() {}\n\nfunc run() { helper() }\n",
+		})
+		defer corpus.Close()
+		helperID := snib.Identity{Pkg: "example.com/fixture/cmd/tool", Name: "helper"}
+		refs := 0
+		res := snib.Evaluate(corpus, snib.Invariant{
+			Name:    "refs-in-doc",
+			Anchors: []snib.Anchor{snib.GoPath("cmd/tool/doc_gen.go")},
+			Check: func(r *snib.Run) {
+				f := r.GoFile("cmd/tool/doc_gen.go")
+				r.RefsTo(f, f.Syntax(), func(ref snib.Reference) {
+					if ref.Object == helperID {
+						refs++
+					}
+				}, helperID)
+			},
+		})
+		if refs != 0 || len(res.Unresolved) != 0 {
+			t.Errorf("doc_gen.go RefsTo(cmd/tool.helper): refs=%d unresolved=%v, want 0 and none", refs, res.Unresolved)
+		}
+	})
+}
+
 func TestFuncAnchorMultipleDecls(t *testing.T) {
 	for _, tc := range []struct {
 		name     string
