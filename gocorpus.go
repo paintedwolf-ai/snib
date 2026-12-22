@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"go/ast"
+	"go/build/constraint"
 	"go/parser"
 	"go/token"
 	"os"
@@ -102,6 +103,7 @@ type GoFile struct {
 	cachedSyn      *fileSynIndex
 	onDemandParses atomic.Int64
 	unknownImports map[string]bool
+	ignoreOnly     bool
 }
 
 // GoCorpus is every Go file below Layout.GoRoots, indexed once with comments
@@ -118,6 +120,7 @@ type GoCorpus struct {
 	testDecls   map[string][]declEntry
 	mainDecls   map[string][]declEntry
 	libPkgs     map[string]bool
+	mainPkgs    map[string]bool
 	modPkgNames map[string]string
 
 	listOnce       sync.Once
@@ -220,6 +223,7 @@ func parseGo(moduleDir string, layout Layout) (*GoCorpus, error) {
 		testDecls:   map[string][]declEntry{},
 		mainDecls:   map[string][]declEntry{},
 		libPkgs:     map[string]bool{},
+		mainPkgs:    map[string]bool{},
 		modPkgNames: map[string]string{},
 	}
 	fileDecls := make([][]indexedDecl, len(paths))
@@ -250,13 +254,17 @@ func parseGo(moduleDir string, layout Layout) (*GoCorpus, error) {
 	for _, f := range g.files {
 		g.byRel[f.Rel] = f
 		g.byPath[f.Path] = f
-		if !f.IsTest && f.PkgName != "" && f.PkgName != "main" {
-			g.libPkgs[f.Pkg] = true
+		if !f.IsTest && !f.ignoreOnly {
+			if f.PkgName == "main" {
+				g.mainPkgs[f.Pkg] = true
+			} else if f.PkgName != "" {
+				g.libPkgs[f.Pkg] = true
+			}
 		}
 	}
 	modPkgConflict := map[string]bool{}
 	for i, f := range g.files {
-		if f.isMainBesideLib() {
+		if f.isMainBesideLib() || f.isIgnoredOtherPkg() {
 			for _, d := range fileDecls[i] {
 				key := f.Pkg + "." + d.name
 				g.mainDecls[key] = append(g.mainDecls[key], declEntry{
@@ -327,14 +335,15 @@ func (g *GoCorpus) indexFile(abs string) (*GoFile, []indexedDecl, error) {
 		pkgPath = g.Module + "/" + dir
 	}
 	f := &GoFile{
-		Rel:     rel,
-		Dir:     dir,
-		Path:    abs,
-		Pkg:     pkgPath,
-		PkgName: file.Name.Name,
-		IsTest:  strings.HasSuffix(rel, "_test.go"),
-		corpus:  g,
-		sha256:  sha256.Sum256(src),
+		Rel:        rel,
+		Dir:        dir,
+		Path:       abs,
+		Pkg:        pkgPath,
+		PkgName:    file.Name.Name,
+		IsTest:     strings.HasSuffix(rel, "_test.go"),
+		corpus:     g,
+		sha256:     sha256.Sum256(src),
+		ignoreOnly: requiresIgnoreTag(file),
 	}
 	if len(file.Imports) > 0 {
 		f.allImports = make([]string, 0, len(file.Imports))
@@ -595,6 +604,56 @@ func (g *GoCorpus) File(rel string) (*GoFile, bool) {
 // directory with a non-main library package.
 func (f *GoFile) isMainBesideLib() bool {
 	return !f.IsTest && f.PkgName == "main" && f.corpus != nil && f.corpus.libPkgs[f.Pkg]
+}
+
+// isIgnoredOtherPkg reports whether f is an ignore-only non-main file sharing a
+// directory with a real package main command.
+func (f *GoFile) isIgnoredOtherPkg() bool {
+	return !f.IsTest && f.ignoreOnly && f.PkgName != "" && f.PkgName != "main" &&
+		f.corpus != nil && f.corpus.mainPkgs[f.Pkg] && !f.corpus.libPkgs[f.Pkg]
+}
+
+func requiresIgnoreTag(file *ast.File) bool {
+	for _, g := range file.Comments {
+		if g.Pos() > file.Package {
+			break
+		}
+		for _, c := range g.List {
+			text := strings.TrimSpace(c.Text)
+			if !constraint.IsGoBuild(text) && !constraint.IsPlusBuild(text) {
+				continue
+			}
+			expr, err := constraint.Parse(text)
+			if err != nil {
+				continue
+			}
+			if requiresIgnoreExpr(expr, false) {
+				return true
+			}
+		}
+	}
+	return false
+}
+
+func requiresIgnoreExpr(expr constraint.Expr, neg bool) bool {
+	switch e := expr.(type) {
+	case *constraint.TagExpr:
+		return !neg && e.Tag == "ignore"
+	case *constraint.NotExpr:
+		return requiresIgnoreExpr(e.X, !neg)
+	case *constraint.AndExpr:
+		if neg {
+			return requiresIgnoreExpr(e.X, true) && requiresIgnoreExpr(e.Y, true)
+		}
+		return requiresIgnoreExpr(e.X, false) || requiresIgnoreExpr(e.Y, false)
+	case *constraint.OrExpr:
+		if neg {
+			return requiresIgnoreExpr(e.X, true) || requiresIgnoreExpr(e.Y, true)
+		}
+		return requiresIgnoreExpr(e.X, false) && requiresIgnoreExpr(e.Y, false)
+	default:
+		return false
+	}
 }
 
 // agreedDeclKind returns the common declKind when every entry agrees on it.

@@ -593,6 +593,7 @@ type onDemandFileIndex struct {
 	selectors  map[token.Pos]Resolution
 	calls      map[token.Pos]Resolution
 	constStrs  map[exprSpan]string
+	constUnres map[exprSpan]Resolution
 	typeErrors []string
 }
 
@@ -602,6 +603,7 @@ func buildOnDemandFileIndex(tp *TypedPackage, sf *ast.File) *onDemandFileIndex {
 		selectors:  map[token.Pos]Resolution{},
 		calls:      map[token.Pos]Resolution{},
 		constStrs:  map[exprSpan]string{},
+		constUnres: map[exprSpan]Resolution{},
 		typeErrors: tp.TypeErrors(),
 	}
 	ast.Inspect(sf, func(n ast.Node) bool {
@@ -614,8 +616,13 @@ func buildOnDemandFileIndex(tp *TypedPackage, sf *ast.File) *onDemandFileIndex {
 			idx.calls[callKeyPos(node)] = tp.resolveCall(node)
 		}
 		if expr, ok := n.(ast.Expr); ok && tp.Info != nil {
-			if tv, ok := tp.Info.Types[expr]; ok && tv.Value != nil && tv.Value.Kind() == constant.String {
-				idx.constStrs[exprSpan{pos: expr.Pos(), end: expr.End()}] = constant.StringVal(tv.Value)
+			span := exprSpan{pos: expr.Pos(), end: expr.End()}
+			if tv, ok := tp.Info.Types[expr]; ok && tv.Type != nil && tv.Type != types.Typ[types.Invalid] {
+				if tv.Value != nil && tv.Value.Kind() == constant.String {
+					idx.constStrs[span] = constant.StringVal(tv.Value)
+				}
+			} else if tp.hasCgo {
+				idx.constUnres[span] = tp.unresolvedFor(expr.Pos(), expr.Pos(), expr.End())
 			}
 		}
 		return true
@@ -623,30 +630,41 @@ func buildOnDemandFileIndex(tp *TypedPackage, sf *ast.File) *onDemandFileIndex {
 	return idx
 }
 
-func (p *Program) constString(f *GoFile, expr ast.Expr) (string, bool, string) {
+func (p *Program) constString(f *GoFile, expr ast.Expr) (string, bool, Resolution) {
 	if p == nil || f == nil || expr == nil {
-		return "", false, ""
+		return "", false, Resolution{}
 	}
 	if tp, ok := p.byFile[f]; ok {
 		if tp.Info == nil {
-			return "", false, ""
+			return "", false, Resolution{Kind: Unresolved, Reason: ReasonMissingTypeInfo, Pos: expr.Pos()}
 		}
-		v, ok := typedConstString(tp.Info, expr)
-		return v, ok, ""
+		v, ok, known := typedConstString(tp.Info, expr)
+		if !known && tp.hasCgo {
+			return "", false, tp.unresolvedFor(expr.Pos(), expr.Pos(), expr.End())
+		}
+		return v, ok, Resolution{}
 	}
 	idx, skipReason := p.onDemandIndex(f)
 	if idx == nil {
-		return "", false, skipReason
+		return "", false, Resolution{Kind: Unresolved, Reason: ReasonMissingTypeInfo, Detail: skipReason, Pos: expr.Pos()}
 	}
-	if v, ok := idx.constStrs[exprSpan{pos: expr.Pos(), end: expr.End()}]; ok {
-		return v, true, ""
+	span := exprSpan{pos: expr.Pos(), end: expr.End()}
+	if v, ok := idx.constStrs[span]; ok {
+		return v, true, Resolution{}
+	}
+	if unres, ok := idx.constUnres[span]; ok {
+		return "", false, unres
 	}
 	if unp := ast.Unparen(expr); unp != expr {
-		if v, ok := idx.constStrs[exprSpan{pos: unp.Pos(), end: unp.End()}]; ok {
-			return v, true, ""
+		unpSpan := exprSpan{pos: unp.Pos(), end: unp.End()}
+		if v, ok := idx.constStrs[unpSpan]; ok {
+			return v, true, Resolution{}
+		}
+		if unres, ok := idx.constUnres[unpSpan]; ok {
+			return "", false, unres
 		}
 	}
-	return "", false, ""
+	return "", false, Resolution{}
 }
 
 // TypeErrors returns any type-checker errors recorded for f's package (for cgo

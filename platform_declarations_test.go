@@ -206,6 +206,7 @@ func NAME() {
 	probe(("paren"))
 	v := "var"
 	probe(v)
+	probe(S("x"))
 }
 func PROBE(string) {}
 `
@@ -217,6 +218,7 @@ func PROBE(string) {}
 			"pkgBase", "pkgBase"+suffix,
 			"pkgJoined", "pkgJoined"+suffix,
 			"type S", "type S"+suffix,
+			"S(\"x\")", "S"+suffix+"(\"x\")",
 		).Replace(cbody)
 		return "package a\n" + b
 	}
@@ -227,60 +229,73 @@ func PROBE(string) {}
 	}
 
 	type want struct {
-		val string
-		ok  bool
+		val   string
+		ok    bool
+		unres int
 	}
 	typedWant := []want{
-		{"L", true},
-		{"ab", true},
-		{"lib", true},
-		{"lib/x", true},
-		{"GET", true},
-		{"conv", true},
-		{"paren", true},
-		{"", false},
+		{"L", true, 0},
+		{"ab", true, 0},
+		{"lib", true, 0},
+		{"lib/x", true, 0},
+		{"GET", true, 0},
+		{"conv", true, 0},
+		{"paren", true, 0},
+		{"", false, 0},
+		{"x", true, 0},
 	}
 	untypedWant := []want{
-		{"", false},
-		{"ab", true},
-		{"lib", true},
-		{"", false},
-		{"", false},
-		{"", false},
-		{"paren", true},
-		{"", false},
+		{"", false, 1},
+		{"ab", true, 0},
+		{"lib", true, 0},
+		{"", false, 1},
+		{"", false, 1},
+		{"conv", true, 0},
+		{"paren", true, 0},
+		{"", false, 0},
+		{"", false, 1},
 	}
 
 	for _, tc := range []struct {
-		target    string
-		want      []want
-		wantUnres bool
+		target string
+		want   []want
 	}{
-		{"internal/a/a.go", typedWant, false},
-		{"internal/a/a_test.go", typedWant, false},
-		{"internal/a/a_plan9.go", untypedWant, true},
+		{"internal/a/a.go", typedWant},
+		{"internal/a/a_test.go", typedWant},
+		{"internal/a/a_plan9.go", untypedWant},
 	} {
 		t.Run(tc.target, func(t *testing.T) {
-			var got []want
-			res, _ := evalOnFile(t, files, tc.target, func(r *snib.Run, f *snib.GoFile) {
-				snib.CallExprs(f.Syntax(), func(c *ast.CallExpr) {
-					if !strings.HasPrefix(snib.CalleeName(c), "probe") {
-						return
-					}
-					v, ok := r.ConstString(f, c.Args[0])
-					got = append(got, want{v, ok})
+			corpus := snibtest.Fixture(t, rootLayout, "", files)
+			defer corpus.Close()
+			for i, w := range tc.want {
+				var gotVal string
+				var gotOK bool
+				found := false
+				res := snib.Evaluate(corpus, snib.Invariant{
+					Name:    "probe",
+					Anchors: []snib.Anchor{snib.GoPath("internal/a/a.go")},
+					Check: func(r *snib.Run) {
+						f := r.GoFile(tc.target)
+						n := 0
+						snib.CallExprs(f.Syntax(), func(c *ast.CallExpr) {
+							if !strings.HasPrefix(snib.CalleeName(c), "probe") {
+								return
+							}
+							if n == i {
+								gotVal, gotOK = r.ConstString(f, c.Args[0])
+								found = true
+							}
+							n++
+						})
+					},
 				})
-			})
-			if len(got) != len(tc.want) {
-				t.Fatalf("got %d probes (%v), want %d", len(got), got, len(tc.want))
-			}
-			for i := range tc.want {
-				if got[i] != tc.want[i] {
-					t.Errorf("probe %d: got %+v, want %+v", i+1, got[i], tc.want[i])
+				if !found {
+					t.Fatalf("probe %d not found", i+1)
 				}
-			}
-			if (len(res.Unresolved) > 0) != tc.wantUnres {
-				t.Errorf("len(Unresolved) = %d (%v), wantUnres = %v", len(res.Unresolved), res.Unresolved, tc.wantUnres)
+				if gotVal != w.val || gotOK != w.ok || len(res.Unresolved) != w.unres {
+					t.Errorf("probe %d: got (%q, %v, unres=%d %v), want (%q, %v, unres=%d)",
+						i+1, gotVal, gotOK, len(res.Unresolved), res.Unresolved, w.val, w.ok, w.unres)
+				}
 			}
 		})
 	}
@@ -325,7 +340,7 @@ func TestConstStringTypedNeverFallsBack(t *testing.T) {
 
 func TestIgnoredMainBesideLibrary(t *testing.T) {
 	files := map[string]string{
-		"internal/sys/a_gen.go": "//go:build ignore\n\npackage main\n\nvar Exit = func(int) {}\n\nconst Sep = \"GEN\"\n\nfunc main() { Exit(1) }\n",
+		"internal/sys/a_gen.go": "//go:build ignore\n\npackage main\n\nvar Exit = func(int) {}\n\nconst Sep = \"GEN\"\n\nfunc main() { Exit(1); _ = Sep }\n",
 		"internal/sys/sys.go":   "package sys\n\nfunc Exit(int) {}\n\nconst Sep = \"/\"\n",
 		"internal/a/a.go":       "package a\n\nfunc Ok() {}\n",
 		"internal/a/a_test.go":  "package a\n\nimport \"example.com/fixture/internal/sys\"\n\nfunc u() { sys.Exit(1); _ = sys.Sep }\n",
@@ -360,15 +375,164 @@ func TestIgnoredMainBesideLibrary(t *testing.T) {
 		t.Errorf("ConstString(sys.Sep) = (%q, %v), want (\"/\", true)", gotSep, gotOK)
 	}
 
-	// Inside the ignored package main file, names declared there never match the library.
+	// Inside the ignored package main file, names declared there never match the library,
+	// and its own constants resolve to its own declarations.
 	mainRefs := 0
+	var mainSep string
+	var mainSepOK bool
 	resMain, _ := evalOnFile(t, files, "internal/sys/a_gen.go", func(r *snib.Run, f *snib.GoFile) {
 		r.RefsTo(f, f.Syntax(), func(snib.Reference) {
 			mainRefs++
 		}, exitID)
+		ast.Inspect(f.Syntax(), func(n ast.Node) bool {
+			if id, ok := n.(*ast.Ident); ok && id.Name == "Sep" {
+				if assign, isAssign := parentAssignRHS(f.Syntax(), id); isAssign {
+					mainSep, mainSepOK = r.ConstString(f, assign)
+				}
+			}
+			return true
+		})
 	})
 	if mainRefs != 0 || len(resMain.Unresolved) != 0 {
 		t.Errorf("a_gen.go RefsTo(sys.Exit): refs=%d unresolved=%v, want 0 and none", mainRefs, resMain.Unresolved)
+	}
+	if !mainSepOK || mainSep != "GEN" {
+		t.Errorf("a_gen.go ConstString(Sep) = (%q, %v), want (\"GEN\", true)", mainSep, mainSepOK)
+	}
+}
+
+func parentAssignRHS(file *ast.File, target *ast.Ident) (ast.Expr, bool) {
+	var found ast.Expr
+	ast.Inspect(file, func(n ast.Node) bool {
+		if as, ok := n.(*ast.AssignStmt); ok && len(as.Rhs) == 1 && as.Rhs[0] == target {
+			found = as.Rhs[0]
+			return false
+		}
+		return found == nil
+	})
+	return found, found != nil
+}
+
+func TestConstStringCgoIncompleteType(t *testing.T) {
+	const body = `import "C"
+
+func NAME() {
+	v := "var"
+	_ = v
+	_ = C.missingConst
+}
+`
+	files := map[string]string{
+		"internal/a/a.go":      "package a\n" + strings.Replace(body, "NAME", "useCgo", 1),
+		"internal/a/a_test.go": "package a\n" + strings.Replace(body, "NAME", "useCgoT", 1),
+	}
+	for _, tc := range []struct {
+		target string
+		want   snib.FileCoverage
+	}{
+		{"internal/a/a.go", snib.CoverageTypedUpFront},
+		{"internal/a/a_test.go", snib.CoverageTypedOnDemand},
+	} {
+		t.Run(tc.target, func(t *testing.T) {
+			corpus := snibtest.Fixture(t, rootLayout, "", files)
+			defer corpus.Close()
+
+			// Valid string variable: plain false, no unresolved.
+			var vVal string
+			var vOK bool
+			resVar := snib.Evaluate(corpus, snib.Invariant{
+				Name:    "cgo-var",
+				Anchors: []snib.Anchor{snib.GoPath("internal/a/a.go")},
+				Check: func(r *snib.Run) {
+					f := r.GoFile(tc.target)
+					if got := f.Coverage(); got != tc.want {
+						t.Fatalf("coverage = %v, want %v", got, tc.want)
+					}
+					ast.Inspect(f.Syntax(), func(n ast.Node) bool {
+						if as, ok := n.(*ast.AssignStmt); ok && len(as.Rhs) == 1 {
+							if id, ok := as.Rhs[0].(*ast.Ident); ok && id.Name == "v" {
+								vVal, vOK = r.ConstString(f, id)
+							}
+						}
+						return true
+					})
+				},
+			})
+			if vOK || vVal != "" || len(resVar.Unresolved) != 0 {
+				t.Errorf("valid var: got (%q, %v, unres=%v), want (\"\", false, none)", vVal, vOK, resVar.Unresolved)
+			}
+
+			// Missing/invalid cgo expression: false and recorded as unresolved with cgo reason.
+			var cVal string
+			var cOK bool
+			resCgo := snib.Evaluate(corpus, snib.Invariant{
+				Name:    "cgo-missing",
+				Anchors: []snib.Anchor{snib.GoPath("internal/a/a.go")},
+				Check: func(r *snib.Run) {
+					f := r.GoFile(tc.target)
+					ast.Inspect(f.Syntax(), func(n ast.Node) bool {
+						if sel, ok := n.(*ast.SelectorExpr); ok && sel.Sel.Name == "missingConst" {
+							cVal, cOK = r.ConstString(f, sel)
+						}
+						return true
+					})
+				},
+			})
+			if cOK || cVal != "" {
+				t.Errorf("missingConst: got (%q, %v), want (\"\", false)", cVal, cOK)
+			}
+			if len(resCgo.Unresolved) != 1 || resCgo.Unresolved[0].Reason != snib.ReasonCgoTypeError {
+				t.Errorf("missingConst unresolved = %v, want 1 ReasonCgoTypeError", resCgo.Unresolved)
+			}
+		})
+	}
+}
+
+func TestIgnoredLibraryBesideCommand(t *testing.T) {
+	files := map[string]string{
+		"cmd/tool/main.go":       "package main\n\nfunc helper() {}\n\nfunc main() { helper() }\n",
+		"cmd/tool/main_plan9.go": "package main\n\nfunc plan9Call() { helper() }\n",
+		"cmd/tool/doc_gen.go":    "//go:build ignore\n\npackage tooldoc\n\nfunc docHelper() {}\n",
+	}
+	helperID := snib.Identity{Pkg: "example.com/fixture/cmd/tool", Name: "helper"}
+
+	corpus := snibtest.Fixture(t, rootLayout, "", files)
+	defer corpus.Close()
+
+	anchorRes := snib.Evaluate(corpus, snib.Invariant{
+		Name:    "helper-anchor",
+		Anchors: []snib.Anchor{snib.Func("cmd/tool", "helper")},
+		Check:   func(*snib.Run) {},
+	})
+	if anchorRes.Failed() {
+		t.Fatalf("Func(cmd/tool, helper) failed: %s", anchorRes)
+	}
+
+	for _, target := range []string{"cmd/tool/main.go", "cmd/tool/main_plan9.go"} {
+		t.Run(target, func(t *testing.T) {
+			refsTo := 0
+			pkgRefs := 0
+			res := snib.Evaluate(corpus, snib.Invariant{
+				Name:    "refs",
+				Anchors: []snib.Anchor{snib.GoPath(target)},
+				Check: func(r *snib.Run) {
+					f := r.GoFile(target)
+					r.RefsTo(f, f.Syntax(), func(ref snib.Reference) {
+						if ref.Object == helperID {
+							refsTo++
+						}
+					}, helperID)
+					r.PackageRefs(f, f.Syntax(), helperID.Pkg, func(ref snib.Reference) {
+						if ref.Object == helperID {
+							pkgRefs++
+						}
+					})
+				},
+			})
+			if refsTo != 1 || pkgRefs != 1 || len(res.Unresolved) != 0 {
+				t.Errorf("%s: RefsTo=%d PackageRefs=%d unresolved=%v, want 1, 1, none", target, refsTo, pkgRefs, res.Unresolved)
+			}
+		})
 	}
 }
 

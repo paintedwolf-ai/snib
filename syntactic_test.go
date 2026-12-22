@@ -878,7 +878,7 @@ func constUsers() {
 			}
 			if expr, ok := n.(ast.Expr); ok {
 				synVal, synOK, synUnres := f.foldConstString(expr)
-				typedVal, typedOK := typedConstString(pkg.Info, expr)
+				typedVal, typedOK, _ := typedConstString(pkg.Info, expr)
 				if !synUnres.IsUnresolved() && (synOK != typedOK || (synOK && synVal != typedVal)) {
 					t.Errorf("%s:%d (ConstString): syntactic (%q, %v) != typed (%q, %v)",
 						f.Rel, g.Line(expr.Pos()), synVal, synOK, typedVal, typedOK)

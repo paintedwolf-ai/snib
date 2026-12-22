@@ -24,9 +24,10 @@ type selEntry struct {
 }
 
 type declBindings struct {
-	start token.Pos
-	end   token.Pos
-	names map[string]bool
+	start  token.Pos
+	end    token.Pos
+	names  map[string]bool
+	consts map[string]bool
 }
 
 type fileSynIndex struct {
@@ -105,6 +106,21 @@ func buildFileSynIndex(file *ast.File) *fileSynIndex {
 					addBind(x.Name.Name)
 				}
 				recordFieldListBindings(x.TypeParams, addBind)
+			case *ast.GenDecl:
+				if x.Tok == token.CONST {
+					for _, spec := range x.Specs {
+						if vs, ok := spec.(*ast.ValueSpec); ok {
+							for _, id := range vs.Names {
+								if id != nil && id.Name != "" && id.Name != "_" {
+									if db.consts == nil {
+										db.consts = make(map[string]bool)
+									}
+									db.consts[id.Name] = true
+								}
+							}
+						}
+					}
+				}
 			case *ast.ValueSpec:
 				for _, id := range x.Names {
 					if id != nil {
@@ -226,6 +242,16 @@ func (idx *fileSynIndex) isShadowed(pos token.Pos, name string) (shadowed, found
 		return false, true
 	}
 	return idx.decls[i].names[name], true
+}
+
+func (idx *fileSynIndex) hasLocalConst(pos token.Pos, name string) bool {
+	i := sort.Search(len(idx.decls), func(i int) bool {
+		return idx.decls[i].end > pos
+	})
+	if i >= len(idx.decls) || pos < idx.decls[i].start {
+		return false
+	}
+	return idx.decls[i].consts[name]
 }
 
 func (f *GoFile) ownPkgPath() string {

@@ -281,12 +281,12 @@ func (r *Run) PackageRefs(f *GoFile, node ast.Node, pkg string, visit func(Refer
 	}
 	ownPkg := f.ownPkgPath()
 	isMainLib := f.isMainBesideLib()
-	if !f.Imports(pkg) && (ownPkg != pkg || isMainLib) {
+	if !f.Imports(pkg) && ownPkg != pkg {
 		return
 	}
 	wantPkgs := map[string]bool{pkg: true}
 	imports, _ := f.resolvedImports()
-	canUnqualified := (ownPkg == pkg && !isMainLib) || f.DotImports(pkg)
+	canUnqualified := ownPkg == pkg || f.DotImports(pkg)
 
 	var cov FileCoverage
 	var covLoaded bool
@@ -296,6 +296,14 @@ func (r *Run) PackageRefs(f *GoFile, node ast.Node, pkg string, visit func(Refer
 			covLoaded = true
 		}
 		return cov
+	}
+	if isMainLib && ownPkg == pkg {
+		if fileCov() != CoverageTypedUpFront {
+			if !f.Imports(pkg) {
+				return
+			}
+			canUnqualified = f.DotImports(pkg)
+		}
 	}
 
 	canSelectorMatch := func(sel *ast.SelectorExpr) bool {
@@ -478,21 +486,25 @@ func (r *Run) ConstString(f *GoFile, expr ast.Expr) (string, bool) {
 	case CoverageTypedUpFront:
 		tp, ok := r.Types().PackageForFile(f)
 		if !ok || tp.Info == nil {
+			r.recordUnresolved(Resolution{
+				Kind:   Unresolved,
+				Reason: ReasonMissingTypeInfo,
+				Pos:    expr.Pos(),
+			})
 			return "", false
 		}
-		return typedConstString(tp.Info, expr)
+		v, ok, known := typedConstString(tp.Info, expr)
+		if !known && tp.hasCgo {
+			r.recordUnresolved(tp.unresolvedFor(expr.Pos(), expr.Pos(), expr.End()))
+		}
+		return v, ok
 	case CoverageTypedOnDemand:
 		if v, ok, _ := f.foldConstString(expr); ok {
 			return v, true
 		}
-		v, ok, skipReason := r.Types().constString(f, expr)
-		if !ok && skipReason != "" {
-			r.recordUnresolved(Resolution{
-				Kind:   Unresolved,
-				Reason: ReasonMissingTypeInfo,
-				Detail: skipReason,
-				Pos:    expr.Pos(),
-			})
+		v, ok, unres := r.Types().constString(f, expr)
+		if unres.IsUnresolved() {
+			r.recordUnresolved(unres)
 		}
 		return v, ok
 	default:
@@ -504,16 +516,28 @@ func (r *Run) ConstString(f *GoFile, expr ast.Expr) (string, bool) {
 	}
 }
 
-func typedConstString(info *types.Info, expr ast.Expr) (string, bool) {
-	if tv, ok := info.Types[expr]; ok && tv.Value != nil && tv.Value.Kind() == constant.String {
-		return constant.StringVal(tv.Value), true
+func typedConstString(info *types.Info, expr ast.Expr) (val string, ok bool, known bool) {
+	if tv, found := info.Types[expr]; found {
+		if tv.Type == nil || tv.Type == types.Typ[types.Invalid] {
+			return "", false, false
+		}
+		if tv.Value != nil && tv.Value.Kind() == constant.String {
+			return constant.StringVal(tv.Value), true, true
+		}
+		return "", false, true
 	}
 	if unp := ast.Unparen(expr); unp != expr {
-		if tv, ok := info.Types[unp]; ok && tv.Value != nil && tv.Value.Kind() == constant.String {
-			return constant.StringVal(tv.Value), true
+		if tv, found := info.Types[unp]; found {
+			if tv.Type == nil || tv.Type == types.Typ[types.Invalid] {
+				return "", false, false
+			}
+			if tv.Value != nil && tv.Value.Kind() == constant.String {
+				return constant.StringVal(tv.Value), true, true
+			}
+			return "", false, true
 		}
 	}
-	return "", false
+	return "", false, false
 }
 
 func (f *GoFile) foldConstString(expr ast.Expr) (string, bool, Resolution) {
@@ -547,7 +571,20 @@ func (f *GoFile) foldConstString(expr ast.Expr) (string, bool, Resolution) {
 		if res.IsUnresolved() {
 			return "", false, res
 		}
-		if !res.IsResolved() || res.Object.Recv != "" {
+		if !res.IsResolved() {
+			if res.Kind == NotAReference && res.NotRef == NotRefLocal && f.synIndex().hasLocalConst(e.Pos(), e.Name) {
+				return "", false, Resolution{Kind: Unresolved, Reason: ReasonTypesRequired, Pos: e.Pos()}
+			}
+			if f.isMainBesideLib() || f.isIgnoredOtherPkg() {
+				if shadowed, found := f.synIndex().isShadowed(e.Pos(), e.Name); found && !shadowed {
+					if entries := f.corpus.mainDecls[f.Pkg+"."+e.Name]; len(entries) > 0 {
+						return f.constStringFromEntries(entries, e.Pos())
+					}
+				}
+			}
+			return "", false, Resolution{}
+		}
+		if res.Object.Recv != "" {
 			return "", false, Resolution{}
 		}
 		return f.constStringFromObject(res.Object, e.Pos())
@@ -566,9 +603,128 @@ func (f *GoFile) foldConstString(expr ast.Expr) (string, bool, Resolution) {
 			return "", false, Resolution{}
 		}
 		return f.constStringFromObject(res.Object, e.Sel.Pos())
+	case *ast.CallExpr:
+		if len(e.Args) != 1 || e.Ellipsis.IsValid() {
+			return "", false, Resolution{}
+		}
+		arg := e.Args[0]
+		switch fn := ast.Unparen(e.Fun).(type) {
+		case *ast.Ident:
+			res := f.resolveIdentSyntactic(fn)
+			if res.IsResolved() && res.Object == (Identity{Name: "string"}) && res.ObjKind == ObjType {
+				if v, ok, _ := f.foldConstString(arg); ok {
+					return v, true, Resolution{}
+				}
+				if f.mayBeConst(arg) {
+					return "", false, Resolution{Kind: Unresolved, Reason: ReasonTypesRequired, Pos: e.Pos()}
+				}
+				return "", false, Resolution{}
+			}
+			if (res.IsResolved() && (res.ObjKind == ObjType || res.ObjKind == ObjUnknown)) || res.IsUnresolved() {
+				if f.mayBeConst(arg) {
+					return "", false, Resolution{Kind: Unresolved, Reason: ReasonTypesRequired, Pos: e.Pos()}
+				}
+			}
+			return "", false, Resolution{}
+		case *ast.SelectorExpr:
+			res := f.resolveSelectorSyntactic(fn)
+			if res.IsResolved() && res.Object.Recv == "" && (res.ObjKind == ObjType || res.ObjKind == ObjUnknown) {
+				if f.mayBeConst(arg) {
+					return "", false, Resolution{Kind: Unresolved, Reason: ReasonTypesRequired, Pos: e.Pos()}
+				}
+				return "", false, Resolution{}
+			}
+			if res.IsUnresolved() && (res.Reason == ReasonUnknownImportName || res.Reason == ReasonShadowedQualifier) {
+				if f.mayBeConst(arg) {
+					return "", false, res
+				}
+			}
+			return "", false, Resolution{}
+		default:
+			return "", false, Resolution{}
+		}
 	default:
 		return "", false, Resolution{}
 	}
+}
+
+func (f *GoFile) mayBeConst(expr ast.Expr) bool {
+	if expr == nil {
+		return false
+	}
+	switch e := ast.Unparen(expr).(type) {
+	case *ast.BasicLit:
+		return true
+	case *ast.BinaryExpr:
+		return f.mayBeConst(e.X) && f.mayBeConst(e.Y)
+	case *ast.UnaryExpr:
+		switch e.Op {
+		case token.ADD, token.SUB, token.XOR, token.NOT:
+			return f.mayBeConst(e.X)
+		default:
+			return false
+		}
+	case *ast.Ident:
+		res := f.resolveIdentSyntactic(e)
+		if res.IsUnresolved() {
+			return true
+		}
+		if res.IsResolved() {
+			return res.ObjKind == ObjConst || res.ObjKind == ObjUnknown
+		}
+		if res.Kind == NotAReference && res.NotRef == NotRefLocal {
+			return f.synIndex().hasLocalConst(e.Pos(), e.Name)
+		}
+		if f.isMainBesideLib() || f.isIgnoredOtherPkg() {
+			if shadowed, found := f.synIndex().isShadowed(e.Pos(), e.Name); found && !shadowed {
+				if entries := f.corpus.mainDecls[f.Pkg+"."+e.Name]; len(entries) > 0 {
+					kind, agreed := agreedDeclKind(entries)
+					return !agreed || kind == declConst
+				}
+			}
+		}
+		return false
+	case *ast.SelectorExpr:
+		res := f.resolveSelectorSyntactic(e)
+		if res.IsResolved() {
+			return res.Object.Recv == "" && (res.ObjKind == ObjConst || res.ObjKind == ObjUnknown)
+		}
+		if res.IsUnresolved() {
+			return res.Reason == ReasonUnknownImportName || res.Reason == ReasonShadowedQualifier
+		}
+		return false
+	case *ast.CallExpr:
+		if len(e.Args) != 1 || e.Ellipsis.IsValid() {
+			return false
+		}
+		switch fn := ast.Unparen(e.Fun).(type) {
+		case *ast.Ident:
+			res := f.resolveIdentSyntactic(fn)
+			return ((res.IsResolved() && (res.ObjKind == ObjType || res.ObjKind == ObjUnknown)) || res.IsUnresolved()) && f.mayBeConst(e.Args[0])
+		case *ast.SelectorExpr:
+			res := f.resolveSelectorSyntactic(fn)
+			return ((res.IsResolved() && res.Object.Recv == "" && (res.ObjKind == ObjType || res.ObjKind == ObjUnknown)) ||
+				(res.IsUnresolved() && (res.Reason == ReasonUnknownImportName || res.Reason == ReasonShadowedQualifier))) && f.mayBeConst(e.Args[0])
+		default:
+			return false
+		}
+	default:
+		return false
+	}
+}
+
+func (f *GoFile) constStringFromEntries(entries []declEntry, pos token.Pos) (string, bool, Resolution) {
+	kind, agreed := agreedDeclKind(entries)
+	if !agreed {
+		return "", false, Resolution{Kind: Unresolved, Reason: ReasonTypesRequired, Pos: pos}
+	}
+	if kind != declConst {
+		return "", false, Resolution{}
+	}
+	if val, ok := agreedConstString(entries); ok {
+		return val, true, Resolution{}
+	}
+	return "", false, Resolution{Kind: Unresolved, Reason: ReasonTypesRequired, Pos: pos}
 }
 
 func (f *GoFile) constStringFromObject(obj Identity, pos token.Pos) (string, bool, Resolution) {
@@ -588,17 +744,7 @@ func (f *GoFile) constStringFromObject(obj Identity, pos token.Pos) (string, boo
 	if len(entries) == 0 {
 		return "", false, Resolution{Kind: Unresolved, Reason: ReasonTypesRequired, Pos: pos}
 	}
-	kind, agreed := agreedDeclKind(entries)
-	if !agreed {
-		return "", false, Resolution{Kind: Unresolved, Reason: ReasonTypesRequired, Pos: pos}
-	}
-	if kind != declConst {
-		return "", false, Resolution{}
-	}
-	if val, ok := agreedConstString(entries); ok {
-		return val, true, Resolution{}
-	}
-	return "", false, Resolution{Kind: Unresolved, Reason: ReasonTypesRequired, Pos: pos}
+	return f.constStringFromEntries(entries, pos)
 }
 
 func (r *Run) resolveTargetCall(f *GoFile, call *ast.CallExpr, fun ast.Expr, cov FileCoverage, allowMethod bool, wantPkgs map[string]bool) Resolution {
