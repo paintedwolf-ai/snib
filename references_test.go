@@ -999,3 +999,145 @@ func run(f *os.File, h holder, g func()) {
 		}
 	}
 }
+
+func TestSyntacticBlankLocalInitAndUnsafeBuiltin(t *testing.T) {
+	t.Parallel()
+
+	t.Run("blank decl and untyped blank assignment never produce blank identity", func(t *testing.T) {
+		files := map[string]string{
+			"internal/a/a.go": `package a
+
+var _ int = 1
+
+func Target() {}
+`,
+			"internal/a/a_test.go": `package a
+
+import "testing"
+
+func TestBlank(t *testing.T) {
+	x := 1
+	_ = x
+	_ = t
+	Target()
+}
+`,
+		}
+		corpus := snibtest.Fixture(t, rootLayout, "", files)
+		defer corpus.Close()
+
+		var seen []snib.Identity
+		rule := snib.Invariant{
+			Name:    "blank-in-untyped-test",
+			Anchors: []snib.Anchor{snib.Func("internal/a", "Target")},
+			Check: func(r *snib.Run) {
+				f := r.GoFile("internal/a/a_test.go")
+				r.References(f, f.Syntax(), func(ref snib.Reference) {
+					seen = append(seen, ref.Object)
+				})
+				var hits int
+				r.RefsTo(f, f.Syntax(), func(ref snib.Reference) {
+					hits++
+				}, snib.Identity{Pkg: "example.com/fixture/internal/a", Name: "Target"})
+				if hits != 1 {
+					r.Fatalf("RefsTo(Target) = %d, want 1", hits)
+				}
+			},
+		}
+		snibtest.Expect(t, snib.Evaluate(corpus, rule), snibtest.Passes, 0)
+		for _, id := range seen {
+			if id.Name == "_" {
+				t.Fatalf("References emitted blank identity %v", id)
+			}
+		}
+	})
+
+	t.Run("local init variable call matches typed resolver in untyped test file", func(t *testing.T) {
+		files := map[string]string{
+			"internal/a/a.go": `package a
+
+func init() {}
+
+func Prod() {
+	init := func() {}
+	init()
+}
+`,
+			"internal/a/a_test.go": `package a
+
+import "testing"
+
+func TestLocalInit(t *testing.T) {
+	_ = t
+	init := func() {}
+	init()
+}
+`,
+		}
+		corpus := snibtest.Fixture(t, rootLayout, "", files)
+		defer corpus.Close()
+
+		var prodRes, testRes snib.Resolution
+		rule := snib.Invariant{
+			Name:    "local-init-parity",
+			Anchors: []snib.Anchor{snib.Func("internal/a", "Prod")},
+			Check: func(r *snib.Run) {
+				pf := r.GoFile("internal/a/a.go")
+				ast.Inspect(pf.Syntax(), func(n ast.Node) bool {
+					if call, ok := n.(*ast.CallExpr); ok && snib.CalleeName(call) == "init" {
+						prodRes = r.ResolveCall(pf, call)
+					}
+					return true
+				})
+				tf := r.GoFile("internal/a/a_test.go")
+				ast.Inspect(tf.Syntax(), func(n ast.Node) bool {
+					if call, ok := n.(*ast.CallExpr); ok && snib.CalleeName(call) == "init" {
+						testRes = r.ResolveCall(tf, call)
+					}
+					return true
+				})
+			},
+		}
+		snibtest.Expect(t, snib.Evaluate(corpus, rule), snibtest.Passes, 0)
+		if prodRes.Kind != snib.NotAReference || prodRes.NotRef != snib.NotRefDynamicCall {
+			t.Fatalf("prod local init() = %+v, want NotAReference(NotRefDynamicCall)", prodRes)
+		}
+		if testRes.Kind != prodRes.Kind || testRes.NotRef != prodRes.NotRef {
+			t.Fatalf("test local init() = %+v, want same as prod %+v", testRes, prodRes)
+		}
+	})
+
+	t.Run("unsafe builtin call resolves as NotRefBuiltin rather than unresolved", func(t *testing.T) {
+		files := map[string]string{
+			"internal/a/a.go": `package a
+
+import "unsafe"
+
+func Size(x int) uintptr {
+	return unsafe.Sizeof(x)
+}
+`,
+		}
+		corpus := snibtest.Fixture(t, rootLayout, "", files)
+		defer corpus.Close()
+
+		var callRes snib.Resolution
+		rule := snib.Invariant{
+			Name:    "unsafe-builtin",
+			Anchors: []snib.Anchor{snib.Func("internal/a", "Size")},
+			Check: func(r *snib.Run) {
+				f := r.GoFile("internal/a/a.go")
+				ast.Inspect(f.Syntax(), func(n ast.Node) bool {
+					if call, ok := n.(*ast.CallExpr); ok {
+						callRes = r.ResolveCall(f, call)
+					}
+					return true
+				})
+			},
+		}
+		snibtest.Expect(t, snib.Evaluate(corpus, rule), snibtest.Passes, 0)
+		if callRes.Kind != snib.NotAReference || callRes.NotRef != snib.NotRefBuiltin {
+			t.Fatalf("unsafe.Sizeof call = %+v, want NotAReference(NotRefBuiltin)", callRes)
+		}
+	})
+}

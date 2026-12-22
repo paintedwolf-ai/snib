@@ -380,6 +380,9 @@ func (f *GoFile) resolveSelEntry(se selEntry, inCall bool) Resolution {
 }
 
 func (f *GoFile) resolveUnqualifiedSyntactic(id *ast.Ident, inCall bool, pos token.Pos) Resolution {
+	if id.Name == "_" {
+		return Resolution{Kind: NotAReference, NotRef: NotRefOther, Pos: pos}
+	}
 	shadowed, found := f.synIndex().isShadowed(pos, id.Name)
 	if !found {
 		return Resolution{Kind: Unresolved, Reason: ReasonTypesRequired, Pos: pos}
@@ -436,7 +439,7 @@ func (f *GoFile) resolveUnqualifiedSyntactic(id *ast.Ident, inCall bool, pos tok
 }
 
 func (f *GoFile) lookupPackageDecl(name string) (declEntry, string, bool) {
-	if f.corpus == nil {
+	if f.corpus == nil || name == "_" || name == "init" {
 		return declEntry{}, "", false
 	}
 	if f.IsTest {

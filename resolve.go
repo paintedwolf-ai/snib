@@ -431,6 +431,9 @@ func (p *TypedPackage) resolveSelector(sel *ast.SelectorExpr) Resolution {
 		}
 	}
 	if obj, ok := p.Info.Uses[sel.Sel]; ok && obj != nil {
+		if _, isBuiltin := obj.(*types.Builtin); isBuiltin {
+			return Resolution{Kind: NotAReference, NotRef: NotRefBuiltin, Pos: pos}
+		}
 		if ident, okind, ok := IdentityOf(obj); ok {
 			return Resolution{Kind: Resolved, Object: ident, ObjKind: okind, Pos: pos}
 		}
@@ -512,6 +515,8 @@ func (p *TypedPackage) resolveCall(call *ast.CallExpr) Resolution {
 		}
 		if obj, ok := p.Info.Uses[f.Sel]; ok && obj != nil {
 			switch o := obj.(type) {
+			case *types.Builtin:
+				return Resolution{Kind: NotAReference, NotRef: NotRefBuiltin, Pos: pos}
 			case *types.Func:
 				if ident, okind, ok := IdentityOf(o); ok {
 					return Resolution{Kind: Resolved, Object: ident, ObjKind: okind, Pos: pos}
