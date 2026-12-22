@@ -58,7 +58,7 @@ type Finding struct {
 	Line    int
 	Key     string
 	Message string
-	Reason  unresolvedReason
+	Reason  UnresolvedReason
 	pos     token.Pos
 	origin  violationSite
 }
@@ -80,7 +80,7 @@ func (f Finding) ViolationRule() (family, rule string, ok bool) {
 
 // String renders the finding for diagnostic output.
 func (f Finding) String() string {
-	if f.Reason != reasonNone {
+	if f.Reason != ReasonNone {
 		msg := f.Reason.String()
 		if f.Message != "" {
 			msg += ": " + f.Message
@@ -160,7 +160,7 @@ func (r Result) String() string {
 
 type unresolvedKey struct {
 	pos    token.Pos
-	reason unresolvedReason
+	reason UnresolvedReason
 }
 
 // Run is the state of one invariant evaluation.
@@ -319,15 +319,15 @@ func (r *Run) report(site InputSite, pos token.Pos, format string, args ...any) 
 	})
 }
 
-func (r *Run) recordUnresolved(res resolution) {
-	if !res.isUnresolved() {
+func (r *Run) recordUnresolved(res Resolution) {
+	if !res.IsUnresolved() {
 		return
 	}
 	var file string
 	var line int
 	if res.pos.IsValid() && r.Corpus != nil {
 		file, line = r.Go().fileLine(res.pos)
-		if res.reason == reasonUnknownImportName && r.Corpus.fixture {
+		if res.reason == ReasonUnknownImportName && r.Corpus.fixture {
 			if f, ok := r.Go().file(file); ok {
 				if err := f.importNameError(); err != nil {
 					panic(abort{err})

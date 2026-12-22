@@ -171,8 +171,8 @@ func (r *Run) GoFile(rel string) *GoFile {
 	return f
 }
 
-// declaration returns a production declaration or ends the check.
-func (r *Run) Declaration(dir, name string) declaration {
+// Declaration returns a production declaration or ends the check.
+func (r *Run) Declaration(dir, name string) Declaration {
 	g := r.Go()
 	d, ok := g.decl(g.Pkg(dir), name)
 	if !ok {

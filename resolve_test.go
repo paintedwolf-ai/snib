@@ -120,8 +120,8 @@ func useCgo() {
 		t.Fatal("internal/a not in typed program")
 	}
 
-	findCallsInFunc := func(pkg *snib.TypedPackage, dir, funcName string) ([]snib.ResolutionForTest, snib.Result) {
-		var out []snib.ResolutionForTest
+	findCallsInFunc := func(pkg *snib.TypedPackage, dir, funcName string) ([]snib.Resolution, snib.Result) {
+		var out []snib.Resolution
 		res := snib.Evaluate(corpus, snib.Invariant{
 			Name:    "find-calls-" + funcName,
 			Anchors: []snib.Anchor{snib.Package(dir)},
@@ -190,7 +190,7 @@ func useCgo() {
 		if len(got) != 1 || !got[0].IsDynamicCall() {
 			t.Fatalf("fnVal call = %+v, want dynamic call", got)
 		}
-		var selRes []snib.ResolutionForTest
+		var selRes []snib.Resolution
 		evalRes := snib.Evaluate(corpus, snib.Invariant{
 			Name:    "fnval-selector",
 			Anchors: []snib.Anchor{snib.Package("internal/a")},
@@ -224,10 +224,10 @@ func useCgo() {
 		if len(got) != 2 {
 			t.Fatalf("convAndBuiltin len = %d, want 2", len(got))
 		}
-		if got[0].Kind != snib.NotAReference || got[0].NotRef != snib.NotRefConversionForTest {
+		if !got[0].IsNotReference() || got[0].NotRefForTest() != snib.NotRefConversionForTest {
 			t.Fatalf("got[0] = %+v, want NotRefConversion", got[0])
 		}
-		if got[1].Kind != snib.NotAReference || got[1].NotRef != snib.NotRefBuiltin {
+		if name, ok := got[1].Builtin(); !got[1].IsNotReference() || !ok || name != "len" {
 			t.Fatalf("got[1] = %+v, want NotRefBuiltin", got[1])
 		}
 	})
@@ -278,14 +278,14 @@ func useCgo() {
 			t.Fatal("internal/cgo not in typed program")
 		}
 		got, res := findCallsInFunc(pkgC, "internal/cgo", "useCgo")
-		expectUnresolved(t, res, 1)
+		snibtest.Expect(t, res, snibtest.Unresolved, 1)
 		if len(got) != 2 {
 			t.Fatalf("useCgo len = %d, want 2: %+v", len(got), got)
 		}
 		if !got[0].IsResolved() || !got[0].Object.Is("C", "malloc") {
 			t.Errorf("C.malloc = %+v, want resolved C.malloc", got[0])
 		}
-		if !got[1].IsUnresolvedForTest() || got[1].ReasonForTest() != snib.ReasonCgoTypeErrorForTest {
+		if !got[1].IsUnresolved() || got[1].ReasonForTest() != snib.ReasonCgoTypeError {
 			t.Errorf("v.Unknown() = %+v, want unresolved ReasonCgoTypeError", got[1])
 		}
 	})
@@ -370,8 +370,8 @@ type H struct {
 
 	t.Run("chained calls have distinct positions while plain call has one", func(t *testing.T) {
 		pkg := prog.Packages["example.com/fixture/internal/chain"]
-		var chainCalls, plainCalls []snib.ResolutionForTest
-		var fieldRes snib.ResolutionForTest
+		var chainCalls, plainCalls []snib.Resolution
+		var fieldRes snib.Resolution
 		res := snib.Evaluate(corpus, snib.Invariant{
 			Name:    "chain-edge",
 			Anchors: []snib.Anchor{snib.Package("internal/chain")},
@@ -413,7 +413,7 @@ type H struct {
 		if len(plainCalls) != 1 || !plainCalls[0].IsResolved() {
 			t.Fatalf("plain calls = %+v, want 1 resolved", plainCalls)
 		}
-		if fieldRes.Kind != snib.NotAReference || fieldRes.NotRef != snib.NotRefOtherForTest {
+		if !fieldRes.IsNotReference() || fieldRes.NotRefForTest() != snib.NotRefOtherForTest {
 			t.Fatalf("field ident = %+v, want NotRefOther", fieldRes)
 		}
 	})
@@ -427,7 +427,7 @@ type H struct {
 			Name:    "decl-forms",
 			Anchors: []snib.Anchor{snib.Package("internal/chain")},
 			Check: func(r *snib.Run) {
-				if res := r.ResolveIdent(f, sf.Name); res.Kind != snib.NotAReference {
+				if res := r.ResolveIdent(f, sf.Name); !res.IsNotReference() {
 					t.Fatalf("package name = %+v, want NotAReference", res)
 				}
 				for _, decl := range sf.Decls {
@@ -441,7 +441,7 @@ type H struct {
 							return true
 						}
 						res := r.ResolveIdent(f, id)
-						if res.IsUnresolvedForTest() {
+						if res.IsUnresolved() {
 							t.Errorf("ident %q at %v unexpectedly unresolved: %s", id.Name, corpus.Go().Position(id.Pos()), res)
 						}
 						if id.Name == "Exit" && res.IsResolved() && res.Object.Is("os", "Exit") {
@@ -463,7 +463,7 @@ type H struct {
 		if errs := pkg.TypeErrorsForTest(); len(errs) != 0 {
 			t.Fatalf("clean cgo package reported TypeErrors: %v", errs)
 		}
-		var callRes, selRes, idRes snib.ResolutionForTest
+		var callRes, selRes, idRes snib.Resolution
 		res := snib.Evaluate(corpus, snib.Invariant{
 			Name:    "cgo-clean",
 			Anchors: []snib.Anchor{snib.Package("internal/cgoclean")},
@@ -497,7 +497,7 @@ type H struct {
 		if errs := pkg.TypeErrorsForTest(); len(errs) == 0 {
 			t.Fatal("expected TypeErrors on cgo package with type errors, got none")
 		}
-		var missingRes, gRes snib.ResolutionForTest
+		var missingRes, gRes snib.Resolution
 		res := snib.Evaluate(corpus, snib.Invariant{
 			Name:    "cgo-err",
 			Anchors: []snib.Anchor{snib.Package("internal/cgoerr")},
@@ -524,11 +524,11 @@ type H struct {
 				}
 			},
 		})
-		expectUnresolved(t, res, 2)
-		if !missingRes.IsUnresolvedForTest() || missingRes.ReasonForTest() != snib.ReasonCgoTypeErrorForTest || !strings.Contains(missingRes.DetailForTest(), "undefined: missing") {
+		snibtest.Expect(t, res, snibtest.Unresolved, 2)
+		if !missingRes.IsUnresolved() || missingRes.ReasonForTest() != snib.ReasonCgoTypeError || !strings.Contains(missingRes.DetailForTest(), "undefined: missing") {
 			t.Fatalf("missing() = %+v, want unresolved ReasonCgoTypeError citing undefined: missing", missingRes)
 		}
-		if !gRes.IsUnresolvedForTest() || gRes.ReasonForTest() != snib.ReasonCgoTypeErrorForTest {
+		if !gRes.IsUnresolved() || gRes.ReasonForTest() != snib.ReasonCgoTypeError {
 			t.Fatalf("v.G() = %+v, want unresolved ReasonCgoTypeError", gRes)
 		}
 		if strings.Contains(gRes.DetailForTest(), "not an int") || !strings.Contains(gRes.DetailForTest(), "type errors in cgo package") {
@@ -599,7 +599,7 @@ func TestIdentityOfSpecialDeclsAndTypedNil(t *testing.T) {
 			(*types.Const)(nil),
 			(*types.TypeName)(nil),
 		} {
-			if id, kind, ok := snib.IdentityOf(obj); ok || kind != snib.ObjUnknownForTest || id != (snib.Identity{}) {
+			if id, kind, ok := snib.IdentityOf(obj); ok || kind != snib.ObjUnknown || id != (snib.Identity{}) {
 				t.Errorf("IdentityOf(%T(nil)) = (%+v, %v, %v), want zero/false", obj, id, kind, ok)
 			}
 		}
@@ -641,22 +641,22 @@ func Normal() {}
 				switch {
 				case fn.Name.Name == "init" && fn.Recv == nil:
 					initCount++
-					if hasID || kind != snib.ObjUnknownForTest || id != (snib.Identity{}) {
+					if hasID || kind != snib.ObjUnknown || id != (snib.Identity{}) {
 						t.Errorf("init() IdentityOf = (%+v, %v, %v), want no identity", id, kind, hasID)
 					}
 				case fn.Name.Name == "_" && fn.Recv != nil:
 					blankMethodCount++
-					if hasID || kind != snib.ObjUnknownForTest || id != (snib.Identity{}) {
+					if hasID || kind != snib.ObjUnknown || id != (snib.Identity{}) {
 						t.Errorf("(T)._() IdentityOf = (%+v, %v, %v), want no identity", id, kind, hasID)
 					}
 				case fn.Name.Name == "_" && fn.Recv == nil:
 					blankFuncCount++
-					if hasID || kind != snib.ObjUnknownForTest || id != (snib.Identity{}) {
+					if hasID || kind != snib.ObjUnknown || id != (snib.Identity{}) {
 						t.Errorf("_() IdentityOf = (%+v, %v, %v), want no identity", id, kind, hasID)
 					}
 				case fn.Name.Name == "Normal":
 					normalCount++
-					if !hasID || kind != snib.ObjFuncForTest || !id.Is("example.com/fixture/internal/special", "Normal") {
+					if !hasID || kind != snib.ObjFunc || !id.Is("example.com/fixture/internal/special", "Normal") {
 						t.Errorf("Normal() IdentityOf = (%+v, %v, %v), want special.Normal", id, kind, hasID)
 					}
 				}
@@ -667,4 +667,44 @@ func Normal() {}
 				initCount, blankMethodCount, blankFuncCount, normalCount)
 		}
 	})
+}
+
+func TestBuiltinAndShadow(t *testing.T) {
+	for _, path := range []string{"p.go", "p_test.go"} {
+		t.Run(path, func(t *testing.T) {
+			c := snibtest.Fixture(t, snib.Layout{}, "", map[string]string{
+				"base.go": "package p",
+				path: `package p
+func allocate() {
+	_ = new(int)
+	new := func(int) int { return 1 }
+	_ = new(2)
+}`,
+			})
+			var calls, ids []snib.Resolution
+			result := snib.Evaluate(c, snib.Invariant{
+				Name:    "allocations",
+				Anchors: []snib.Anchor{snib.GoPath(path)},
+				Check: func(r *snib.Run) {
+					f := r.GoFile(path)
+					snib.CallExprs(f.Syntax(), func(call *ast.CallExpr) {
+						calls = append(calls, r.ResolveCall(f, call))
+						ids = append(ids, r.ResolveIdent(f, call.Fun.(*ast.Ident)))
+					})
+				},
+			})
+			snibtest.Expect(t, result, snibtest.Passes, 0)
+			for _, pair := range [][]snib.Resolution{calls, ids} {
+				if len(pair) != 2 {
+					t.Fatalf("got %v", pair)
+				}
+				if name, ok := pair[0].Builtin(); !ok || name != "new" || !pair[0].IsNotReference() {
+					t.Fatalf("predeclared new resolved as %v", pair[0])
+				}
+				if name, ok := pair[1].Builtin(); ok || name != "" {
+					t.Fatalf("shadow resolved as builtin %q", name)
+				}
+			}
+		})
+	}
 }

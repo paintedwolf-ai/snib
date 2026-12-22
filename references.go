@@ -8,27 +8,27 @@ import (
 	"go/types"
 )
 
-// refUse classifies whether a reference is invoked or used as a value.
-type refUse uint8
+// RefUse classifies whether a reference is invoked or used as a value.
+type RefUse uint8
 
 const (
 	// RefCall means the reference is invoked in call position. In a test file
 	// or an untyped file, a conversion to a type declared in another package
 	// (such as time.Duration(x)) and a call through another module's function
 	// variable look like calls and are reported with RefCall rather than
-	// refValue, so rules should not depend on the use kind for types or
+	// RefValue, so rules should not depend on the use kind for types or
 	// variables from outside the module.
-	RefCall refUse = iota + 1
-	// refValue means the reference is named outside call position (function or
+	RefCall RefUse = iota + 1
+	// RefValue means the reference is named outside call position (function or
 	// method value, type, variable, constant, or conversion target).
-	refValue
+	RefValue
 )
 
-func (u refUse) String() string {
+func (u RefUse) String() string {
 	switch u {
 	case RefCall:
 		return "call"
-	case refValue:
+	case RefValue:
 		return "value"
 	default:
 		return fmt.Sprintf("RefUse(%d)", u)
@@ -41,8 +41,8 @@ type Reference struct {
 	Node    ast.Node // *ast.CallExpr for RefCall; *ast.SelectorExpr or *ast.Ident for RefValue
 	Pos     token.Pos
 	Object  Identity
-	ObjKind objectKind
-	Use     refUse
+	ObjKind ObjectKind
+	Use     RefUse
 }
 
 // references visits every resolved reference to a package-level declaration or
@@ -72,9 +72,9 @@ func (r *Run) references(f *GoFile, node ast.Node, visit func(Reference)) {
 						Use:     RefCall,
 					})
 				}
-			} else if res.isUnresolved() {
+			} else if res.IsUnresolved() {
 				markHandledCallee(skip, fun, res)
-			} else if res.NotRef == NotRefBuiltin {
+			} else if res.notRef == notRefBuiltin {
 				if id, ok := fun.(*ast.Ident); ok {
 					skip[id] = true
 				}
@@ -96,7 +96,7 @@ func (r *Run) references(f *GoFile, node ast.Node, visit func(Reference)) {
 					Pos:     res.pos,
 					Object:  res.Object,
 					ObjKind: res.objKind,
-					Use:     refValue,
+					Use:     RefValue,
 				})
 			}
 			return true
@@ -112,7 +112,7 @@ func (r *Run) references(f *GoFile, node ast.Node, visit func(Reference)) {
 					Pos:     res.pos,
 					Object:  res.Object,
 					ObjKind: res.objKind,
-					Use:     refValue,
+					Use:     RefValue,
 				})
 			}
 			return true
@@ -192,7 +192,7 @@ func (r *Run) RefsTo(f *GoFile, node ast.Node, visit func(Reference), targets ..
 				return true
 			}
 			res := r.resolveTargetCall(f, x, fun, fileCov(), hasMethod[name], pkgTargets[name])
-			if res.isUnresolved() {
+			if res.IsUnresolved() {
 				r.recordUnresolved(res)
 				markHandledCallee(skip, fun, res)
 			} else if res.IsResolved() {
@@ -207,7 +207,7 @@ func (r *Run) RefsTo(f *GoFile, node ast.Node, visit func(Reference), targets ..
 						Use:     RefCall,
 					})
 				}
-			} else if res.NotRef == NotRefBuiltin {
+			} else if res.notRef == notRefBuiltin {
 				if id, ok := fun.(*ast.Ident); ok {
 					skip[id] = true
 				}
@@ -223,7 +223,7 @@ func (r *Run) RefsTo(f *GoFile, node ast.Node, visit func(Reference), targets ..
 				return true
 			}
 			res := r.resolveTargetSelector(f, x, fileCov(), hasMethod[name], pkgTargets[name])
-			if res.isUnresolved() {
+			if res.IsUnresolved() {
 				r.recordUnresolved(res)
 			}
 			if shouldSkipSelectorBase(x, res) {
@@ -236,7 +236,7 @@ func (r *Run) RefsTo(f *GoFile, node ast.Node, visit func(Reference), targets ..
 					Pos:     res.pos,
 					Object:  res.Object,
 					ObjKind: res.objKind,
-					Use:     refValue,
+					Use:     RefValue,
 				})
 			}
 			return true
@@ -249,7 +249,7 @@ func (r *Run) RefsTo(f *GoFile, node ast.Node, visit func(Reference), targets ..
 				return true
 			}
 			res := r.resolveTargetIdent(f, x, fileCov(), pkgTargets[name])
-			if res.isUnresolved() {
+			if res.IsUnresolved() {
 				r.recordUnresolved(res)
 			}
 			if res.IsResolved() && targetSet[res.Object] && visit != nil {
@@ -259,7 +259,7 @@ func (r *Run) RefsTo(f *GoFile, node ast.Node, visit func(Reference), targets ..
 					Pos:     res.pos,
 					Object:  res.Object,
 					ObjKind: res.objKind,
-					Use:     refValue,
+					Use:     RefValue,
 				})
 			}
 			return true
@@ -269,7 +269,7 @@ func (r *Run) RefsTo(f *GoFile, node ast.Node, visit func(Reference), targets ..
 }
 
 // PackageRefs visits every reference below node targeting a package-level
-// declaration in pkg, tagged RefCall or a value use. Files that neither belong to
+// Declaration in pkg, tagged RefCall or a value use. Files that neither belong to
 // nor import pkg are skipped without escalating to on-demand type-checking.
 // An empty pkg ends the check. Within the main module’s Go roots the
 // package must exist even when the walk selects no files.
@@ -339,7 +339,7 @@ func (r *Run) PackageRefs(f *GoFile, node ast.Node, pkg string, visit func(Refer
 				return true
 			}
 			res := r.resolveTargetCall(f, x, fun, fileCov(), false, wantPkgs)
-			if res.isUnresolved() {
+			if res.IsUnresolved() {
 				r.recordUnresolved(res)
 				markHandledCallee(skip, fun, res)
 			} else if res.IsResolved() {
@@ -354,7 +354,7 @@ func (r *Run) PackageRefs(f *GoFile, node ast.Node, pkg string, visit func(Refer
 						Use:     RefCall,
 					})
 				}
-			} else if res.NotRef == NotRefBuiltin {
+			} else if res.notRef == notRefBuiltin {
 				if id, ok := fun.(*ast.Ident); ok {
 					skip[id] = true
 				}
@@ -366,7 +366,7 @@ func (r *Run) PackageRefs(f *GoFile, node ast.Node, pkg string, visit func(Refer
 				return true
 			}
 			res := r.resolveTargetSelector(f, x, fileCov(), false, wantPkgs)
-			if res.isUnresolved() {
+			if res.IsUnresolved() {
 				r.recordUnresolved(res)
 			}
 			if shouldSkipSelectorBase(x, res) {
@@ -379,7 +379,7 @@ func (r *Run) PackageRefs(f *GoFile, node ast.Node, pkg string, visit func(Refer
 					Pos:     res.pos,
 					Object:  res.Object,
 					ObjKind: res.objKind,
-					Use:     refValue,
+					Use:     RefValue,
 				})
 			}
 			return true
@@ -388,7 +388,7 @@ func (r *Run) PackageRefs(f *GoFile, node ast.Node, pkg string, visit func(Refer
 				return true
 			}
 			res := r.resolveTargetIdent(f, x, fileCov(), wantPkgs)
-			if res.isUnresolved() {
+			if res.IsUnresolved() {
 				r.recordUnresolved(res)
 			}
 			if res.IsResolved() && res.Object.Recv == "" && res.Object.Pkg == pkg && visit != nil {
@@ -398,7 +398,7 @@ func (r *Run) PackageRefs(f *GoFile, node ast.Node, pkg string, visit func(Refer
 					Pos:     res.pos,
 					Object:  res.Object,
 					ObjKind: res.objKind,
-					Use:     refValue,
+					Use:     RefValue,
 				})
 			}
 			return true
@@ -450,7 +450,7 @@ func (r *Run) constantString(f *GoFile, expr ast.Expr) (string, StringStatus) {
 
 	var value string
 	var ok bool
-	var unres resolution
+	var unres Resolution
 	switch r.Go().fileCoverage(f) {
 	case coverageTypedUpFront:
 		value, ok, unres = r.Types().constString(f, expr)
@@ -462,7 +462,7 @@ func (r *Run) constantString(f *GoFile, expr ast.Expr) (string, StringStatus) {
 	default:
 		value, ok, unres = f.foldConstString(expr)
 	}
-	if unres.isUnresolved() {
+	if unres.IsUnresolved() {
 		r.recordUnresolved(unres)
 		return "", StringUnresolved
 	}
@@ -496,40 +496,40 @@ func typedConstString(info *types.Info, expr ast.Expr) (val string, ok bool, kno
 	return "", false, false
 }
 
-func (f *GoFile) foldConstString(expr ast.Expr) (string, bool, resolution) {
+func (f *GoFile) foldConstString(expr ast.Expr) (string, bool, Resolution) {
 	if expr == nil {
-		return "", false, resolution{}
+		return "", false, Resolution{}
 	}
 	switch e := ast.Unparen(expr).(type) {
 	case *ast.BasicLit:
 		if v, ok := LiteralString(e); ok {
-			return v, true, resolution{}
+			return v, true, Resolution{}
 		}
-		return "", false, resolution{}
+		return "", false, Resolution{}
 	case *ast.BinaryExpr:
 		if e.Op != token.ADD {
-			return "", false, resolution{}
+			return "", false, Resolution{}
 		}
 		lv, lok, lu := f.foldConstString(e.X)
 		rv, rok, ru := f.foldConstString(e.Y)
 		if lok && rok {
-			return lv + rv, true, resolution{}
+			return lv + rv, true, Resolution{}
 		}
-		if lu.isUnresolved() {
+		if lu.IsUnresolved() {
 			return "", false, lu
 		}
-		if ru.isUnresolved() {
+		if ru.IsUnresolved() {
 			return "", false, ru
 		}
-		return "", false, resolution{}
+		return "", false, Resolution{}
 	case *ast.Ident:
 		res := f.resolveIdentSyntactic(e)
-		if res.isUnresolved() {
+		if res.IsUnresolved() {
 			return "", false, res
 		}
 		if !res.IsResolved() {
-			if res.Kind == NotAReference && res.NotRef == notRefLocal && f.synIndex().hasLocalConst(e.Pos(), e.Name) {
-				return "", false, resolution{Kind: unresolved, reason: reasonTypesRequired, pos: e.Pos()}
+			if res.kind == notAReference && res.notRef == notRefLocal && f.synIndex().hasLocalConst(e.Pos(), e.Name) {
+				return "", false, Resolution{kind: unresolved, reason: ReasonTypesRequired, pos: e.Pos()}
 			}
 			if f.isOutsideDirPkg() {
 				if shadowed, found := f.synIndex().isShadowed(e.Pos(), e.Name); found && !shadowed {
@@ -538,30 +538,30 @@ func (f *GoFile) foldConstString(expr ast.Expr) (string, bool, resolution) {
 					}
 				}
 			}
-			return "", false, resolution{}
+			return "", false, Resolution{}
 		}
 		if res.Object.Recv != "" {
-			return "", false, resolution{}
+			return "", false, Resolution{}
 		}
 		return f.constStringFromObject(res.Object, e.Pos())
 	case *ast.SelectorExpr:
 		res := f.resolveSelectorSyntactic(e)
-		if res.isUnresolved() {
+		if res.IsUnresolved() {
 			// Only an unknown import name or shadowed package qualifier could
 			// still refer to a package constant; other selectors are fields or
 			// methods, which cannot be constants.
-			if res.reason == reasonUnknownImportName || res.reason == reasonShadowedQualifier {
+			if res.reason == ReasonUnknownImportName || res.reason == ReasonShadowedQualifier {
 				return "", false, res
 			}
-			return "", false, resolution{}
+			return "", false, Resolution{}
 		}
 		if !res.IsResolved() || res.Object.Recv != "" {
-			return "", false, resolution{}
+			return "", false, Resolution{}
 		}
 		return f.constStringFromObject(res.Object, e.Sel.Pos())
 	case *ast.CallExpr:
 		if len(e.Args) != 1 || e.Ellipsis.IsValid() {
-			return "", false, resolution{}
+			return "", false, Resolution{}
 		}
 		arg := e.Args[0]
 		switch fn := ast.Unparen(e.Fun).(type) {
@@ -569,38 +569,38 @@ func (f *GoFile) foldConstString(expr ast.Expr) (string, bool, resolution) {
 			res := f.resolveIdentSyntactic(fn)
 			if res.IsResolved() && res.Object == (Identity{Name: "string"}) && res.objKind == ObjType {
 				if v, ok, _ := f.foldConstString(arg); ok {
-					return v, true, resolution{}
+					return v, true, Resolution{}
 				}
 				if f.mayBeConst(arg) {
-					return "", false, resolution{Kind: unresolved, reason: reasonTypesRequired, pos: e.Pos()}
+					return "", false, Resolution{kind: unresolved, reason: ReasonTypesRequired, pos: e.Pos()}
 				}
-				return "", false, resolution{}
+				return "", false, Resolution{}
 			}
-			if (res.IsResolved() && (res.objKind == ObjType || res.objKind == objUnknown)) || res.isUnresolved() {
+			if (res.IsResolved() && (res.objKind == ObjType || res.objKind == ObjUnknown)) || res.IsUnresolved() {
 				if f.mayBeConst(arg) {
-					return "", false, resolution{Kind: unresolved, reason: reasonTypesRequired, pos: e.Pos()}
+					return "", false, Resolution{kind: unresolved, reason: ReasonTypesRequired, pos: e.Pos()}
 				}
 			}
-			return "", false, resolution{}
+			return "", false, Resolution{}
 		case *ast.SelectorExpr:
 			res := f.resolveSelectorSyntactic(fn)
-			if res.IsResolved() && res.Object.Recv == "" && (res.objKind == ObjType || res.objKind == objUnknown) {
+			if res.IsResolved() && res.Object.Recv == "" && (res.objKind == ObjType || res.objKind == ObjUnknown) {
 				if f.mayBeConst(arg) {
-					return "", false, resolution{Kind: unresolved, reason: reasonTypesRequired, pos: e.Pos()}
+					return "", false, Resolution{kind: unresolved, reason: ReasonTypesRequired, pos: e.Pos()}
 				}
-				return "", false, resolution{}
+				return "", false, Resolution{}
 			}
-			if res.isUnresolved() && (res.reason == reasonUnknownImportName || res.reason == reasonShadowedQualifier) {
+			if res.IsUnresolved() && (res.reason == ReasonUnknownImportName || res.reason == ReasonShadowedQualifier) {
 				if f.mayBeConst(arg) {
 					return "", false, res
 				}
 			}
-			return "", false, resolution{}
+			return "", false, Resolution{}
 		default:
-			return "", false, resolution{}
+			return "", false, Resolution{}
 		}
 	default:
-		return "", false, resolution{}
+		return "", false, Resolution{}
 	}
 }
 
@@ -622,13 +622,13 @@ func (f *GoFile) mayBeConst(expr ast.Expr) bool {
 		}
 	case *ast.Ident:
 		res := f.resolveIdentSyntactic(e)
-		if res.isUnresolved() {
+		if res.IsUnresolved() {
 			return true
 		}
 		if res.IsResolved() {
-			return res.objKind == objConst || res.objKind == objUnknown
+			return res.objKind == ObjConst || res.objKind == ObjUnknown
 		}
-		if res.Kind == NotAReference && res.NotRef == notRefLocal {
+		if res.kind == notAReference && res.notRef == notRefLocal {
 			return f.synIndex().hasLocalConst(e.Pos(), e.Name)
 		}
 		if f.isOutsideDirPkg() {
@@ -643,10 +643,10 @@ func (f *GoFile) mayBeConst(expr ast.Expr) bool {
 	case *ast.SelectorExpr:
 		res := f.resolveSelectorSyntactic(e)
 		if res.IsResolved() {
-			return res.Object.Recv == "" && (res.objKind == objConst || res.objKind == objUnknown)
+			return res.Object.Recv == "" && (res.objKind == ObjConst || res.objKind == ObjUnknown)
 		}
-		if res.isUnresolved() {
-			return res.reason == reasonUnknownImportName || res.reason == reasonShadowedQualifier
+		if res.IsUnresolved() {
+			return res.reason == ReasonUnknownImportName || res.reason == ReasonShadowedQualifier
 		}
 		return false
 	case *ast.CallExpr:
@@ -656,11 +656,11 @@ func (f *GoFile) mayBeConst(expr ast.Expr) bool {
 		switch fn := ast.Unparen(e.Fun).(type) {
 		case *ast.Ident:
 			res := f.resolveIdentSyntactic(fn)
-			return ((res.IsResolved() && (res.objKind == ObjType || res.objKind == objUnknown)) || res.isUnresolved()) && f.mayBeConst(e.Args[0])
+			return ((res.IsResolved() && (res.objKind == ObjType || res.objKind == ObjUnknown)) || res.IsUnresolved()) && f.mayBeConst(e.Args[0])
 		case *ast.SelectorExpr:
 			res := f.resolveSelectorSyntactic(fn)
-			return ((res.IsResolved() && res.Object.Recv == "" && (res.objKind == ObjType || res.objKind == objUnknown)) ||
-				(res.isUnresolved() && (res.reason == reasonUnknownImportName || res.reason == reasonShadowedQualifier))) && f.mayBeConst(e.Args[0])
+			return ((res.IsResolved() && res.Object.Recv == "" && (res.objKind == ObjType || res.objKind == ObjUnknown)) ||
+				(res.IsUnresolved() && (res.reason == ReasonUnknownImportName || res.reason == ReasonShadowedQualifier))) && f.mayBeConst(e.Args[0])
 		default:
 			return false
 		}
@@ -669,28 +669,28 @@ func (f *GoFile) mayBeConst(expr ast.Expr) bool {
 	}
 }
 
-func (f *GoFile) constStringFromEntries(entries []declEntry, pos token.Pos) (string, bool, resolution) {
+func (f *GoFile) constStringFromEntries(entries []declEntry, pos token.Pos) (string, bool, Resolution) {
 	kind, agreed := agreedDeclKind(entries)
 	if !agreed {
-		return "", false, resolution{Kind: unresolved, reason: reasonTypesRequired, pos: pos}
+		return "", false, Resolution{kind: unresolved, reason: ReasonTypesRequired, pos: pos}
 	}
 	if kind != declConst {
-		return "", false, resolution{}
+		return "", false, Resolution{}
 	}
 	if val, ok := agreedConstString(entries); ok {
-		return val, true, resolution{}
+		return val, true, Resolution{}
 	}
-	return "", false, resolution{Kind: unresolved, reason: reasonTypesRequired, pos: pos}
+	return "", false, Resolution{kind: unresolved, reason: ReasonTypesRequired, pos: pos}
 }
 
-func (f *GoFile) constStringFromObject(obj Identity, pos token.Pos) (string, bool, resolution) {
+func (f *GoFile) constStringFromObject(obj Identity, pos token.Pos) (string, bool, Resolution) {
 	if f.corpus == nil {
-		return "", false, resolution{Kind: unresolved, reason: reasonTypesRequired, pos: pos}
+		return "", false, Resolution{kind: unresolved, reason: ReasonTypesRequired, pos: pos}
 	}
 	var entries []declEntry
 	if obj.Pkg == "" {
 		// Predeclared universe names (like int, true) cannot be string constants.
-		return "", false, resolution{}
+		return "", false, Resolution{}
 	}
 	if obj.Pkg == f.ownPkgPath() && !f.isOutsideDirPkg() {
 		entries, _, _ = f.lookupPackageDecls(obj.Name)
@@ -698,78 +698,78 @@ func (f *GoFile) constStringFromObject(obj Identity, pos token.Pos) (string, boo
 		entries = f.corpus.decls[obj.Pkg+"."+obj.Name]
 	}
 	if len(entries) == 0 {
-		return "", false, resolution{Kind: unresolved, reason: reasonTypesRequired, pos: pos}
+		return "", false, Resolution{kind: unresolved, reason: ReasonTypesRequired, pos: pos}
 	}
 	return f.constStringFromEntries(entries, pos)
 }
 
-func (r *Run) resolveTargetCall(f *GoFile, call *ast.CallExpr, fun ast.Expr, cov fileCoverage, allowMethod bool, wantPkgs map[string]bool) resolution {
+func (r *Run) resolveTargetCall(f *GoFile, call *ast.CallExpr, fun ast.Expr, cov fileCoverage, allowMethod bool, wantPkgs map[string]bool) Resolution {
 	if cov == coverageTypedUpFront {
 		return r.Corpus.Types().resolveCall(f, call)
 	}
 	switch fn := fun.(type) {
 	case *ast.SelectorExpr:
 		res := f.resolveTargetSelectorSyntactic(fn, allowMethod, wantPkgs, true)
-		if res.isUnresolved() && cov == coverageTypedOnDemand {
+		if res.IsUnresolved() && cov == coverageTypedOnDemand {
 			return r.Corpus.Types().resolveCall(f, call)
 		}
 		return res
 	case *ast.Ident:
 		res := f.resolveTargetIdentSyntactic(fn, wantPkgs, true)
-		if res.isUnresolved() && cov == coverageTypedOnDemand {
+		if res.IsUnresolved() && cov == coverageTypedOnDemand {
 			return r.Corpus.Types().resolveCall(f, call)
 		}
 		return res
 	default:
-		return resolution{Kind: NotAReference, NotRef: notRefOther, pos: callKeyPos(call)}
+		return Resolution{kind: notAReference, notRef: notRefOther, pos: callKeyPos(call)}
 	}
 }
 
-func (r *Run) resolveTargetSelector(f *GoFile, sel *ast.SelectorExpr, cov fileCoverage, allowMethod bool, wantPkgs map[string]bool) resolution {
+func (r *Run) resolveTargetSelector(f *GoFile, sel *ast.SelectorExpr, cov fileCoverage, allowMethod bool, wantPkgs map[string]bool) Resolution {
 	if cov == coverageTypedUpFront {
 		return r.Corpus.Types().resolveSelector(f, sel)
 	}
 	res := f.resolveTargetSelectorSyntactic(sel, allowMethod, wantPkgs, false)
-	if res.isUnresolved() && cov == coverageTypedOnDemand {
+	if res.IsUnresolved() && cov == coverageTypedOnDemand {
 		return r.Corpus.Types().resolveSelector(f, sel)
 	}
 	return res
 }
 
-func (r *Run) resolveTargetIdent(f *GoFile, id *ast.Ident, cov fileCoverage, wantPkgs map[string]bool) resolution {
+func (r *Run) resolveTargetIdent(f *GoFile, id *ast.Ident, cov fileCoverage, wantPkgs map[string]bool) Resolution {
 	if len(wantPkgs) == 0 {
-		return resolution{Kind: NotAReference, NotRef: notRefOther, pos: id.Pos()}
+		return Resolution{kind: notAReference, notRef: notRefOther, pos: id.Pos()}
 	}
 	if cov == coverageTypedUpFront {
 		return r.Corpus.Types().resolveIdent(f, id)
 	}
 	res := f.resolveTargetIdentSyntactic(id, wantPkgs, false)
-	if res.isUnresolved() && cov == coverageTypedOnDemand {
+	if res.IsUnresolved() && cov == coverageTypedOnDemand {
 		return r.Corpus.Types().resolveIdent(f, id)
 	}
 	return res
 }
 
-func (f *GoFile) resolveTargetSelectorSyntactic(sel *ast.SelectorExpr, allowMethod bool, wantPkgs map[string]bool, inCall bool) resolution {
+func (f *GoFile) resolveTargetSelectorSyntactic(sel *ast.SelectorExpr, allowMethod bool, wantPkgs map[string]bool, inCall bool) Resolution {
 	pos := sel.Sel.Pos()
 	id, isIdent := ast.Unparen(sel.X).(*ast.Ident)
 	if !isIdent {
 		if allowMethod {
-			return resolution{Kind: unresolved, reason: reasonTypesRequired, pos: pos}
+			return Resolution{kind: unresolved, reason: ReasonTypesRequired, pos: pos}
 		}
-		return resolution{Kind: NotAReference, NotRef: notRefOther, pos: pos}
+		return Resolution{kind: notAReference, notRef: notRefOther, pos: pos}
 	}
 	imports, hasUnknown := f.resolvedImports()
 	if importPath, isImport := imports[id.Name]; isImport {
 		if !wantPkgs[importPath] {
 			if !allowMethod {
-				return resolution{Kind: NotAReference, NotRef: notRefOther, pos: pos}
+				return Resolution{kind: notAReference, notRef: notRefOther, pos: pos}
 			}
 			shadowed, found := f.synIndex().isShadowed(sel.Pos(), id.Name)
 			if found && !shadowed {
-				return resolution{Kind: NotAReference, NotRef: notRefOther, pos: pos}
+				return Resolution{kind: notAReference, notRef: notRefOther, pos: pos}
 			}
-			return resolution{Kind: unresolved, reason: reasonShadowedQualifier, pos: pos}
+			return Resolution{kind: unresolved, reason: ReasonShadowedQualifier, pos: pos}
 		}
 		return f.resolveSelEntry(selEntry{
 			selPos:  pos,
@@ -779,31 +779,31 @@ func (f *GoFile) resolveTargetSelectorSyntactic(sel *ast.SelectorExpr, allowMeth
 		}, inCall)
 	}
 	if allowMethod {
-		return resolution{Kind: unresolved, reason: reasonTypesRequired, pos: pos}
+		return Resolution{kind: unresolved, reason: ReasonTypesRequired, pos: pos}
 	}
 	if hasUnknown {
 		for p := range wantPkgs {
 			if p != "" && f.isUnknownImport(p) {
-				return resolution{Kind: unresolved, reason: reasonUnknownImportName, pos: pos}
+				return Resolution{kind: unresolved, reason: ReasonUnknownImportName, pos: pos}
 			}
 		}
 	}
-	return resolution{Kind: NotAReference, NotRef: notRefOther, pos: pos}
+	return Resolution{kind: notAReference, notRef: notRefOther, pos: pos}
 }
 
-func (f *GoFile) resolveTargetIdentSyntactic(id *ast.Ident, wantPkgs map[string]bool, inCall bool) resolution {
+func (f *GoFile) resolveTargetIdentSyntactic(id *ast.Ident, wantPkgs map[string]bool, inCall bool) Resolution {
 	pos := id.Pos()
 	if len(wantPkgs) == 0 {
-		return resolution{Kind: NotAReference, NotRef: notRefOther, pos: pos}
+		return Resolution{kind: notAReference, notRef: notRefOther, pos: pos}
 	}
 	if !inCall {
 		idx := f.synIndex()
 		role, ok := idx.roles[pos]
 		if !ok {
-			return resolution{Kind: unresolved, reason: reasonTypesRequired, pos: pos}
+			return Resolution{kind: unresolved, reason: ReasonTypesRequired, pos: pos}
 		}
 		if role == roleNonUse || role == roleSelectorSel {
-			return resolution{Kind: NotAReference, NotRef: notRefOther, pos: pos}
+			return Resolution{kind: notAReference, notRef: notRefOther, pos: pos}
 		}
 	}
 	ownPkg := f.ownPkgPath()
@@ -817,14 +817,14 @@ func (f *GoFile) resolveTargetIdentSyntactic(id *ast.Ident, wantPkgs map[string]
 		}
 	}
 	if !canMatch {
-		return resolution{Kind: NotAReference, NotRef: notRefOther, pos: pos}
+		return Resolution{kind: notAReference, notRef: notRefOther, pos: pos}
 	}
 	if len(f.dots) > 0 {
-		return resolution{Kind: unresolved, reason: reasonDotImport, pos: pos}
+		return Resolution{kind: unresolved, reason: ReasonDotImport, pos: pos}
 	}
 	if !inCall {
 		if role := f.synIndex().roles[pos]; role == roleCompositeKey {
-			return resolution{Kind: unresolved, reason: reasonTypesRequired, pos: pos}
+			return Resolution{kind: unresolved, reason: ReasonTypesRequired, pos: pos}
 		}
 	}
 	return f.resolveUnqualifiedSyntactic(id, inCall, pos)
@@ -852,7 +852,7 @@ func exprRefName(expr ast.Expr) string {
 	}
 }
 
-func markHandledCallee(skip map[ast.Node]bool, fun ast.Expr, res resolution) {
+func markHandledCallee(skip map[ast.Node]bool, fun ast.Expr, res Resolution) {
 	switch fn := fun.(type) {
 	case *ast.Ident:
 		skip[fn] = true
@@ -865,14 +865,14 @@ func markHandledCallee(skip map[ast.Node]bool, fun ast.Expr, res resolution) {
 	}
 }
 
-func shouldSkipSelectorBase(sel *ast.SelectorExpr, res resolution) bool {
+func shouldSkipSelectorBase(sel *ast.SelectorExpr, res Resolution) bool {
 	if _, ok := ast.Unparen(sel.X).(*ast.Ident); !ok {
 		return false
 	}
 	if res.IsResolved() && res.Object.Recv == "" {
 		return true
 	}
-	if res.isUnresolved() && (res.reason == reasonShadowedQualifier || res.reason == reasonUnknownImportName) {
+	if res.IsUnresolved() && (res.reason == ReasonShadowedQualifier || res.reason == ReasonUnknownImportName) {
 		return true
 	}
 	return false
