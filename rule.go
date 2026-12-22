@@ -129,6 +129,7 @@ type unresolvedKey struct {
 type Run struct {
 	*Corpus
 	rule           *Invariant
+	partName       string
 	exempt         map[string]bool
 	violations     []Finding
 	unresolved     []Finding
@@ -211,6 +212,9 @@ func (r *Run) Must(err error) {
 
 // Report records a violation.
 func (r *Run) Report(format string, args ...any) {
+	if r.partName != "" {
+		r.Fatalf("RunPart %q cannot call Report; report from the rule instead", r.partName)
+	}
 	r.violations = append(r.violations, Finding{
 		Message: fmt.Sprintf(format, args...),
 	})
@@ -218,6 +222,9 @@ func (r *Run) Report(format string, args ...any) {
 
 // ReportAt records a violation at a Go source position.
 func (r *Run) ReportAt(pos token.Pos, format string, args ...any) {
+	if r.partName != "" {
+		r.Fatalf("RunPart %q cannot call ReportAt; report from the rule instead", r.partName)
+	}
 	var file string
 	var line int
 	if pos.IsValid() && r.Corpus != nil {
@@ -235,6 +242,9 @@ func (r *Run) ReportAt(pos token.Pos, format string, args ...any) {
 // exempt. When key is exempt, the exemption is marked used and nothing is
 // recorded.
 func (r *Run) ReportKey(key string, pos token.Pos, format string, args ...any) {
+	if r.partName != "" {
+		r.Fatalf("RunPart %q cannot call ReportKey; report from the rule instead", r.partName)
+	}
 	if r.Exempt(key) {
 		return
 	}
@@ -327,6 +337,9 @@ func sortFindings(items []Finding) {
 
 // Exempt reports whether key is exempt, and marks the exemption as used.
 func (r *Run) Exempt(key string) bool {
+	if r.partName != "" {
+		r.Fatalf("RunPart %q cannot call Exempt; check exemptions from the rule instead", r.partName)
+	}
 	if _, ok := r.exempt[key]; !ok {
 		return false
 	}

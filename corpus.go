@@ -261,11 +261,13 @@ type runPartResult struct {
 
 // RunPart memoizes a derived input under name like Part, executing load at most
 // once with an internal Run and replaying any recorded unresolved references
-// into every caller's Run. A load error ends the check.
+// into every caller's Run. A shared part has no rule and cannot own violations
+// or exemptions: calling Report, ReportAt, ReportKey, or Exempt on the part's
+// Run ends the check with an error naming the part. A load error ends the check.
 func RunPart[T any](r *Run, name string, load func(*Run) (T, error)) T {
 	raw, _ := r.Corpus.runParts.LoadOrStore(name, &onceValue[runPartResult]{})
 	entry, err := raw.(*onceValue[runPartResult]).get(func() (runPartResult, error) {
-		rec := &Run{Corpus: r.Corpus}
+		rec := &Run{Corpus: r.Corpus, partName: name}
 		val, err := load(rec)
 		if err != nil {
 			return runPartResult{}, err

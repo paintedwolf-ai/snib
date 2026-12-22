@@ -220,3 +220,80 @@ func TestRunPartPropagatesErrors(t *testing.T) {
 		t.Fatalf("loader ran %d times, want 1", got)
 	}
 }
+
+func TestRunPartRejectsReportingAndExempt(t *testing.T) {
+	t.Parallel()
+
+	cases := []struct {
+		name string
+		call func(r *Run)
+	}{
+		{
+			name: "Report",
+			call: func(r *Run) { r.Report("bad thing") },
+		},
+		{
+			name: "ReportAt",
+			call: func(r *Run) {
+				f := r.GoFile("internal/a/a.go")
+				r.ReportAt(f.Syntax().Package, "bad thing")
+			},
+		},
+		{
+			name: "ReportKey",
+			call: func(r *Run) {
+				f := r.GoFile("internal/a/a.go")
+				r.ReportKey("internal/a/a.go:f", f.Syntax().Package, "bad thing")
+			},
+		},
+		{
+			name: "Exempt",
+			call: func(r *Run) { _ = r.Exempt("internal/a/a.go:f") },
+		},
+	}
+
+	for _, tc := range cases {
+		tc := tc
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+
+			corpus := syntacticFixture(t, syntacticRootLayout, map[string]string{
+				"internal/a/a.go": "package a\n\nfunc f() {}\n",
+			})
+			defer corpus.Close()
+
+			partName := "bad-" + tc.name
+			ruleA := Invariant{
+				Name:    "reader-a",
+				Anchors: []Anchor{Func("internal/a", "f")},
+				Check: func(r *Run) {
+					RunPart(r, partName, func(rec *Run) (int, error) {
+						tc.call(rec)
+						return 1, nil
+					})
+				},
+			}
+			ruleB := Invariant{
+				Name:    "reader-b",
+				Anchors: []Anchor{Func("internal/a", "f")},
+				Check: func(r *Run) {
+					RunPart(r, partName, func(rec *Run) (int, error) {
+						tc.call(rec)
+						return 1, nil
+					})
+				},
+			}
+
+			for _, rule := range []Invariant{ruleA, ruleB} {
+				res := Evaluate(corpus, rule)
+				if res.Err == nil {
+					t.Fatalf("%s: expected error when RunPart calls %s, got:\n%s", rule.Name, tc.name, res)
+				}
+				msg := res.Err.Error()
+				if !strings.Contains(msg, partName) || !strings.Contains(msg, "from the rule") {
+					t.Fatalf("%s: Err = %q, want part name %q and guidance to report/check from the rule", rule.Name, msg, partName)
+				}
+			}
+		})
+	}
+}
