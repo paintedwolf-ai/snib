@@ -30,7 +30,7 @@ for _, f := range r.GoFiles(snib.AnyGo, "internal") {
 }
 ```
 
-`RefsTo` filters by target name before resolving on both typed and untyped files, so unrelated expressions in cgo packages or test files do not trigger on-demand type-checking or record unresolved sites. A call through an interface has the identity of the interface's method, not of the concrete type behind it. When guarding a declaration in the same module, pair `RefsTo` with an anchor (`Func`, `Decl`, or `Named`).
+`RefsTo` filters by target name before resolving on both typed and untyped files, so unrelated expressions in cgo packages or test files do not trigger on-demand type-checking or record unresolved sites. A call through an interface has the identity of the interface's method, not of the concrete type behind it. A well-formed target that does not exist in the corpus matches nothing silently, so pair a target guarding a declaration in the same module with an anchor (`Func`, `Decl`, or `Named`).
 
 ### Whole-package and general queries
 

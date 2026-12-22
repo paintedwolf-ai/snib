@@ -14,6 +14,8 @@
 | `(*GoFile).Qualified(expr)` | `r.Qualified(f, expr)` (returns `(Identity, bool)`) |
 | `(*GoCorpus).ConstString(f, expr)` | `r.ConstString(f, expr)` |
 
+Note when moving `f.Calls` to `r.RefsTo`: `RefsTo` also reports uses as a value (such as function or method values), also reports unqualified uses inside the declaring package, and does not match a call through an interface, a function-typed struct field, or another type with a method of the same name. For a rule that intentionally means "anything called `X`" across receivers or function fields, use `snib.CallExprs` with `snib.CalleeName`.
+
 ### Changed behavior and types
 
 | Changed in v0.2.0 | Details and migration |
@@ -29,8 +31,9 @@
 
 - Identity and resolution: `Identity`, `(Identity).Is`, `(Identity).IsMethod`, `(Identity).String`, `IdentityOf`, `ObjectKind` (`ObjUnknown`, `ObjFunc`, `ObjMethod`, `ObjVar`, `ObjConst`, `ObjType`), `Resolution`, `ResolutionKind` (`Resolved`, `NotAReference`, `Unresolved`), `(Resolution).IsResolved`, `(Resolution).IsUnresolved`, `(Resolution).IsDynamicCall`, `NotRefKind` (`NotRefOther`, `NotRefLocal`, `NotRefBuiltin`, `NotRefConversion`, `NotRefDynamicCall`), `UnresolvedReason` (`ReasonNone`, `ReasonShadowedQualifier`, `ReasonUnknownImportName`, `ReasonDotImport`, `ReasonCgoTypeError`, `ReasonMissingTypeInfo`, `ReasonTypesRequired`).
 - Run-level queries and helpers: `(*Run).ResolveIdent`, `(*Run).ResolveSelector`, `(*Run).ResolveCall`, `RefUse` (`RefCall`, `RefValue`), `Reference`, `(*Run).References`, `(*Run).RefsTo`, `(*Run).PackageRefs`, `(*Run).Calls`, `(*Run).Selectors`, `(*Run).Qualified`, `(*Run).ConstString`, `CallExprs`.
-- Findings, keyed reporting, and shared parts: `Finding`, `(Finding).String`, `Result.Unresolved`, `(*Run).ReportKey`, `RunPart`.
-- Coverage and diagnostics: `FileCoverage` (`CoverageTypedUpFront`, `CoverageTypedOnDemand`, `CoverageBuildConstraint`, `CoverageExcludedLayout`, `CoverageNotListed`), `(*GoCorpus).FileCoverage`, `(*Program).TypeErrors`, `Stats.OnDemandUnits`, `Stats.OnDemandChecks`.
+- Findings, keyed reporting, and shared parts: `Finding` (fields `File`, `Line`, `Key`, `Message`, `Reason`), `Result.Unresolved`, `(*Run).ReportKey`, `RunPart`.
+- Coverage and diagnostics: `FileCoverage` (`CoverageTypedUpFront`, `CoverageTypedOnDemand`, `CoverageBuildConstraint`, `CoverageExcludedLayout`, `CoverageNotListed`), `(*Corpus).FileCoverage`, `(*GoCorpus).FileCoverage`, `(*GoFile).Coverage`, `(*Program).PackageForFile`, `(*Program).TypeErrors`, `(*TypedPackage).TypeErrors`, `Stats.OnDemandUnits`, `Stats.OnDemandChecks`.
+- Formatting methods: `String()` on `Identity`, `ResolutionKind`, `NotRefKind`, `UnresolvedReason`, `ObjectKind`, `FileCoverage`, `RefUse`, `Finding`, and `snibtest.Outcome`.
 
 **Package `github.com/paintedwolf-ai/snib/snibtest`:**
 
