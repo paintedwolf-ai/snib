@@ -691,7 +691,17 @@ func (p *Program) loadOnDemandListing() error {
 		}
 		excluded := isListedPackageExcluded(g.ModuleDir, g.Module, pkg, p.layout)
 		if excluded && pkg.ForTest != "" {
-			continue
+			// Skip tests of excluded packages themselves, but keep excluded
+			// helpers rebuilt for a non-excluded package's test unit.
+			forTestExcluded := false
+			if pkg.ForTest == g.Module {
+				forTestExcluded = isExcludedByTypeCheck(".", p.layout)
+			} else if strings.HasPrefix(pkg.ForTest, g.Module+"/") {
+				forTestExcluded = isExcludedByTypeCheck(strings.TrimPrefix(pkg.ForTest, g.Module+"/"), p.layout)
+			}
+			if forTestExcluded {
+				continue
+			}
 		}
 		if pkg.ForTest == "" {
 			if _, upFront := p.Packages[pkg.ImportPath]; upFront {
@@ -764,7 +774,13 @@ func (p *Program) loadOnDemandListing() error {
 	extErrs := map[string]error{}
 	extImports := map[string][]string{}
 	if len(newExternal) > 0 {
-		deps, err := goListRaw(g.ModuleDir, p.layout.GoEnv, fullListFields, append([]string{"-deps", "-export"}, sortedKeys(newExternal)...)...)
+		extKeys := sortedKeys(newExternal)
+		for _, dep := range extKeys {
+			if strings.Contains(dep, " ") || dep == g.Module || strings.HasPrefix(dep, g.Module+"/") {
+				return fmt.Errorf("main-module or test-variant package %q reached external export listing", dep)
+			}
+		}
+		deps, err := goListRaw(g.ModuleDir, p.layout.GoEnv, fullListFields, append([]string{"-deps", "-export"}, extKeys...)...)
 		if err != nil {
 			return err
 		}
@@ -857,6 +873,9 @@ func (p *Program) loadOnDemandListing() error {
 	for _, key := range sortedKeys(testUnits) {
 		u := testUnits[key]
 		for _, pkg := range u.pkgs {
+			if depOnlyLocal[pkg.ImportPath] {
+				continue
+			}
 			for _, gf := range u.pkgFiles[pkg.ImportPath] {
 				if p.byFile[gf] == nil && p.fileToUnit[gf] == nil {
 					u.ownedFiles[gf] = true

@@ -928,4 +928,75 @@ func TestUseHelperToo(t *testing.T) {
 			t.Fatalf("excluded h.go selector = %+v, want Unresolved(ReasonMissingTypeInfo)", hSels)
 		}
 	})
+
+	t.Run("external test with in-package test and rebuilt excluded helper resolves", func(t *testing.T) {
+		defaultLayout := snib.Layout{
+			SourceRoots: []string{"."},
+			GoEnv:       []string{"GOPROXY=off"},
+		}
+		files := map[string]string{
+			"internal/b/b.go": "package b\n\ntype T struct{}\n\nfunc Use(T) {}\n",
+			"internal/b/in_test.go": `package b
+
+import "testing"
+
+func TestInPkg(t *testing.T) { _ = t }
+`,
+			"internal/b/x_test.go": `package b_test
+
+import (
+	"testing"
+
+	"example.com/fixture/internal/b"
+	"example.com/fixture/test/helper"
+)
+
+func TestExternalUsesRebuiltHelper(t *testing.T) {
+	_ = t
+	b.Use(helper.Mk())
+}
+`,
+			"test/helper/h.go": `package helper
+
+import "example.com/fixture/internal/b"
+
+func Mk() b.T { return b.T{} }
+`,
+		}
+		corpus := snibtest.Fixture(t, defaultLayout, "", files)
+		defer corpus.Close()
+
+		g := corpus.Go()
+		hFile, ok := g.File("test/helper/h.go")
+		if !ok {
+			t.Fatal("missing test/helper/h.go")
+		}
+		if cov := g.FileCoverage(hFile); cov != snib.CoverageExcludedLayout {
+			t.Fatalf("FileCoverage(test/helper/h.go) = %v, want CoverageExcludedLayout", cov)
+		}
+
+		prog := corpus.Types()
+		xf, ok := g.File("internal/b/x_test.go")
+		if !ok {
+			t.Fatal("missing internal/b/x_test.go")
+		}
+		calls := findFileCallsInFunc(prog, xf, "TestExternalUsesRebuiltHelper")
+		if len(calls) != 2 ||
+			!calls[0].IsResolved() || calls[0].Object != (snib.Identity{Pkg: "example.com/fixture/internal/b", Name: "Use"}) ||
+			!calls[1].IsResolved() || calls[1].Object != (snib.Identity{Pkg: "example.com/fixture/test/helper", Name: "Mk"}) {
+			t.Fatalf("x_test.go calls = %+v, want [b.Use, helper.Mk]", calls)
+		}
+
+		// Excluded helper file still has no index and remains unresolved.
+		var hSels []snib.Resolution
+		ast.Inspect(hFile.Syntax(), func(n ast.Node) bool {
+			if sel, ok := n.(*ast.SelectorExpr); ok {
+				hSels = append(hSels, prog.ResolveSelector(hFile, sel))
+			}
+			return true
+		})
+		if len(hSels) == 0 || !hSels[0].IsUnresolved() || hSels[0].Reason != snib.ReasonMissingTypeInfo {
+			t.Fatalf("excluded h.go selector = %+v, want Unresolved(ReasonMissingTypeInfo)", hSels)
+		}
+	})
 }
