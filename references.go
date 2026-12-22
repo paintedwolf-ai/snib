@@ -466,56 +466,33 @@ func (r *Run) Qualified(f *GoFile, expr ast.Expr) (Identity, bool) {
 	return res.Object, true
 }
 
-// ConstString resolves a string constant expression. In a file typed up front,
-// the type checker's answer is final. In a file typed on demand, syntax is used
-// where it proves the value and the type checker answers otherwise. In an
-// untyped file, literals, parentheses, string concatenation, and names whose
-// declarations all agree on one string value are folded. An expression that
-// cannot be a constant returns false; one that might be and cannot be settled
-// is recorded as unresolved on r.
-func (r *Run) ConstString(f *GoFile, expr ast.Expr) (string, bool) {
-	if expr == nil {
-		return "", false
-	}
+func (r *Run) constantString(f *GoFile, expr ast.Expr) (string, StringStatus) {
 	if value, ok := StringLit(expr); ok {
-		return value, true
+		return value, StringConstant
 	}
-	if f == nil {
-		return "", false
-	}
-	g := r.Go()
-	switch g.FileCoverage(f) {
+
+	var value string
+	var ok bool
+	var unres Resolution
+	switch r.Go().FileCoverage(f) {
 	case CoverageTypedUpFront:
-		tp, ok := r.Types().PackageForFile(f)
-		if !ok || tp.Info == nil {
-			r.recordUnresolved(Resolution{
-				Kind:   Unresolved,
-				Reason: ReasonMissingTypeInfo,
-				Pos:    expr.Pos(),
-			})
-			return "", false
-		}
-		v, ok, known := typedConstString(tp.Info, expr)
-		if !known && tp.hasCgo {
-			r.recordUnresolved(tp.unresolvedFor(expr.Pos(), expr.Pos(), expr.End()))
-		}
-		return v, ok
+		value, ok, unres = r.Types().constString(f, expr)
 	case CoverageTypedOnDemand:
-		if v, ok, _ := f.foldConstString(expr); ok {
-			return v, true
+		if value, ok, _ := f.foldConstString(expr); ok {
+			return value, StringConstant
 		}
-		v, ok, unres := r.Types().constString(f, expr)
-		if unres.IsUnresolved() {
-			r.recordUnresolved(unres)
-		}
-		return v, ok
+		value, ok, unres = r.Types().constString(f, expr)
 	default:
-		v, ok, unres := f.foldConstString(expr)
-		if unres.IsUnresolved() {
-			r.recordUnresolved(unres)
-		}
-		return v, ok
+		value, ok, unres = f.foldConstString(expr)
 	}
+	if unres.IsUnresolved() {
+		r.recordUnresolved(unres)
+		return "", StringUnresolved
+	}
+	if !ok {
+		return "", NotConstant
+	}
+	return value, StringConstant
 }
 
 func typedConstString(info *types.Info, expr ast.Expr) (val string, ok bool, known bool) {

@@ -38,12 +38,32 @@ Generated, build-constrained and test declarations count. An external test packa
 
 `Result.TargetFailures` identifies the rule and target. Assert `snibtest.UndeclaredTarget` for missing declarations, `snibtest.UnknownTarget` when the available types cannot settle a target, and `snibtest.PromotedTarget` for a promotion. In the last case `TargetFailure.Declaring` gives the identity to write instead.
 
+### Checking arguments
+
+Use `CallsTo` for rules about call arguments. Use `RefsTo` when the rule inspects references themselves, including values. Both resolve the same identities. A function taken as a value may be called later through a variable. Choose what happens at the reference, where its identity is still known.
+
+```go
+getenv := snib.Identity{Pkg: "os", Name: "Getenv"}
+for _, f := range r.GoFiles(snib.AnyGo, "internal") {
+	r.CallsTo(f, f.Syntax(), snib.AcceptUse("only direct reads name a key here"), func(c *ast.CallExpr, id snib.Identity) {
+		key, status := r.StringValue(f, r.Argument(c, 0), snib.AcceptUse("dynamic keys are selected by the caller"))
+		if status == snib.StringConstant && key == "PATH" {
+			r.ReportKey(f.Site(c.Pos()), c.Pos(), "use the resolved path")
+		}
+	}, getenv)
+}
+```
+
+`Argument` takes a zero-based index into the written arguments. An out-of-range index fails the rule. `StringValue` accepts any expression and returns a `StringStatus`. A literal, a named constant and a constant concatenation all yield `StringConstant`. A variable yields `NotConstant` and applies the second policy. Insufficient evidence yields `StringUnresolved` and fails the rule regardless of policy.
+
+Each `UsePolicy` requires a reason to accept or a message to report. For a closed list of keys, use `snib.ReportUse("read the key directly")` in `CallsTo` to report the value reference and `snib.ReportUse("use a constant key")` in `StringValue` to report a dynamic key at the expression. Check each constant against the list in the visitor.
+
 ### Whole-package and general queries
 
 - `r.PackageRefs(f, node, pkg, visit)` visits every reference to a package-level declaration in `pkg`, skipping files that neither belong to nor import `pkg`.
 - `r.References(f, node, visit)` visits every resolved reference to a package-level declaration or method below `node`, tagged `snib.RefCall` or `snib.RefValue`.
 - `r.ResolveCall(f, call)`, `r.ResolveSelector(f, sel)`, and `r.ResolveIdent(f, id)` return a three-state `Resolution` (`Resolved`, `NotAReference`, or `Unresolved`).
-- `r.Calls(f, node, visit)`, `r.Selectors(f, node, visit)`, `r.Qualified(f, expr)`, and `r.ConstString(f, expr)` provide resolved convenience walks and constant-string evaluation.
+- `r.Calls(f, node, visit)`, `r.Selectors(f, node, visit)`, and `r.Qualified(f, expr)` provide resolved convenience walks.
 - `snib.CallExprs(node, visit)`, `snib.CalleeName(call)`, and `snib.SelectorName(sel)` inspect AST spelling only (including builtins, conversions, and calls through function variables, struct fields, or closures) and make no identity claim.
 
 ### Shared derived inputs (`RunPart`)

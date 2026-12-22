@@ -655,7 +655,7 @@ func shadowed() {
 	cfgPkg := "example.com/fixture/internal/cfg"
 	appPkg := "example.com/fixture/internal/app"
 
-	t.Run("Calls, Selectors, Qualified, and ConstString on typed file", func(t *testing.T) {
+	t.Run("Calls, Selectors, Qualified, and StringValue on typed file", func(t *testing.T) {
 		var calls []snib.Identity
 		var sels []snib.Identity
 		var quals []snib.Identity
@@ -681,11 +681,13 @@ func shadowed() {
 					}
 					if assign, ok := n.(*ast.AssignStmt); ok && len(assign.Rhs) == 1 {
 						rhs := assign.Rhs[0]
-						if val, ok := r.ConstString(f, rhs); ok {
+						if val, ok := r.StringValue(f, rhs, snib.AcceptUse("only constant values are collected")); ok == snib.StringConstant {
 							consts = append(consts, val)
 						}
 						if sel, ok := rhs.(*ast.SelectorExpr); ok && sel.Sel.Name == "Mutable" {
-							_, mutableOK = r.ConstString(f, rhs)
+							var status snib.StringStatus
+							_, status = r.StringValue(f, rhs, snib.AcceptUse("only constant values are collected"))
+							mutableOK = status == snib.StringConstant
 						}
 					}
 					return true
@@ -717,16 +719,16 @@ func shadowed() {
 			}
 		}
 		if mutableOK {
-			t.Fatal("ConstString returned true for mutable var c.Mutable")
+			t.Fatal("StringValue returned true for mutable var c.Mutable")
 		}
 		// Expect "/api/v1", "local", "lit", "local/x", and os.DevNull.
 		if len(consts) != 5 || consts[0] != "/api/v1" || consts[1] != "local" || consts[2] != "lit" || consts[3] != "local/x" || consts[4] == "" {
-			t.Fatalf("ConstString values = %q, want [/api/v1 local lit local/x <DevNull>]", consts)
+			t.Fatalf("StringValue values = %q, want [/api/v1 local lit local/x <DevNull>]", consts)
 		}
 	})
 
-	t.Run("Qualified and ConstString record unresolved on excluded shadowed selector", func(t *testing.T) {
-		for _, helper := range []string{"Qualified", "ConstString"} {
+	t.Run("Qualified and StringValue record unresolved on excluded shadowed selector", func(t *testing.T) {
+		for _, helper := range []string{"Qualified", "StringValue"} {
 			helper := helper
 			t.Run(helper, func(t *testing.T) {
 				rule := snib.Invariant{
@@ -747,7 +749,7 @@ func shadowed() {
 								if helper == "Qualified" {
 									_, _ = r.Qualified(f, sel)
 								} else {
-									_, _ = r.ConstString(f, sel)
+									_, _ = r.StringValue(f, sel, snib.AcceptUse("only constant values are collected"))
 								}
 								return true
 							})
