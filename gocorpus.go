@@ -113,6 +113,7 @@ type GoCorpus struct {
 	byRel       map[string]*GoFile
 	byPath      map[string]*GoFile
 	decls       map[string]declEntry
+	testDecls   map[string]declEntry
 	modPkgNames map[string]string
 
 	listOnce       sync.Once
@@ -124,6 +125,7 @@ type GoCorpus struct {
 
 	extListOnce sync.Once
 	extPkgNames map[string]string
+	extListErr  error
 }
 
 // Declaration is one top-level declaration, a method, or a struct field.
@@ -211,6 +213,7 @@ func parseGo(moduleDir string, layout Layout) (*GoCorpus, error) {
 		byRel:       make(map[string]*GoFile, len(paths)),
 		byPath:      make(map[string]*GoFile, len(paths)),
 		decls:       map[string]declEntry{},
+		testDecls:   map[string]declEntry{},
 		modPkgNames: map[string]string{},
 	}
 	fileDecls := make([][]indexedDecl, len(paths))
@@ -254,6 +257,19 @@ func parseGo(moduleDir string, layout Layout) (*GoCorpus, error) {
 				key := f.Pkg + "." + d.name
 				if _, dup := g.decls[key]; !dup {
 					g.decls[key] = declEntry{
+						file:        f,
+						kind:        d.kind,
+						hasBody:     d.hasBody,
+						constStr:    d.constStr,
+						hasConstStr: d.hasConstStr,
+					}
+				}
+			}
+		} else {
+			for _, d := range fileDecls[i] {
+				key := f.Pkg + "\x00" + f.PkgName + "." + d.name
+				if _, dup := g.testDecls[key]; !dup {
+					g.testDecls[key] = declEntry{
 						file:        f,
 						kind:        d.kind,
 						hasBody:     d.hasBody,
@@ -337,10 +353,7 @@ func (g *GoCorpus) indexFile(abs string) (*GoFile, []indexedDecl, error) {
 		}
 	}
 
-	var decls []indexedDecl
-	if !f.IsTest {
-		decls = extractDecls(file)
-	}
+	decls := extractDecls(file)
 	return f, decls, nil
 }
 
@@ -647,13 +660,16 @@ func (g *GoCorpus) importPkgName(importPath string) (string, bool) {
 
 func (g *GoCorpus) externalPkgName(importPath string) (string, bool) {
 	g.extListOnce.Do(func() {
-		g.extPkgNames = g.loadExternalPkgNames()
+		g.extPkgNames, g.extListErr = g.loadExternalPkgNames()
 	})
+	if g.extListErr != nil {
+		panic(abort{fmt.Errorf("list import package names: %w", g.extListErr)})
+	}
 	name, ok := g.extPkgNames[importPath]
 	return name, ok && name != ""
 }
 
-func (g *GoCorpus) loadExternalPkgNames() map[string]string {
+func (g *GoCorpus) loadExternalPkgNames() (map[string]string, error) {
 	need := map[string]bool{}
 	for _, f := range g.files {
 		for _, spec := range f.rawImports {
@@ -667,7 +683,7 @@ func (g *GoCorpus) loadExternalPkgNames() map[string]string {
 		}
 	}
 	if len(need) == 0 {
-		return nil
+		return nil, nil
 	}
 	names := make(map[string]string, len(need))
 	if g.listDone.Load() {
@@ -679,31 +695,31 @@ func (g *GoCorpus) loadExternalPkgNames() map[string]string {
 		}
 	}
 	if len(need) == 0 {
-		return names
+		return names, nil
 	}
 	listed, err := goListNames(g.ModuleDir, g.layout.GoEnv, sortedKeys(need))
 	if err != nil {
-		return names
+		return nil, err
 	}
 	for _, pkg := range listed {
 		if pkg.Error == nil && pkg.Name != "" {
 			names[pkg.ImportPath] = pkg.Name
 		}
 	}
-	return names
+	return names, nil
 }
 
 // FileCoverage states whether f is covered by the type checker and why if it is
-// not.
+// not. A toolchain listing failure ends the check.
 func (g *GoCorpus) FileCoverage(f *GoFile) FileCoverage {
 	if f == nil {
 		return CoverageNotListed
 	}
-	if isExcludedByLayout(f.Dir, g.layout) {
+	if isExcludedByTypeCheck(f.Dir, g.layout) {
 		return CoverageExcludedLayout
 	}
-	if _, err := g.listSourcePackages(); err != nil {
-		return CoverageNotListed
+	if _, err := g.listPackages(); err != nil {
+		panic(abort{fmt.Errorf("list Go packages for coverage: %w", err)})
 	}
 	if cov, ok := g.coverage[f.Path]; ok {
 		return cov

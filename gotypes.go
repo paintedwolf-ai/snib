@@ -156,7 +156,7 @@ func isBuildConstraintOnlyError(pkg listedPackage) bool {
 		(len(pkg.IgnoredGoFiles) > 0 || strings.Contains(pkg.Error.Err, "build constraints exclude all Go files"))
 }
 
-func isExcludedByLayout(dir string, layout Layout) bool {
+func isExcludedByTypeCheck(dir string, layout Layout) bool {
 	dir = strings.Trim(cleanRel(dir), "/")
 	for _, ex := range layout.excludeTypeCheck() {
 		ex = strings.Trim(cleanRel(ex), "/")
@@ -167,24 +167,36 @@ func isExcludedByLayout(dir string, layout Layout) bool {
 			return true
 		}
 	}
-	roots := layout.sourceRoots()
+	return false
+}
+
+func isPackageUnderRoots(module, importPath string, roots []string) bool {
 	if len(roots) == 0 {
-		return true
+		return false
+	}
+	var rel string
+	if importPath == module {
+		rel = "."
+	} else if strings.HasPrefix(importPath, module+"/") {
+		rel = strings.TrimPrefix(importPath, module+"/")
+	} else {
+		return false
 	}
 	for _, root := range roots {
 		r := strings.Trim(cleanRel(root), "/")
-		if r == "" || r == "." || dir == r || strings.HasPrefix(dir, r+"/") {
-			return false
+		if r == "" || r == "." || rel == r || strings.HasPrefix(rel, r+"/") {
+			return true
 		}
 	}
-	return true
+	return false
 }
 
-func (g *GoCorpus) listSourcePackages() ([]listedPackage, error) {
+func (g *GoCorpus) listPackages() ([]listedPackage, error) {
 	g.listOnce.Do(func() {
 		var patterns []string
 		seenPattern := map[string]bool{}
-		for _, root := range g.layout.sourceRoots() {
+		allRoots := append(append([]string(nil), g.layout.goRoots()...), g.layout.sourceRoots()...)
+		for _, root := range allRoots {
 			norm := strings.Trim(cleanRel(root), "/")
 			var pat string
 			if norm == "" || norm == "." {
@@ -201,7 +213,7 @@ func (g *GoCorpus) listSourcePackages() ([]listedPackage, error) {
 			}
 		}
 		if len(patterns) == 0 {
-			g.listErr = errors.New("no source roots found for type-checking")
+			g.listErr = errors.New("no Go roots found for listing")
 			return
 		}
 		g.listed, g.listErr = goListRaw(g.ModuleDir, g.layout.GoEnv, fullListFields, append([]string{"-deps"}, patterns...)...)
@@ -217,6 +229,7 @@ func (g *GoCorpus) buildCoverageIndex() {
 	g.coverage = make(map[string]FileCoverage)
 	g.listedPkgNames = make(map[string]string, len(g.listed))
 	excludes := g.layout.excludeTypeCheck()
+	srcRoots := g.layout.sourceRoots()
 	for _, pkg := range g.listed {
 		if pkg.Error == nil && pkg.Name != "" {
 			g.listedPkgNames[pkg.ImportPath] = pkg.Name
@@ -231,9 +244,18 @@ func (g *GoCorpus) buildCoverageIndex() {
 		if eval, err := filepath.EvalSymlinks(dir); err == nil {
 			dir = eval
 		}
-		for _, list := range [][]string{pkg.GoFiles, pkg.CgoFiles, pkg.TestGoFiles, pkg.XTestGoFiles} {
+		prodCov := CoverageTypedOnDemand
+		if isPackageUnderRoots(g.Module, pkg.ImportPath, srcRoots) {
+			prodCov = CoverageTypedUpFront
+		}
+		for _, list := range [][]string{pkg.GoFiles, pkg.CgoFiles} {
 			for _, name := range list {
-				g.coverage[filepath.Join(dir, name)] = CoverageTyped
+				g.coverage[filepath.Join(dir, name)] = prodCov
+			}
+		}
+		for _, list := range [][]string{pkg.TestGoFiles, pkg.XTestGoFiles} {
+			for _, name := range list {
+				g.coverage[filepath.Join(dir, name)] = CoverageTypedOnDemand
 			}
 		}
 		for _, name := range pkg.IgnoredGoFiles {
@@ -270,22 +292,26 @@ func isExcludedPackage(module, importPath string, excludes []string) bool {
 }
 
 func typeCheck(g *GoCorpus, layout Layout) (*Program, error) {
-	listed, err := g.listSourcePackages()
+	listed, err := g.listPackages()
 	if err != nil {
 		return nil, err
 	}
 	excludes := layout.excludeTypeCheck()
+	srcRoots := layout.sourceRoots()
 	var local []listedPackage
 	isLocal := map[string]bool{}
 	for _, pkg := range listed {
 		if pkg.Error != nil {
-			if isExcludedPackage(g.Module, pkg.ImportPath, excludes) || isBuildConstraintOnlyError(pkg) {
+			if isExcludedPackage(g.Module, pkg.ImportPath, excludes) ||
+				!isPackageUnderRoots(g.Module, pkg.ImportPath, srcRoots) ||
+				isBuildConstraintOnlyError(pkg) {
 				continue
 			}
 			return nil, fmt.Errorf("go list %s: %s", pkg.ImportPath, pkg.Error.Err)
 		}
 		if pkg.Module != nil && pkg.Module.Main {
-			if isExcludedPackage(g.Module, pkg.ImportPath, excludes) {
+			if isExcludedPackage(g.Module, pkg.ImportPath, excludes) ||
+				!isPackageUnderRoots(g.Module, pkg.ImportPath, srcRoots) {
 				continue
 			}
 			if len(pkg.GoFiles) == 0 && len(pkg.CgoFiles) == 0 {
