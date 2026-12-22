@@ -3,6 +3,7 @@ package snib
 import (
 	"fmt"
 	"go/ast"
+	"go/constant"
 	"go/token"
 	"go/types"
 )
@@ -582,10 +583,16 @@ func callKeyPos(call *ast.CallExpr) token.Pos {
 	return callPos(call, fun)
 }
 
+type exprSpan struct {
+	pos token.Pos
+	end token.Pos
+}
+
 type onDemandFileIndex struct {
 	idents     map[token.Pos]Resolution
 	selectors  map[token.Pos]Resolution
 	calls      map[token.Pos]Resolution
+	constStrs  map[exprSpan]string
 	typeErrors []string
 }
 
@@ -594,6 +601,7 @@ func buildOnDemandFileIndex(tp *TypedPackage, sf *ast.File) *onDemandFileIndex {
 		idents:     map[token.Pos]Resolution{},
 		selectors:  map[token.Pos]Resolution{},
 		calls:      map[token.Pos]Resolution{},
+		constStrs:  map[exprSpan]string{},
 		typeErrors: tp.TypeErrors(),
 	}
 	ast.Inspect(sf, func(n ast.Node) bool {
@@ -605,9 +613,40 @@ func buildOnDemandFileIndex(tp *TypedPackage, sf *ast.File) *onDemandFileIndex {
 		case *ast.CallExpr:
 			idx.calls[callKeyPos(node)] = tp.resolveCall(node)
 		}
+		if expr, ok := n.(ast.Expr); ok && tp.Info != nil {
+			if tv, ok := tp.Info.Types[expr]; ok && tv.Value != nil && tv.Value.Kind() == constant.String {
+				idx.constStrs[exprSpan{pos: expr.Pos(), end: expr.End()}] = constant.StringVal(tv.Value)
+			}
+		}
 		return true
 	})
 	return idx
+}
+
+func (p *Program) constString(f *GoFile, expr ast.Expr) (string, bool, string) {
+	if p == nil || f == nil || expr == nil {
+		return "", false, ""
+	}
+	if tp, ok := p.byFile[f]; ok {
+		if tp.Info == nil {
+			return "", false, ""
+		}
+		v, ok := typedConstString(tp.Info, expr)
+		return v, ok, ""
+	}
+	idx, skipReason := p.onDemandIndex(f)
+	if idx == nil {
+		return "", false, skipReason
+	}
+	if v, ok := idx.constStrs[exprSpan{pos: expr.Pos(), end: expr.End()}]; ok {
+		return v, true, ""
+	}
+	if unp := ast.Unparen(expr); unp != expr {
+		if v, ok := idx.constStrs[exprSpan{pos: unp.Pos(), end: unp.End()}]; ok {
+			return v, true, ""
+		}
+	}
+	return "", false, ""
 }
 
 // TypeErrors returns any type-checker errors recorded for f's package (for cgo

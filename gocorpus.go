@@ -96,11 +96,12 @@ type GoFile struct {
 	funcs            []funcSpan
 	sha256           [sha256.Size]byte
 
-	mu             sync.Mutex
-	tokenFile      *token.File
-	cachedAST      *ast.File
-	cachedSyn      *fileSynIndex
-	onDemandParses atomic.Int64
+	mu               sync.Mutex
+	tokenFile        *token.File
+	cachedAST        *ast.File
+	cachedSyn        *fileSynIndex
+	onDemandParses   atomic.Int64
+	unknownImports   map[string]bool
 }
 
 // GoCorpus is every Go file below Layout.GoRoots, indexed once with comments
@@ -113,8 +114,10 @@ type GoCorpus struct {
 	files       []*GoFile
 	byRel       map[string]*GoFile
 	byPath      map[string]*GoFile
-	decls       map[string]declEntry
-	testDecls   map[string]declEntry
+	decls       map[string][]declEntry
+	testDecls   map[string][]declEntry
+	mainDecls   map[string][]declEntry
+	libPkgs     map[string]bool
 	modPkgNames map[string]string
 
 	listOnce       sync.Once
@@ -213,8 +216,10 @@ func parseGo(moduleDir string, layout Layout) (*GoCorpus, error) {
 		files:       make([]*GoFile, len(paths)),
 		byRel:       make(map[string]*GoFile, len(paths)),
 		byPath:      make(map[string]*GoFile, len(paths)),
-		decls:       map[string]declEntry{},
-		testDecls:   map[string]declEntry{},
+		decls:       map[string][]declEntry{},
+		testDecls:   map[string][]declEntry{},
+		mainDecls:   map[string][]declEntry{},
+		libPkgs:     map[string]bool{},
 		modPkgNames: map[string]string{},
 	}
 	fileDecls := make([][]indexedDecl, len(paths))
@@ -242,10 +247,28 @@ func parseGo(moduleDir string, layout Layout) (*GoCorpus, error) {
 	if err := errors.Join(errs...); err != nil {
 		return nil, err
 	}
-	modPkgConflict := map[string]bool{}
-	for i, f := range g.files {
+	for _, f := range g.files {
 		g.byRel[f.Rel] = f
 		g.byPath[f.Path] = f
+		if !f.IsTest && f.PkgName != "" && f.PkgName != "main" {
+			g.libPkgs[f.Pkg] = true
+		}
+	}
+	modPkgConflict := map[string]bool{}
+	for i, f := range g.files {
+		if f.isMainBesideLib() {
+			for _, d := range fileDecls[i] {
+				key := f.Pkg + "." + d.name
+				g.mainDecls[key] = append(g.mainDecls[key], declEntry{
+					file:        f,
+					kind:        d.kind,
+					hasBody:     d.hasBody,
+					constStr:    d.constStr,
+					hasConstStr: d.hasConstStr,
+				})
+			}
+			continue
+		}
 		if !f.IsTest {
 			if f.PkgName != "" && f.PkgName != "main" {
 				if prev, ok := g.modPkgNames[f.Pkg]; ok && prev != f.PkgName {
@@ -256,28 +279,24 @@ func parseGo(moduleDir string, layout Layout) (*GoCorpus, error) {
 			}
 			for _, d := range fileDecls[i] {
 				key := f.Pkg + "." + d.name
-				if _, dup := g.decls[key]; !dup {
-					g.decls[key] = declEntry{
-						file:        f,
-						kind:        d.kind,
-						hasBody:     d.hasBody,
-						constStr:    d.constStr,
-						hasConstStr: d.hasConstStr,
-					}
-				}
+				g.decls[key] = append(g.decls[key], declEntry{
+					file:        f,
+					kind:        d.kind,
+					hasBody:     d.hasBody,
+					constStr:    d.constStr,
+					hasConstStr: d.hasConstStr,
+				})
 			}
 		} else {
 			for _, d := range fileDecls[i] {
 				key := f.Pkg + "\x00" + f.PkgName + "." + d.name
-				if _, dup := g.testDecls[key]; !dup {
-					g.testDecls[key] = declEntry{
-						file:        f,
-						kind:        d.kind,
-						hasBody:     d.hasBody,
-						constStr:    d.constStr,
-						hasConstStr: d.hasConstStr,
-					}
-				}
+				g.testDecls[key] = append(g.testDecls[key], declEntry{
+					file:        f,
+					kind:        d.kind,
+					hasBody:     d.hasBody,
+					constStr:    d.constStr,
+					hasConstStr: d.hasConstStr,
+				})
 			}
 		}
 	}
@@ -572,26 +591,75 @@ func (g *GoCorpus) File(rel string) (*GoFile, bool) {
 	return f, ok
 }
 
+// isMainBesideLib reports whether f is a non-test package main file sharing a
+// directory with a non-main library package.
+func (f *GoFile) isMainBesideLib() bool {
+	return !f.IsTest && f.PkgName == "main" && f.corpus != nil && f.corpus.libPkgs[f.Pkg]
+}
+
+// agreedDeclKind returns the common declKind when every entry agrees on it.
+func agreedDeclKind(entries []declEntry) (declKind, bool) {
+	if len(entries) == 0 {
+		return declOther, false
+	}
+	k := entries[0].kind
+	for _, e := range entries[1:] {
+		if e.kind != k {
+			return declOther, false
+		}
+	}
+	return k, true
+}
+
+// agreedConstString returns the common string value when every entry is a
+// constant with a known string value and all entries agree.
+func agreedConstString(entries []declEntry) (string, bool) {
+	if len(entries) == 0 {
+		return "", false
+	}
+	first := entries[0]
+	if first.kind != declConst || !first.hasConstStr {
+		return "", false
+	}
+	for _, e := range entries[1:] {
+		if e.kind != declConst || !e.hasConstStr || e.constStr != first.constStr {
+			return "", false
+		}
+	}
+	return first.constStr, true
+}
+
 // HasDecl reports whether a production declaration exists without parsing its AST.
 func (g *GoCorpus) HasDecl(pkg, name string) bool {
-	_, ok := g.decls[pkg+"."+name]
-	return ok
+	return len(g.decls[pkg+"."+name]) > 0
 }
 
 // HasFunc reports whether a production function or method with a body exists
 // without parsing its AST.
 func (g *GoCorpus) HasFunc(pkg, name string) bool {
-	d, ok := g.decls[pkg+"."+name]
-	return ok && d.kind == declFunc && d.hasBody
+	for _, d := range g.decls[pkg+"."+name] {
+		if d.kind == declFunc && d.hasBody {
+			return true
+		}
+	}
+	return false
 }
 
 // Decl looks up a production declaration by import path and name, parsing only
 // the declaring file on demand. Methods and fields are named Type.Member.
 func (g *GoCorpus) Decl(pkg, name string) (Declaration, bool) {
-	entry, ok := g.decls[pkg+"."+name]
-	if !ok {
+	entries := g.decls[pkg+"."+name]
+	if len(entries) == 0 {
 		return Declaration{}, false
 	}
+	for _, entry := range entries {
+		if entry.kind == declFunc && entry.hasBody {
+			if node, pos, found := findDeclInAST(entry.file.Syntax(), name); found {
+				return Declaration{File: entry.file, Node: node, Pos: pos}, true
+			}
+		}
+	}
+	entry := entries[0]
 	node, pos, found := findDeclInAST(entry.file.Syntax(), name)
 	if !found {
 		return Declaration{}, false
@@ -664,16 +732,29 @@ func (f *GoFile) resolvedImports() (map[string]string, bool) {
 			}
 			if f.corpus == nil {
 				f.hasUnknownImport = true
+				if f.unknownImports == nil {
+					f.unknownImports = map[string]bool{}
+				}
+				f.unknownImports[spec.path] = true
 				continue
 			}
 			if name, ok := f.corpus.importPkgName(spec.path); ok {
 				f.imports[name] = spec.path
 			} else {
 				f.hasUnknownImport = true
+				if f.unknownImports == nil {
+					f.unknownImports = map[string]bool{}
+				}
+				f.unknownImports[spec.path] = true
 			}
 		}
 	})
 	return f.imports, f.hasUnknownImport
+}
+
+func (f *GoFile) isUnknownImport(importPath string) bool {
+	f.resolvedImports()
+	return f.unknownImports[importPath]
 }
 
 func (g *GoCorpus) importPkgName(importPath string) (string, bool) {

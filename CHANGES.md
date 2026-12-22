@@ -14,7 +14,7 @@
 | `(*GoFile).Qualified(expr)` | `r.Qualified(f, expr)` (returns `(Identity, bool)`) |
 | `(*GoCorpus).ConstString(f, expr)` | `r.ConstString(f, expr)` |
 
-Note when moving `f.Calls` to `r.RefsTo`: `RefsTo` also reports uses as a value (such as function or method values), also reports unqualified uses inside the declaring package, and does not match a call through an interface, a function-typed struct field, or another type with a method of the same name. For a rule that intentionally means "anything called `X`" across receivers or function fields, use `snib.CallExprs` with `snib.CalleeName`.
+Note when moving `f.Calls` to `r.RefsTo`: `RefsTo` also reports uses as a value (such as function or method values), also reports unqualified uses inside the declaring package, and does not match a call through an interface, a function-typed struct field, or another type with a method of the same name. In a test file or an untyped file, `r.Calls` and `RefCall` also visit a conversion to a type declared in another package and a call through another module's function variable. For a rule that intentionally means "anything called `X`" across receivers or function fields, use `snib.CallExprs` with `snib.CalleeName`.
 
 ### Changed behavior and types
 
