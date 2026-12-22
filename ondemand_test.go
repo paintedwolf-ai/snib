@@ -772,4 +772,46 @@ func TestBrokenImport(t *testing.T) {
 			t.Fatalf("ruleB Err = %q, want both internal/b and example.com/nowhere/gone", errMsg)
 		}
 	})
+
+	t.Run("transitive main-module dependency of SourceRoots is typed up front", func(t *testing.T) {
+		layout := snib.Layout{
+			GoRoots:     []string{"internal", "config", "extra"},
+			SourceRoots: []string{"internal"},
+		}
+		files := map[string]string{
+			"config/cfg.go": "package config\n\nfunc Value() int { return 1 }\n",
+			"internal/a/a.go": `package a
+
+import "example.com/fixture/config"
+
+func Run() int { return config.Value() }
+`,
+			"extra/x.go": "package extra\n\nfunc Unused() int { return 2 }\n",
+		}
+		corpus := snibtest.Fixture(t, layout, "", files)
+		defer corpus.Close()
+
+		g := corpus.Go()
+		cfgFile, ok := g.File("config/cfg.go")
+		if !ok {
+			t.Fatal("missing config/cfg.go")
+		}
+		if cov := g.FileCoverage(cfgFile); cov != snib.CoverageTypedUpFront {
+			t.Fatalf("FileCoverage(config/cfg.go) = %v, want CoverageTypedUpFront", cov)
+		}
+		extraFile, ok := g.File("extra/x.go")
+		if !ok {
+			t.Fatal("missing extra/x.go")
+		}
+		if cov := g.FileCoverage(extraFile); cov != snib.CoverageTypedOnDemand {
+			t.Fatalf("FileCoverage(extra/x.go) = %v, want CoverageTypedOnDemand", cov)
+		}
+		prog := corpus.Types()
+		if _, ok := prog.Packages["example.com/fixture/config"]; !ok {
+			t.Fatal("config imported by SourceRoots should be in up-front Program.Packages")
+		}
+		if _, ok := prog.Packages["example.com/fixture/extra"]; ok {
+			t.Fatal("unimported extra outside SourceRoots should not be in up-front Program.Packages")
+		}
+	})
 }

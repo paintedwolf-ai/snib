@@ -270,10 +270,44 @@ func (g *GoCorpus) listPackages() ([]listedPackage, error) {
 	return g.listed, g.listErr
 }
 
+func upFrontMainPackages(moduleDir, module string, listed []listedPackage, layout Layout) map[string]bool {
+	srcRoots := layout.sourceRoots()
+	byPath := make(map[string]listedPackage, len(listed))
+	upFront := map[string]bool{}
+	var queue []string
+	for _, pkg := range listed {
+		isMain := (pkg.Module != nil && pkg.Module.Main) ||
+			pkg.ImportPath == module ||
+			strings.HasPrefix(pkg.ImportPath, module+"/")
+		if !isMain || isListedPackageExcluded(moduleDir, module, pkg, layout) {
+			continue
+		}
+		byPath[pkg.ImportPath] = pkg
+		if isPackageUnderRoots(module, pkg.ImportPath, srcRoots) {
+			upFront[pkg.ImportPath] = true
+			queue = append(queue, pkg.ImportPath)
+		}
+	}
+	for len(queue) > 0 {
+		cur := queue[0]
+		queue = queue[1:]
+		for _, imp := range byPath[cur].Imports {
+			if upFront[imp] {
+				continue
+			}
+			if _, ok := byPath[imp]; ok {
+				upFront[imp] = true
+				queue = append(queue, imp)
+			}
+		}
+	}
+	return upFront
+}
+
 func (g *GoCorpus) buildCoverageIndex() {
 	g.coverage = make(map[string]FileCoverage)
 	g.listedPkgNames = make(map[string]string, len(g.listed))
-	srcRoots := g.layout.sourceRoots()
+	upFront := upFrontMainPackages(g.ModuleDir, g.Module, g.listed, g.layout)
 	for _, pkg := range g.listed {
 		if pkg.Error == nil && pkg.Name != "" {
 			g.listedPkgNames[pkg.ImportPath] = pkg.Name
@@ -289,7 +323,7 @@ func (g *GoCorpus) buildCoverageIndex() {
 			dir = eval
 		}
 		prodCov := CoverageTypedOnDemand
-		if isPackageUnderRoots(g.Module, pkg.ImportPath, srcRoots) {
+		if upFront[pkg.ImportPath] {
 			prodCov = CoverageTypedUpFront
 		}
 		for _, list := range [][]string{pkg.GoFiles, pkg.CgoFiles} {
@@ -321,13 +355,13 @@ func typeCheck(g *GoCorpus, layout Layout, onDemandUnits, onDemandChecks *atomic
 	if err != nil {
 		return nil, err
 	}
-	srcRoots := layout.sourceRoots()
+	upFront := upFrontMainPackages(g.ModuleDir, g.Module, listed, layout)
 	var local []listedPackage
 	isLocal := map[string]bool{}
 	for _, pkg := range listed {
 		if pkg.Error != nil {
 			if isListedPackageExcluded(g.ModuleDir, g.Module, pkg, layout) ||
-				!isPackageUnderRoots(g.Module, pkg.ImportPath, srcRoots) ||
+				!upFront[pkg.ImportPath] ||
 				isBuildConstraintOnlyError(pkg) {
 				continue
 			}
@@ -335,7 +369,7 @@ func typeCheck(g *GoCorpus, layout Layout, onDemandUnits, onDemandChecks *atomic
 		}
 		if pkg.Module != nil && pkg.Module.Main {
 			if isListedPackageExcluded(g.ModuleDir, g.Module, pkg, layout) ||
-				!isPackageUnderRoots(g.Module, pkg.ImportPath, srcRoots) {
+				!upFront[pkg.ImportPath] {
 				continue
 			}
 			if len(pkg.GoFiles) == 0 && len(pkg.CgoFiles) == 0 {
