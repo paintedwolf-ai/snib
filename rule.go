@@ -60,7 +60,7 @@ type Finding struct {
 	Message string
 	Reason  UnresolvedReason
 	pos     token.Pos
-	origin  *violationSite
+	origin  violationSite
 }
 
 type violationSite struct {
@@ -72,7 +72,7 @@ type violationSite struct {
 // Unresolved findings and rules evaluated outside a family carry no identity.
 func (f Finding) ViolationRule() (family, rule string, ok bool) {
 	v := f.origin
-	if v == nil || v.file != f.File || v.line != f.Line || v.key != f.Key {
+	if v.family == "" || v.rule == "" || v.file != f.File || v.line != f.Line || v.key != f.Key {
 		return "", "", false
 	}
 	return v.family, v.rule, true
@@ -180,7 +180,7 @@ func Evaluate(c *Corpus, rule Invariant) (res Result) {
 		if rule.family != "" {
 			for i := range res.Violations {
 				f := &res.Violations[i]
-				f.origin = &violationSite{rule.family, rule.Name, f.File, f.Key, f.Line}
+				f.origin = violationSite{rule.family, rule.Name, f.File, f.Key, f.Line}
 			}
 		}
 	}()
