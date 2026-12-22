@@ -92,19 +92,19 @@ func NAME() {
 	} {
 		t.Run(tc.target, func(t *testing.T) {
 			var (
-				sawCall    bool
-				sawVal     bool
-				valKind    snib.ObjectKind
-				sepVal     string
-				sepOK      bool
-				joinedVal  string
-				joinedOK   bool
-				sawInt     bool
-				sawTrue    bool
-				intKind    snib.ObjectKind
-				trueKind   snib.ObjectKind
-				unresInt   bool
-				unresTrue  bool
+				sawCall   bool
+				sawVal    bool
+				valKind   snib.ObjectKind
+				sepVal    string
+				sepOK     bool
+				joinedVal string
+				joinedOK  bool
+				sawInt    bool
+				sawTrue   bool
+				intKind   snib.ObjectKind
+				trueKind  snib.ObjectKind
+				unresInt  bool
+				unresTrue bool
 			)
 			res, cov := evalOnFile(t, files, tc.target, func(r *snib.Run, f *snib.GoFile) {
 				r.Calls(f, f.Syntax(), func(_ *ast.CallExpr, id snib.Identity) {
@@ -333,10 +333,10 @@ func TestIgnoredMainBesideLibrary(t *testing.T) {
 	exitID := snib.Identity{Pkg: "example.com/fixture/internal/sys", Name: "Exit"}
 
 	var (
-		gotRef  snib.Reference
-		sawRef  bool
-		gotSep  string
-		gotOK   bool
+		gotRef snib.Reference
+		sawRef bool
+		gotSep string
+		gotOK  bool
 	)
 	res, _ := evalOnFile(t, files, "internal/a/a_test.go", func(r *snib.Run, f *snib.GoFile) {
 		r.RefsTo(f, f.Syntax(), func(ref snib.Reference) {

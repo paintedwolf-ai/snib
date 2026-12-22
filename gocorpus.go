@@ -96,12 +96,12 @@ type GoFile struct {
 	funcs            []funcSpan
 	sha256           [sha256.Size]byte
 
-	mu               sync.Mutex
-	tokenFile        *token.File
-	cachedAST        *ast.File
-	cachedSyn        *fileSynIndex
-	onDemandParses   atomic.Int64
-	unknownImports   map[string]bool
+	mu             sync.Mutex
+	tokenFile      *token.File
+	cachedAST      *ast.File
+	cachedSyn      *fileSynIndex
+	onDemandParses atomic.Int64
+	unknownImports map[string]bool
 }
 
 // GoCorpus is every Go file below Layout.GoRoots, indexed once with comments
