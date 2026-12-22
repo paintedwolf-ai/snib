@@ -24,9 +24,10 @@ type selEntry struct {
 }
 
 type declBindings struct {
-	start token.Pos
-	end   token.Pos
-	names map[string]bool
+	start  token.Pos
+	end    token.Pos
+	names  map[string]bool
+	consts map[string]bool
 }
 
 type fileSynIndex struct {
@@ -105,6 +106,21 @@ func buildFileSynIndex(file *ast.File) *fileSynIndex {
 					addBind(x.Name.Name)
 				}
 				recordFieldListBindings(x.TypeParams, addBind)
+			case *ast.GenDecl:
+				if x.Tok == token.CONST {
+					for _, spec := range x.Specs {
+						if vs, ok := spec.(*ast.ValueSpec); ok {
+							for _, id := range vs.Names {
+								if id != nil && id.Name != "" && id.Name != "_" {
+									if db.consts == nil {
+										db.consts = make(map[string]bool)
+									}
+									db.consts[id.Name] = true
+								}
+							}
+						}
+					}
+				}
 			case *ast.ValueSpec:
 				for _, id := range x.Names {
 					if id != nil {
@@ -226,6 +242,16 @@ func (idx *fileSynIndex) isShadowed(pos token.Pos, name string) (shadowed, found
 		return false, true
 	}
 	return idx.decls[i].names[name], true
+}
+
+func (idx *fileSynIndex) hasLocalConst(pos token.Pos, name string) bool {
+	i := sort.Search(len(idx.decls), func(i int) bool {
+		return idx.decls[i].end > pos
+	})
+	if i >= len(idx.decls) || pos < idx.decls[i].start {
+		return false
+	}
+	return idx.decls[i].consts[name]
 }
 
 func (f *GoFile) ownPkgPath() string {
@@ -351,9 +377,13 @@ func (f *GoFile) resolveSelEntry(se selEntry, inCall bool) Resolution {
 		}
 		objKind := ObjUnknown
 		if f.corpus != nil {
-			if entry, hasDecl := f.corpus.decls[importPath+"."+se.selName]; hasDecl {
+			if entries := f.corpus.decls[importPath+"."+se.selName]; len(entries) > 0 {
+				kind, agreed := agreedDeclKind(entries)
 				if inCall {
-					switch entry.kind {
+					if !agreed {
+						return Resolution{Kind: Unresolved, Reason: ReasonTypesRequired, Pos: pos}
+					}
+					switch kind {
 					case declType:
 						return Resolution{Kind: NotAReference, NotRef: NotRefConversion, Pos: pos}
 					case declVar, declConst:
@@ -361,8 +391,8 @@ func (f *GoFile) resolveSelEntry(se selEntry, inCall bool) Resolution {
 					case declFunc:
 						objKind = ObjFunc
 					}
-				} else {
-					objKind = entry.kind.objKind()
+				} else if agreed {
+					objKind = kind.objKind()
 				}
 			}
 		}
@@ -399,22 +429,33 @@ func (f *GoFile) resolveUnqualifiedSyntactic(id *ast.Ident, inCall bool, pos tok
 		return Resolution{Kind: NotAReference, NotRef: NotRefLocal, Pos: pos}
 	}
 
-	if entry, pkgPath, ok := f.lookupPackageDecl(id.Name); ok {
+	if entries, pkgPath, ok := f.lookupPackageDecls(id.Name); ok {
+		if f.isOutsideDirPkg() {
+			return Resolution{Kind: NotAReference, NotRef: NotRefOther, Pos: pos}
+		}
 		if shadowed {
 			return Resolution{Kind: Unresolved, Reason: ReasonShadowedQualifier, Pos: pos}
 		}
+		kind, agreed := agreedDeclKind(entries)
 		if inCall {
-			switch entry.kind {
+			if !agreed {
+				return Resolution{Kind: Unresolved, Reason: ReasonTypesRequired, Pos: pos}
+			}
+			switch kind {
 			case declType:
 				return Resolution{Kind: NotAReference, NotRef: NotRefConversion, Pos: pos}
 			case declVar, declConst:
 				return Resolution{Kind: NotAReference, NotRef: NotRefDynamicCall, Pos: pos}
 			}
 		}
+		objKind := ObjUnknown
+		if agreed {
+			objKind = kind.objKind()
+		}
 		return Resolution{
 			Kind:    Resolved,
 			Object:  Identity{Pkg: pkgPath, Name: id.Name},
-			ObjKind: entry.kind.objKind(),
+			ObjKind: objKind,
 			Pos:     pos,
 		}
 	}
@@ -429,8 +470,27 @@ func (f *GoFile) resolveUnqualifiedSyntactic(id *ast.Ident, inCall bool, pos tok
 	if isPredeclaredBuiltin(id.Name) {
 		return Resolution{Kind: NotAReference, NotRef: NotRefBuiltin, Pos: pos}
 	}
-	if inCall && isPredeclaredType(id.Name) {
-		return Resolution{Kind: NotAReference, NotRef: NotRefConversion, Pos: pos}
+	if isPredeclaredType(id.Name) {
+		if inCall {
+			return Resolution{Kind: NotAReference, NotRef: NotRefConversion, Pos: pos}
+		}
+		return Resolution{
+			Kind:    Resolved,
+			Object:  Identity{Name: id.Name},
+			ObjKind: ObjType,
+			Pos:     pos,
+		}
+	}
+	if isPredeclaredConst(id.Name) {
+		if inCall {
+			return Resolution{Kind: NotAReference, NotRef: NotRefDynamicCall, Pos: pos}
+		}
+		return Resolution{
+			Kind:    Resolved,
+			Object:  Identity{Name: id.Name},
+			ObjKind: ObjConst,
+			Pos:     pos,
+		}
 	}
 	if id.Name == "nil" {
 		return Resolution{Kind: NotAReference, NotRef: NotRefOther, Pos: pos}
@@ -438,22 +498,43 @@ func (f *GoFile) resolveUnqualifiedSyntactic(id *ast.Ident, inCall bool, pos tok
 	return Resolution{Kind: Unresolved, Reason: ReasonTypesRequired, Pos: pos}
 }
 
-func (f *GoFile) lookupPackageDecl(name string) (declEntry, string, bool) {
+func (f *GoFile) lookupPackageDecls(name string) ([]declEntry, string, bool) {
 	if f.corpus == nil || name == "_" || name == "init" {
-		return declEntry{}, "", false
+		return nil, "", false
+	}
+	if f.isOutsideDirPkg() {
+		if entries := f.corpus.outsideDecls[f.outsideDeclKey(name)]; len(entries) > 0 {
+			return entries, "", true
+		}
+		return nil, "", false
 	}
 	if f.IsTest {
-		if entry, ok := f.corpus.testDecls[f.Pkg+"\x00"+f.PkgName+"."+name]; ok {
-			return entry, f.ownPkgPath(), true
-		}
+		testEntries := f.corpus.testDecls[f.Pkg+"\x00"+f.PkgName+"."+name]
 		if strings.HasSuffix(f.PkgName, "_test") {
-			return declEntry{}, "", false
+			if len(testEntries) > 0 {
+				return testEntries, f.ownPkgPath(), true
+			}
+			return nil, "", false
 		}
+		prodEntries := f.corpus.decls[f.Pkg+"."+name]
+		if len(testEntries) == 0 {
+			if len(prodEntries) > 0 {
+				return prodEntries, f.Pkg, true
+			}
+			return nil, "", false
+		}
+		if len(prodEntries) == 0 {
+			return testEntries, f.Pkg, true
+		}
+		combined := make([]declEntry, 0, len(testEntries)+len(prodEntries))
+		combined = append(combined, testEntries...)
+		combined = append(combined, prodEntries...)
+		return combined, f.Pkg, true
 	}
-	if entry, ok := f.corpus.decls[f.Pkg+"."+name]; ok {
-		return entry, f.Pkg, true
+	if entries := f.corpus.decls[f.Pkg+"."+name]; len(entries) > 0 {
+		return entries, f.Pkg, true
 	}
-	return declEntry{}, "", false
+	return nil, "", false
 }
 
 func isPredeclaredBuiltin(name string) bool {
@@ -464,6 +545,10 @@ func isPredeclaredBuiltin(name string) bool {
 		return true
 	}
 	return false
+}
+
+func isPredeclaredConst(name string) bool {
+	return name == "true" || name == "false" || name == "iota"
 }
 
 func isPredeclaredType(name string) bool {

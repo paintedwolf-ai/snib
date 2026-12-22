@@ -2,6 +2,7 @@ package snib
 
 import (
 	"go/ast"
+	"go/token"
 	"os"
 	"path/filepath"
 	"testing"
@@ -732,6 +733,22 @@ func valRef() {
 	fn(1)
 }
 `,
+		"internal/agree/consts.go": `package agree
+
+const cBase = "hello"
+const cJoined = cBase + " world"
+
+func constUsers() {
+	_ = "lit"
+	_ = ("paren")
+	_ = "a" + "b"
+	_ = cBase
+	_ = cJoined
+	var x int
+	_ = x
+	_ = true
+}
+`,
 	})
 	defer corpus.Close()
 
@@ -777,9 +794,63 @@ func valRef() {
 		}
 	}
 
+	type refRecord struct {
+		obj  Identity
+		kind ObjectKind
+		use  RefUse
+		res  Resolution
+	}
+	collectRefs := func(f *GoFile, resolveCall func(*ast.CallExpr) Resolution, resolveSel func(*ast.SelectorExpr) Resolution, resolveIdent func(*ast.Ident) Resolution) map[token.Pos]refRecord {
+		out := map[token.Pos]refRecord{}
+		skip := map[ast.Node]bool{}
+		ast.Inspect(f.Syntax(), func(n ast.Node) bool {
+			switch x := n.(type) {
+			case *ast.ImportSpec:
+				return false
+			case *ast.CallExpr:
+				res := resolveCall(x)
+				fun := unwrapCallFun(x)
+				if res.IsResolved() {
+					markHandledCallee(skip, fun, res)
+					out[res.Pos] = refRecord{obj: res.Object, kind: res.ObjKind, use: RefCall, res: res}
+				} else if res.IsUnresolved() {
+					markHandledCallee(skip, fun, res)
+				} else if res.NotRef == NotRefBuiltin {
+					if id, ok := fun.(*ast.Ident); ok {
+						skip[id] = true
+					}
+				}
+			case *ast.SelectorExpr:
+				skip[x.Sel] = true
+				if skip[x] {
+					return true
+				}
+				res := resolveSel(x)
+				if shouldSkipSelectorBase(x, res) {
+					skip[ast.Unparen(x.X)] = true
+				}
+				if res.IsResolved() {
+					out[res.Pos] = refRecord{obj: res.Object, kind: res.ObjKind, use: RefValue, res: res}
+				}
+			case *ast.Ident:
+				if skip[x] {
+					return true
+				}
+				res := resolveIdent(x)
+				if res.IsResolved() {
+					out[res.Pos] = refRecord{obj: res.Object, kind: res.ObjKind, use: RefValue, res: res}
+				}
+			}
+			return true
+		})
+		return out
+	}
+
 	for _, f := range pkg.Files {
 		ast.Inspect(f.Syntax(), func(n ast.Node) bool {
 			switch node := n.(type) {
+			case *ast.ImportSpec:
+				return false
 			case *ast.CallExpr:
 				syn := f.resolveCallSyntactic(node)
 				typed := pkg.resolveCall(node)
@@ -805,8 +876,36 @@ func valRef() {
 				typed := pkg.resolveIdent(node)
 				checkAgree(f.Rel, "ident", syn, typed)
 			}
+			if expr, ok := n.(ast.Expr); ok {
+				synVal, synOK, synUnres := f.foldConstString(expr)
+				typedVal, typedOK, _ := typedConstString(pkg.Info, expr)
+				if !synUnres.IsUnresolved() && (synOK != typedOK || (synOK && synVal != typedVal)) {
+					t.Errorf("%s:%d (ConstString): syntactic (%q, %v) != typed (%q, %v)",
+						f.Rel, g.Line(expr.Pos()), synVal, synOK, typedVal, typedOK)
+				}
+			}
 			return true
 		})
+
+		synRefs := collectRefs(f, f.resolveCallSyntactic, f.resolveSelectorSyntactic, f.resolveIdentSyntactic)
+		typedRefs := collectRefs(f, pkg.resolveCall, pkg.resolveSelector, pkg.resolveIdent)
+		for pos, sr := range synRefs {
+			tr, ok := typedRefs[pos]
+			if !ok {
+				t.Errorf("%s:%d (RefUse): syntactic %+v has no typed counterpart", f.Rel, g.Line(pos), sr)
+				continue
+			}
+			if sr.obj != tr.obj {
+				t.Errorf("%s:%d (RefUse): syntactic obj %v != typed obj %v", f.Rel, g.Line(pos), sr.obj, tr.obj)
+			}
+			if sr.kind != ObjUnknown && sr.kind != tr.kind {
+				t.Errorf("%s:%d (RefUse): syntactic kind %v != typed kind %v", f.Rel, g.Line(pos), sr.kind, tr.kind)
+			}
+			// Documented conversion case: external-package type conversion looks like a call syntactically.
+			if sr.use != tr.use && !(sr.use == RefCall && tr.use == RefValue && tr.kind == ObjType && sr.kind == ObjUnknown) {
+				t.Errorf("%s:%d (RefUse): syntactic use %v != typed use %v (%v)", f.Rel, g.Line(pos), sr.use, tr.use, sr.obj)
+			}
+		}
 	}
 
 	if shadowUnresolved != 3 {
