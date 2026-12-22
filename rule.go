@@ -285,7 +285,7 @@ func (r *Run) ReportKey(key string, pos token.Pos, format string, args ...any) {
 
 func (r *Run) report(site InputSite, pos token.Pos, format string, args ...any) {
 	if r.inPart {
-		r.Fatalf("RunPart %q cannot report a violation", r.partName)
+		r.Fatalf("RunPart %q cannot report a violation. Report from the rule instead", r.partName)
 	}
 	if site.Key != "" && r.Exempt(site.Key) {
 		return
