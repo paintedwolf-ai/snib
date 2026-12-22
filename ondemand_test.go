@@ -1071,4 +1071,88 @@ func TestCallsOS(t *testing.T) {
 			t.Fatalf("ruleA Err = %q, want package path and GoRoots guidance", errMsg)
 		}
 	})
+
+	t.Run("testdata helper is source-typed as dependency only in direct and rebuilt test units", func(t *testing.T) {
+		layout := snib.Layout{
+			GoRoots:     []string{"internal"},
+			SourceRoots: []string{"internal"},
+			GoEnv:       []string{"GOPROXY=off"},
+		}
+		files := map[string]string{
+			"internal/b/b.go": "package b\n\ntype T struct{}\n\nfunc Use(T) {}\n",
+			"internal/b/in_test.go": `package b
+
+import "testing"
+
+func TestInPkg(t *testing.T) { _ = t }
+`,
+			"internal/b/x_test.go": `package b_test
+
+import (
+	"testing"
+
+	"example.com/fixture/internal/a/testdata/h"
+	"example.com/fixture/internal/b"
+)
+
+func TestRebuiltTestdataHelper(t *testing.T) {
+	_ = t
+	b.Use(h.Mk())
+}
+`,
+			"internal/a/a.go": "package a\n\nfunc Ok() {}\n",
+			"internal/a/testdata/h/h.go": `package h
+
+import "example.com/fixture/internal/b"
+
+func Mk() b.T { return b.T{} }
+`,
+			"internal/a/a_test.go": `package a
+
+import (
+	"testing"
+
+	"example.com/fixture/internal/a/testdata/h"
+	"example.com/fixture/internal/b"
+)
+
+func TestDirectTestdataHelper(t *testing.T) {
+	_ = t
+	b.Use(h.Mk())
+}
+`,
+		}
+		corpus := snibtest.Fixture(t, layout, "", files)
+		defer corpus.Close()
+
+		g := corpus.Go()
+		for _, f := range g.Files() {
+			if strings.Contains(f.Rel, "testdata") {
+				t.Fatalf("testdata file %q must not appear in Files()", f.Rel)
+			}
+		}
+
+		prog := corpus.Types()
+		af, ok := g.File("internal/a/a_test.go")
+		if !ok {
+			t.Fatal("missing internal/a/a_test.go")
+		}
+		aCalls := findFileCallsInFunc(prog, af, "TestDirectTestdataHelper")
+		if len(aCalls) != 2 ||
+			!aCalls[0].IsResolved() || aCalls[0].Object != (snib.Identity{Pkg: "example.com/fixture/internal/b", Name: "Use"}) ||
+			!aCalls[1].IsResolved() || aCalls[1].Object != (snib.Identity{Pkg: "example.com/fixture/internal/a/testdata/h", Name: "Mk"}) {
+			t.Fatalf("a_test.go calls = %+v, want [b.Use, h.Mk]", aCalls)
+		}
+
+		xf, ok := g.File("internal/b/x_test.go")
+		if !ok {
+			t.Fatal("missing internal/b/x_test.go")
+		}
+		xCalls := findFileCallsInFunc(prog, xf, "TestRebuiltTestdataHelper")
+		if len(xCalls) != 2 ||
+			!xCalls[0].IsResolved() || xCalls[0].Object != (snib.Identity{Pkg: "example.com/fixture/internal/b", Name: "Use"}) ||
+			!xCalls[1].IsResolved() || xCalls[1].Object != (snib.Identity{Pkg: "example.com/fixture/internal/a/testdata/h", Name: "Mk"}) {
+			t.Fatalf("x_test.go calls = %+v, want [b.Use, h.Mk]", xCalls)
+		}
+	})
 }
