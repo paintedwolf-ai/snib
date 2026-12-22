@@ -2,6 +2,8 @@
 
 ## v0.3.0
 
+### Offline fixtures
+
 `LoadFixture` and `snibtest.Fixture` now load offline with an empty module
 cache and the local toolchain, overriding proxy settings in `Layout.GoEnv`.
 For dependencies outside the standard library and fixture module, provide
@@ -10,6 +12,12 @@ a local module and add `require` and `replace` directives to the fixture's
 Use `errors.As` with `*snib.FixtureImportError` to read the missing import's
 `ImportPath`. A fixture that requires a newer Go version fails with the
 toolchain error. Run it with a sufficiently recent Go installation.
+
+### Argument rules
+
+- Replace `value, ok := r.ConstString(f, expr)` with `value, status := r.StringValue(f, expr, snib.ReportUse("use a constant string"))`. Replace `ok` with `status == snib.StringConstant`. A `snib.StringUnresolved` result fails the rule. For `snib.NotConstant`, choose `snib.AcceptUse(reason)` if the rule permits dynamic values.
+- Replace a call-only filter inside `RefsTo` with `r.CallsTo(f, node, snib.ReportUse("call directly"), visit, targets...)`. The visitor takes `(*ast.CallExpr, snib.Identity)`. Use `snib.AcceptUse(reason)` to allow value references.
+- Replace unchecked `call.Args[i]` with `r.Argument(call, i)` to fail the rule if the argument is missing.
 
 ## v0.2.0
 
