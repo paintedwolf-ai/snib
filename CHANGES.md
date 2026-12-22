@@ -2,28 +2,76 @@
 
 ## v0.3.0
 
-- Add a claim to each invariant, including test rules. For example, write
-  `Claim: "Only the entry point may exit the process so callers can finish cleanup.",`
-  beside `Name`. Evaluation rejects blank claims. Failures print `Result.Claim`.
-- Replace `r.Diff(label, want, got)` with
-  `r.Agree(snib.Side{Name: "wanted", Items: want}, snib.Side{Name: "actual", Items: got})`.
-  Supply a `snib.GoItem(key, pos)` or `snib.InputItem(site)` for each entry.
-  An empty side requires an explicit `AllowEmptyReason`. Duplicate keys fail.
+### Update the rules and runner
 
-### Smaller query API
+Give each invariant a claim, including rules built in tests. Put
+`Claim: "Only the entry point may exit the process so callers can finish cleanup.",`
+beside `Name`. A blank claim fails before the check runs. Use keyed literals
+for `Invariant`, `Result` and findings. Read `result.Family`, `result.Rule` and
+`result.Claim` when formatting failures.
 
-Use `RefsTo` or `PackageRefs` for targeted references. For calls, use
-`CallsTo` with an explicit policy for value uses, or `CallExprs` with
-`ResolveCall` for a general walk. These replace `References`, `Selectors`
-and `Calls`. File coverage and resolution kinds are
-internal. Use the returned values directly and inspect `Result.Unresolved`
-for unresolved sites. Use `Resolution.Builtin()` for builtin names, `IsNotReference()` for other non-references and `IsUnresolved()` for insufficient evidence.
+Replace the loop over families with `snibtest.Check(t, corpus, families...)`.
+The runner checks the tables and runs the rules as subtests.
 
-### Reference targets
+| Previous call | Write instead |
+|---|---|
+| `r.ReportAt(pos, format, args...)` | `r.ReportAt(pos, f.Site(pos), format, args...)` or supply a key specific to the property |
+| `r.ReportKey(key, pos, format, args...)` | `r.ReportAt(pos, key, format, args...)` |
+| `r.Report(format, args...)` for a data violation | `r.ReportInput(snib.InputSite{File: file, Line: line, Key: key}, format, args...)` |
+| `r.Diff(label, want, got)` | `r.Agree(snib.Side{Name: "wanted", Items: want}, snib.Side{Name: "actual", Items: got})` |
+
+Supply a `snib.GoItem(key, pos)` or `snib.InputItem(site)` per entry.
+Keys must be unique on each side. Explain an empty side with
+`AllowEmptyReason`. A difference points to the item that exists.
+Use `r.Report` for summaries. A summary alone cannot prove a rule caught
+the right site.
+
+### Update reference and argument queries
+
+| Previous call | Write instead |
+|---|---|
+| `snib.StringLit(expr)` | `snib.LiteralString(expr)` for a literal |
+| `value, ok := r.ConstString(f, expr)` | `value, status := r.StringValue(f, expr, snib.ReportUse("use a constant string"))` and check `status == snib.StringConstant` |
+| `r.Calls(f, node, visit)` | `r.CallsTo(f, node, snib.ReportUse("call directly"), visit, targets...)` for named targets. For every call, use `snib.CallExprs(node, func(c *ast.CallExpr) { res := r.ResolveCall(f, c); if res.IsResolved() { visit(c, res.Object) } })` |
+| `r.References(f, node, visit)` | `r.RefsTo(f, node, visit, targets...)` or `r.PackageRefs(f, node, pkg, visit)` |
+| `r.Selectors(f, node, visit)` | Walk the syntax with `ast.Inspect` and call `res := r.ResolveSelector(f, sel)` on each selector |
+| `ref.File` | Keep the file passed to the query in the callback's enclosing scope |
+
+`CallsTo` visits direct calls with `func(*ast.CallExpr, snib.Identity)`.
+Its policy covers value references. Read arguments with `r.Argument(call, i)`
+using a zero-based index. A missing argument fails the rule.
+`StringValue` accepts named constants and constant expressions. Its policy
+covers `snib.NotConstant`. Use `snib.AcceptUse(reason)` where the rule
+allows the use. Neither policy can suppress `snib.StringUnresolved`.
+
+| Removed resolution detail | Replacement |
+|---|---|
+| `Resolution.Kind`, `ResolutionKind`, its `String` method, `Resolved`, `NotAReference`, `Unresolved` | Check `res.IsResolved()`, `res.IsNotReference()` or `res.IsUnresolved()`. The fixture outcome `snibtest.Unresolved` remains public. |
+| `Resolution.NotRef`, `NotRefKind`, its `String` method, `NotRefBuiltin`, `NotRefDynamicCall` | `name, ok := res.Builtin()` or `res.IsDynamicCall()` |
+| `NotRefOther`, `NotRefConversion`, `NotRefLocal` | `res.IsNotReference()` groups these cases. Use typed syntax if the distinction matters. |
+| `Resolution.ObjKind` | Use `ref.ObjKind` in a reference query |
+| `Resolution.Reason`, `Resolution.Detail`, `Resolution.Pos` | Inspect `result.Unresolved` for each finding's `Reason`, `Message`, `File` and `Line`. For the expression position use `expr.Pos()`. |
+
+### Read inputs through the rule
+
+| Removed access | Replacement |
+|---|---|
+| `Corpus.Layout()` | Retain the layout passed to `snib.Load(root, layout)` |
+| `GoCorpus.File`, `GoCorpus.Decl` | `r.GoFile(rel)` and `r.Declaration(dir, name)` require the input |
+| `GoCorpus.HasDecl`, `GoCorpus.HasFunc` | Declare `snib.Decl(dir, name)` or `snib.Func(dir, name)` in `Anchors` |
+| `GoFile.ImportPath` | Use `id, ok := r.Qualified(f, expr)` and read `id.Pkg` for a resolved qualified name |
+| `GoFile.Path`, `TreeFile.Path` | Use `f.Rel` within the module or selected tree, respectively |
+| `Program.PackageForFile` | Use `r.TypedPackage(f.Dir)` for production packages. Use resolution queries for test files. |
+| `Program.TypeErrors`, `TypedPackage.TypeErrors` | Read `result.Err` and `result.Unresolved` after evaluation |
+| `Corpus.FileCoverage`, `GoCorpus.FileCoverage`, `GoFile.Coverage`, `FileCoverage` and its `String` method | Issue the query directly and check `result.Failed()`. File coverage is internal. |
+
+The file classifications `CoverageTypedUpFront`, `CoverageTypedOnDemand`,
+`CoverageBuildConstraint`, `CoverageExcludedLayout` and `CoverageNotListed`
+are private. No public classification replaces them.
+
+### Repair fixtures and enroll families
 
 `RefsTo` and `PackageRefs` fail for missing targets under the main module’s Go roots. Declare each target in fixtures and use the declaring receiver for promoted methods. Inspect `Result.TargetFailures` for the rule, identity and reason. Tests can assert `snibtest.UndeclaredTarget`, `snibtest.UnknownTarget` or `snibtest.PromotedTarget`.
-
-### Offline fixtures
 
 `LoadFixture` and `snibtest.Fixture` now load offline with an empty module
 cache and the local toolchain, overriding proxy settings in `Layout.GoEnv`.
@@ -34,22 +82,18 @@ Use `errors.As` with `*snib.FixtureImportError` to read the missing import's
 `ImportPath`. A fixture that requires a newer Go version fails with the
 toolchain error. Run it with a sufficiently recent Go installation.
 
-### Fixture coverage
+Pass `""` as the module header to `snibtest.Fixture` in place of
+`snibtest.DefaultModule`. Use a local replacement for every dependency
+the fixture needs to load.
 
-- Enroll complete families with `os.Exit(snibtest.Run(m, family))` in TestMain.
-  Select rules with `snibtest.Rule(t, family, name)` or `family.Rule(name)`.
-  Use keyed struct literals for `Invariant` and `Result`. Evaluations carry
-  `Result.Family` and `Result.Rule`, and `Finding.ViolationRule()` identifies
-  an unchanged violation site.
-- Add `snibtest.ExpectSite(t, res.Violations, file, line, key)` or
-  `ExpectSites` to count-only fixtures. For data violations, use
-  `r.ReportInput(snib.InputSite{File: file, Line: line, Key: key}, format, args...)`.
-
-### Argument rules
-
-- Replace `value, ok := r.ConstString(f, expr)` with `value, status := r.StringValue(f, expr, snib.ReportUse("use a constant string"))`. Replace `ok` with `status == snib.StringConstant`. A `snib.StringUnresolved` result fails the rule. For `snib.NotConstant`, choose `snib.AcceptUse(reason)` if the rule permits dynamic values.
-- Replace a call-only filter inside `RefsTo` with `r.CallsTo(f, node, snib.ReportUse("call directly"), visit, targets...)`. The visitor takes `(*ast.CallExpr, snib.Identity)`. Use `snib.AcceptUse(reason)` to allow value references.
-- Replace unchecked `call.Args[i]` with `r.Argument(call, i)` to fail the rule if the argument is missing.
+Select the production rule with `snibtest.Rule(t, family, name)` or
+`rule, ok := family.Rule(name)`. For each rule, assert the violation
+and use `snibtest.ExpectSite(t, result.Violations, file, line, key)`
+or `snibtest.ExpectSites` on the actual findings. Pair it with a passing
+control. `finding.ViolationRule()` identifies the rule behind an unchanged
+violation. Enroll a complete family with
+`os.Exit(snibtest.Run(m, family))` in `TestMain`. Run the full package
+without filters to check coverage.
 
 ## v0.2.0
 

@@ -1,8 +1,8 @@
 // Package snib evaluates cross-tree repository invariants over one fail-closed
 // corpus per test binary. An invariant fails when it finds a violation, when a
 // reference cannot be resolved from evidence, when an anchor it names is
-// missing, when an exemption it declares matches nothing, and when a load error
-// or empty selection ends the check.
+// missing, when an exemption it declares matches nothing, when a target
+// cannot be established, or when a load error or empty selection ends the check.
 package snib
 
 import (

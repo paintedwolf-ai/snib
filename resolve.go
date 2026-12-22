@@ -312,7 +312,10 @@ func (r Resolution) IsNotReference() bool { return r.kind == notAReference }
 
 // Builtin returns the predeclared function name when resolution proves it.
 func (r Resolution) Builtin() (name string, ok bool) {
-	return r.builtin, r.IsNotReference() && r.notRef == notRefBuiltin
+	if !r.IsNotReference() || r.notRef != notRefBuiltin {
+		return "", false
+	}
+	return r.builtin, true
 }
 
 // IsDynamicCall reports whether r is a call through a function value (variable,
