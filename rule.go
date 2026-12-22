@@ -102,6 +102,7 @@ func (f Finding) String() string {
 
 // Result is what one evaluation found.
 type Result struct {
+	TargetFailures []TargetFailure
 	// Family is empty for a rule selected without Family.Rule.
 	Family          string
 	Rule            string
@@ -115,7 +116,7 @@ type Result struct {
 
 // Failed reports whether the invariant failed for any reason.
 func (r Result) Failed() bool {
-	return r.Err != nil || len(r.Violations)+len(r.Unresolved)+len(r.MissingAnchors)+len(r.StaleExemptions) > 0
+	return r.Err != nil || len(r.TargetFailures)+len(r.Violations)+len(r.Unresolved)+len(r.MissingAnchors)+len(r.StaleExemptions) > 0
 }
 
 // String renders the result for a test failure.
@@ -145,6 +146,11 @@ func (r Result) String() string {
 		}
 		section(title, strs)
 	}
+	var targets []string
+	for _, failure := range r.TargetFailures {
+		targets = append(targets, failure.String())
+	}
+	section("invalid targets", targets)
 	findings("violations", r.Violations)
 	findings("unresolved references", r.Unresolved)
 	section("anchors not found", r.MissingAnchors)
@@ -159,6 +165,8 @@ type unresolvedKey struct {
 
 // Run is the state of one invariant evaluation.
 type Run struct {
+	targets        map[Identity]TargetFailure
+	targetFailures []TargetFailure
 	*Corpus
 	rule           *Invariant
 	partName       string
@@ -213,6 +221,7 @@ func Evaluate(c *Corpus, rule Invariant) (res Result) {
 		return res
 	}
 	defer func() {
+		res.TargetFailures = run.targetFailures
 		if p := recover(); p != nil {
 			failure, ok := p.(abort)
 			if !ok {

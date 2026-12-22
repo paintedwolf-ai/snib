@@ -2,6 +2,10 @@
 
 ## v0.3.0
 
+### Reference targets
+
+`RefsTo` and `PackageRefs` fail for missing targets under the main module’s Go roots. Declare each target in fixtures and use the declaring receiver for promoted methods. Inspect `Result.TargetFailures` for the rule, identity and reason. Tests can assert `snibtest.UndeclaredTarget`, `snibtest.UnknownTarget` or `snibtest.PromotedTarget`.
+
 ### Offline fixtures
 
 `LoadFixture` and `snibtest.Fixture` now load offline with an empty module

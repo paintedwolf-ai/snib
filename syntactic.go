@@ -509,7 +509,7 @@ func (f *GoFile) lookupPackageDecls(name string) ([]declEntry, string, bool) {
 		return nil, "", false
 	}
 	if f.IsTest {
-		testEntries := f.corpus.testDecls[f.Pkg+"\x00"+f.PkgName+"."+name]
+		testEntries := f.corpus.testDecls[f.testDeclPrefix()+name]
 		if strings.HasSuffix(f.PkgName, "_test") {
 			if len(testEntries) > 0 {
 				return testEntries, f.ownPkgPath(), true
@@ -561,3 +561,5 @@ func isPredeclaredType(name string) bool {
 	}
 	return false
 }
+
+func (f *GoFile) testDeclPrefix() string { return f.Pkg + "\x00" + f.PkgName + "." }

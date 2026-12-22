@@ -106,6 +106,9 @@ const (
 	MissesAnchor
 	StaleExemption
 	Fails
+	UndeclaredTarget
+	UnknownTarget
+	PromotedTarget
 )
 
 func (o Outcome) String() string {
@@ -116,6 +119,7 @@ func (o Outcome) String() string {
 		"misses an anchor",
 		"has a stale exemption",
 		"fails to load",
+		"targets an undeclared object", "targets an uncertain declaration", "targets a promoted method",
 	}[o]
 }
 
@@ -129,6 +133,25 @@ func Expect(t *testing.T, res snib.Result, want Outcome, count int) {
 		got = Fails
 	case len(res.MissingAnchors) > 0:
 		got = MissesAnchor
+	case len(res.TargetFailures) > 0:
+		for _, f := range res.TargetFailures {
+			switch f.Reason {
+			case snib.TargetUndeclared:
+				got = UndeclaredTarget
+			case snib.TargetUnknown:
+				got = UnknownTarget
+			case snib.TargetPromoted:
+				got = PromotedTarget
+			default:
+				t.Fatalf("unknown target failure: %v", f)
+			}
+			if got != want {
+				t.Fatalf("rule %s, want it to %s: %s", got, want, res)
+			}
+		}
+		if count > 0 && len(res.TargetFailures) != count {
+			t.Fatalf("%d target failures, want %d: %s", len(res.TargetFailures), count, res)
+		}
 	case len(res.StaleExemptions) > 0:
 		got = StaleExemption
 	case len(res.Unresolved) > 0:
