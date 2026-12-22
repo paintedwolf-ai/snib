@@ -144,7 +144,8 @@ type Identity struct {
 }
 
 // Is reports whether id is a package-level declaration named name in pkg.
-// It never matches a method, including methods on unnamed interfaces.
+// It ignores Kind apart from methods (which lets C.name match without a kind)
+// and never matches a method.
 func (id Identity) Is(pkg, name string) bool {
 	return id.Kind != ObjMethod && id.Recv == "" && id.Pkg == pkg && id.Name == name
 }
@@ -157,12 +158,6 @@ func (id Identity) IsMethod(pkg, recv, name string) bool {
 // String renders id as "pkg.Name" or "(pkg.Recv).Name".
 func (id Identity) String() string {
 	if id.Kind == ObjMethod {
-		if id.Recv == "" {
-			if id.Pkg == "" {
-				return "<interface>." + id.Name
-			}
-			return "(" + id.Pkg + ".<interface>)." + id.Name
-		}
 		if id.Pkg == "" {
 			return "(" + id.Recv + ")." + id.Name
 		}
@@ -175,8 +170,9 @@ func (id Identity) String() string {
 }
 
 // IdentityOf converts a package-level declaration or method types.Object to its
-// canonical Identity. Locals, parameters, results, and struct fields have no
-// Identity and return (Identity{}, false).
+// canonical Identity. Locals, parameters, results, struct fields, and methods
+// on receivers with no package-level name (unnamed interfaces or function-local
+// types) have no Identity and return (Identity{}, false).
 func IdentityOf(obj types.Object) (Identity, bool) {
 	if obj == nil {
 		return Identity{}, false
@@ -189,9 +185,13 @@ func IdentityOf(obj types.Object) (Identity, bool) {
 	case *types.Func:
 		sig, _ := o.Type().(*types.Signature)
 		if sig != nil && sig.Recv() != nil {
+			recv, ok := receiverTypeName(sig.Recv().Type())
+			if !ok {
+				return Identity{}, false
+			}
 			return Identity{
 				Pkg:  pkgPath,
-				Recv: receiverTypeName(sig.Recv().Type()),
+				Recv: recv,
 				Name: o.Name(),
 				Kind: ObjMethod,
 			}, true
@@ -245,20 +245,20 @@ func isPackageScope(obj types.Object) bool {
 	return obj.Parent() == p.Scope()
 }
 
-func receiverTypeName(t types.Type) string {
+func receiverTypeName(t types.Type) (string, bool) {
+	t = types.Unalias(t)
 	if ptr, ok := t.(*types.Pointer); ok {
-		t = ptr.Elem()
+		t = types.Unalias(ptr.Elem())
 	}
-	switch rt := t.(type) {
-	case *types.Named:
-		return rt.Obj().Name()
-	case *types.Alias:
-		return rt.Obj().Name()
-	default:
-		// Unnamed interface or other unnamed type: Recv stays empty; Kind == ObjMethod
-		// distinguishes it from package-level functions.
-		return ""
+	named, ok := t.(*types.Named)
+	if !ok {
+		return "", false
 	}
+	obj := named.Obj()
+	if obj == nil || !isPackageScope(obj) {
+		return "", false
+	}
+	return obj.Name(), true
 }
 
 // Resolution is the three-state result of resolving a reference.
@@ -301,7 +301,7 @@ func (r Resolution) String() string {
 type FileCoverage uint8
 
 const (
-	CoverageTyped FileCoverage = iota
+	CoverageTyped FileCoverage = iota + 1
 	CoverageBuildConstraint
 	CoverageExcludedLayout
 	CoverageNotListed
