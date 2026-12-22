@@ -861,6 +861,18 @@ func run(f *os.File, err error) {
 			target:      snib.Identity{Pkg: "os", Recv: "type", Name: "Sync"},
 			wantContain: "Recv",
 		},
+		"receiver without package": {
+			target:      snib.Identity{Recv: "File", Name: "Sync"},
+			wantContain: "Recv without Pkg",
+		},
+		"package-level init": {
+			target:      snib.Identity{Pkg: "os", Name: "init"},
+			wantContain: "init",
+		},
+		"blank identifier": {
+			target:      snib.Identity{Pkg: "os", Name: "_"},
+			wantContain: "Name",
+		},
 	}
 
 	for name, tc := range invalidCases {

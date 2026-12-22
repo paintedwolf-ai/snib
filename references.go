@@ -134,14 +134,20 @@ func (r *Run) RefsTo(f *GoFile, node ast.Node, visit func(Reference), targets ..
 	hasMethod := make(map[string]bool, len(targets))
 	pkgTargets := make(map[string]map[string]bool, len(targets))
 	for _, t := range targets {
-		if t.Name == "" || !token.IsIdentifier(t.Name) || token.IsKeyword(t.Name) {
-			r.Fatalf("RefsTo: target %v has invalid Name %q (must be a plain Go identifier)", t, t.Name)
+		if t.Name == "" || t.Name == "_" || !token.IsIdentifier(t.Name) || token.IsKeyword(t.Name) {
+			r.Fatalf("RefsTo: target %v has invalid Name %q (must be a non-blank plain Go identifier)", t, t.Name)
 		}
-		if t.Recv != "" && (!token.IsIdentifier(t.Recv) || token.IsKeyword(t.Recv)) {
-			r.Fatalf("RefsTo: target %v has invalid Recv %q (must be a plain Go identifier)", t, t.Recv)
+		if t.Recv != "" && (t.Recv == "_" || !token.IsIdentifier(t.Recv) || token.IsKeyword(t.Recv)) {
+			r.Fatalf("RefsTo: target %v has invalid Recv %q (must be a non-blank plain Go identifier)", t, t.Recv)
 		}
 		if t.Pkg == "" && t.Recv == "" {
 			r.Fatalf("RefsTo: target %v has neither Pkg nor Recv (builtins have no identity)", t)
+		}
+		if t.Pkg == "" && t.Recv != "" && (t.Recv != "error" || t.Name != "Error") {
+			r.Fatalf("RefsTo: target %v has Recv without Pkg (only (error).Error has no package)", t)
+		}
+		if t.Recv == "" && t.Name == "init" {
+			r.Fatalf("RefsTo: target %v names a package-level init function (init has no identity)", t)
 		}
 		targetSet[t] = true
 		wantName[t.Name] = true
