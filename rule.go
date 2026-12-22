@@ -37,6 +37,8 @@ func (f Family) Rule(name string) (Invariant, bool) {
 type Invariant struct {
 	family string
 	Name   string
+	// Claim states the repository property and why it matters.
+	Claim string
 	// Anchors must resolve in the corpus, so a rename cannot silence the invariant.
 	Anchors []Anchor
 	// Exempt entries are consumed by Run.Exempt; one never consumed fails.
@@ -106,6 +108,7 @@ type Result struct {
 	// Family is empty for a rule selected without Family.Rule.
 	Family          string
 	Rule            string
+	Claim           string
 	Violations      []Finding
 	Unresolved      []Finding
 	MissingAnchors  []string
@@ -122,6 +125,9 @@ func (r Result) Failed() bool {
 // String renders the result for a test failure.
 func (r Result) String() string {
 	var b strings.Builder
+	if r.Failed() && r.Claim != "" {
+		fmt.Fprintln(&b, r.Claim)
+	}
 	if r.Err != nil {
 		fmt.Fprintf(&b, "error: %v\n", r.Err)
 	}
@@ -184,7 +190,7 @@ func (a abort) Error() string { return a.err.Error() }
 // Evaluate checks one invariant against c.
 func Evaluate(c *Corpus, rule Invariant) (res Result) {
 	defer func() {
-		res.Family, res.Rule = rule.family, rule.Name
+		res.Family, res.Rule, res.Claim = rule.family, rule.Name, rule.Claim
 		if rule.family != "" {
 			for i := range res.Violations {
 				f := &res.Violations[i]
@@ -192,6 +198,9 @@ func Evaluate(c *Corpus, rule Invariant) (res Result) {
 			}
 		}
 	}()
+	if strings.TrimSpace(rule.Claim) == "" {
+		return Result{Err: fmt.Errorf("rule %s needs a claim", rule.Name)}
+	}
 	if rule.Check == nil {
 		return Result{Err: fmt.Errorf("rule %s has no check", rule.Name)}
 	}

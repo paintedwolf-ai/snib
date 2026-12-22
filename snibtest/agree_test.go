@@ -11,6 +11,7 @@ import (
 
 var enums = snib.Family{Name: "agreement", Invariants: []snib.Invariant{{
 	Name:    "enum",
+	Claim:   "Go and TypeScript expose the same values so each side can read the other.",
 	Anchors: []snib.Anchor{snib.GoPath("values.go"), snib.File("values.ts")},
 	Check: func(r *snib.Run) {
 		f := r.GoFile("values.go")
@@ -60,7 +61,7 @@ func TestStrategyAgreement(t *testing.T) {
 			"strategies.go": "package choices\nconst Native = \"native\"\nconst Manual = \"manual\"\nvar rationale = map[string]string{" + entries + "}",
 		})
 		rule := snib.Invariant{
-			Name: "strategies", Anchors: []snib.Anchor{snib.GoPath("strategies.go")},
+			Name: "strategies", Claim: "Documentation lists each supported strategy so users can discover every option.", Anchors: []snib.Anchor{snib.GoPath("strategies.go")},
 			Check: func(r *snib.Run) {
 				decls := r.GoFile("strategies.go").Syntax().Decls
 				native := snib.GoItem("native", decls[0].Pos())
@@ -109,7 +110,7 @@ func TestAgreementInputs(t *testing.T) {
 		{snib.Side{Name: "declared", Items: []snib.Item{snib.InputItem(snib.InputSite{File: "../x", Key: "alpha"})}}, got, Fails},
 	} {
 		res := snib.Evaluate(c, snib.Invariant{
-			Name: "agreement", Anchors: []snib.Anchor{snib.File("entries")},
+			Name: "agreement", Claim: "Registration matches declarations so no entry goes unused.", Anchors: []snib.Anchor{snib.File("entries")},
 			Check: func(r *snib.Run) { r.Agree(tc.left, tc.right) },
 		})
 		Expect(t, res, tc.want, 1)

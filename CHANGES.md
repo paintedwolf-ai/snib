@@ -2,6 +2,9 @@
 
 ## v0.3.0
 
+- Add a claim to each invariant, including test rules. For example, write
+  `Claim: "Only the entry point may exit the process so callers can finish cleanup.",`
+  beside `Name`. Evaluation rejects blank claims. Failures print `Result.Claim`.
 - Replace `r.Diff(label, want, got)` with
   `r.Agree(snib.Side{Name: "wanted", Items: want}, snib.Side{Name: "actual", Items: got})`.
   Supply a `snib.GoItem(key, pos)` or `snib.InputItem(site)` for each entry.

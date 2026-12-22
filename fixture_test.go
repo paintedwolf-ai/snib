@@ -56,7 +56,7 @@ func TestFixtureDependencies(t *testing.T) {
 			}
 			c := snibtest.Fixture(t, layout, mod, files)
 			defer c.Close()
-			res := snib.Evaluate(c, snib.Invariant{Name: "find", Anchors: []snib.Anchor{snib.File(tc.file)}, Check: func(r *snib.Run) {
+			res := snib.Evaluate(c, snib.Invariant{Name: "find", Claim: "A declared dependency must resolve offline so fixture results cannot depend on the network.", Anchors: []snib.Anchor{snib.File(tc.file)}, Check: func(r *snib.Run) {
 				c.Types()
 				for _, f := range r.GoFiles(snib.AnyGo, "a") {
 					r.RefsTo(f, f.Syntax(), func(ref snib.Reference) {

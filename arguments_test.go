@@ -56,7 +56,7 @@ func check(runtime string) {
 						status snib.StringStatus
 					}
 					var got []answer
-					rule := snib.Invariant{Name: "keys", Anchors: []snib.Anchor{snib.Package("probe")}, Check: func(r *snib.Run) {
+					rule := snib.Invariant{Name: "keys", Claim: "Environment reads must use approved keys so configuration stays explicit.", Anchors: []snib.Anchor{snib.Package("probe")}, Check: func(r *snib.Run) {
 						for _, f := range r.GoFiles(snib.AnyGo, "probe") {
 							values := snib.AcceptUse("Only direct reads name a key here")
 							dynamic := snib.AcceptUse("Dynamic keys are selected by the caller")
@@ -114,7 +114,7 @@ func TestUsePolicy(t *testing.T) {
 	accept := snib.AcceptUse("only direct constants are restricted")
 	report := snib.ReportUse("must be a direct constant")
 	for _, index := range []int{-1, 1} {
-		res := snib.Evaluate(corpus, snib.Invariant{Name: "index", Anchors: []snib.Anchor{snib.File(file)}, Check: func(r *snib.Run) {
+		res := snib.Evaluate(corpus, snib.Invariant{Name: "index", Claim: "Environment reads must use approved keys so configuration stays explicit.", Anchors: []snib.Anchor{snib.File(file)}, Check: func(r *snib.Run) {
 			for _, f := range r.GoFiles(snib.AnyGo, "probe") {
 				r.CallsTo(f, f.Syntax(), report, func(c *ast.CallExpr, _ snib.Identity) {
 					r.Argument(c, index)
@@ -136,7 +136,7 @@ func TestUsePolicy(t *testing.T) {
 		{"blank message", accept, snib.ReportUse(""), snibtest.Fails},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			res := snib.Evaluate(corpus, snib.Invariant{Name: "policy", Anchors: []snib.Anchor{snib.File(file)}, Check: func(r *snib.Run) {
+			res := snib.Evaluate(corpus, snib.Invariant{Name: "policy", Claim: "Environment reads must use approved keys so configuration stays explicit.", Anchors: []snib.Anchor{snib.File(file)}, Check: func(r *snib.Run) {
 				for _, f := range r.GoFiles(snib.AnyGo, "probe") {
 					r.CallsTo(f, f.Syntax(), tc.values, func(c *ast.CallExpr, _ snib.Identity) {
 						r.StringValue(f, r.Argument(c, 0), tc.dynamic)

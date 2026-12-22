@@ -420,6 +420,7 @@ func use(t time.Time) {
 	runRefsTo := func(target Identity) Result {
 		return Evaluate(corpus, Invariant{
 			Name:    "refs-to-" + target.String(),
+			Claim:   "Unchecked files must preserve binding identity so shadowed names cannot pass silently.",
 			Anchors: []Anchor{Package("internal/app")},
 			Check: func(r *Run) {
 				f := r.GoFile("test/app/app.go")
@@ -628,6 +629,7 @@ func TestGoListFailureAbortsFailClosed(t *testing.T) {
 		defer corpus.Close()
 		res := Evaluate(corpus, Invariant{
 			Name:    "broken-go-list-import",
+			Claim:   "Unchecked files must preserve binding identity so shadowed names cannot pass silently.",
 			Anchors: []Anchor{Package("internal/app")},
 			Check: func(r *Run) {
 				f := r.GoFile("internal/app/app.go")
@@ -644,6 +646,7 @@ func TestGoListFailureAbortsFailClosed(t *testing.T) {
 		defer corpus.Close()
 		res := Evaluate(corpus, Invariant{
 			Name:    "broken-go-list-coverage",
+			Claim:   "Unchecked files must preserve binding identity so shadowed names cannot pass silently.",
 			Anchors: []Anchor{Package("internal/app")},
 			Check: func(r *Run) {
 				f := r.GoFile("internal/app/app.go")

@@ -2,13 +2,46 @@
 
 `snib` is a small Go library for cross-tree repository invariants: table rows evaluated over one fail-closed corpus per test binary.
 
+## When to write a rule
+
+A rule states a general fact about how a repository is built. Write that fact and why it matters in `Invariant.Claim`. Evaluation rejects a missing or blank claim, including in fixtures. Every failure shows the claim.
+
+1. If a type or package visibility can enforce the boundary, use it.
+2. For a general Go mistake, use a linter.
+3. For a function's behavior or a product outcome, write a unit or behavior test.
+4. If only specific places may use a target, report each reference by site and name the allowed sites in `Exempt` with reasons. An unused permission fails the rule.
+5. If two sources must match, use `r.Agree` to compare keyed entries and report differences at the source.
+6. For another repository property, write a custom `Check` and explain in review why the other approaches do not fit.
+
+```go
+exitBoundary := snib.Invariant{
+	Name:    "exit-at-entry",
+	Claim:   "Only the entry point may exit the process so callers can finish cleanup.",
+	Anchors: []snib.Anchor{snib.Func("cmd/app", "main")},
+	Exempt: []snib.Exemption{
+		{Key: "cmd/app/main.go:main", Reason: "The entry point translates the final result into an exit status."},
+	},
+	Check: func(r *snib.Run) {
+		for _, f := range r.GoFiles(snib.Production, ".") {
+			r.RefsTo(f, f.Syntax(), func(ref snib.Reference) {
+				r.ReportAt(ref.Pos, f.Site(ref.Pos), "return an error to the entry point")
+			}, snib.Identity{Pkg: "os", Name: "Exit"})
+		}
+	},
+}
+```
+
+## What snib does not do
+
+Write rules in Go. snib provides no YAML or query language, rule packs, warnings, severities, baselines or analytics. A consumer that needs another language supplies its parser through `Part`.
+
 ## Six ways an invariant fails
 
 1. **Violation.** The check reports one or more violations (`r.Report`, `r.ReportAt`, or `r.ReportInput`) that are not exempted.
 2. **Unresolved reference.** Resolution cannot establish what a reference refers to from evidence. `Exempt` never hides an unresolved site. A check that reads `TypedPackage.Info` directly gets no such protection.
 3. **Missing anchor.** An anchor declared on the invariant (`File`, `Dir`, `GoPath`, `Package`, `Decl`, `Func`, `Named`, or `AnchorFunc`) cannot be found in the corpus, so renaming what an invariant guards cannot silence it.
 4. **Stale exemption.** A declared `Exemption` is never consumed by `r.Exempt(key)` during evaluation.
-5. **Load error or empty selection.** Reading a file, parsing or type-checking the Go corpus, loading a memoized `Part` or `RunPart`, or selecting files/packages/declarations fails or matches nothing.
+5. **Usage error, load error or empty selection.** An invalid rule fails before its check runs. Reading a file, parsing or type-checking the Go corpus, loading a memoized `Part` or `RunPart`, or selecting files/packages/declarations fails or matches nothing.
 6. **Invalid target.** A query names a missing, indeterminate or promoted target under a main-module Go root. See `Result.TargetFailures`.
 
 ## Resolving references

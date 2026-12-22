@@ -81,6 +81,7 @@ func TestClean(t *testing.T) {
 		var gotRefs []Reference
 		res := Evaluate(corpus, Invariant{
 			Name:    "refs-to-clean-test",
+			Claim:   "Unrelated test code cannot require type information for a targeted check.",
 			Anchors: []Anchor{Func("internal/a", "Ok")},
 			Check: func(r *Run) {
 				f := r.GoFile("internal/a/a_test.go")

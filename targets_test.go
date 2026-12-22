@@ -54,7 +54,7 @@ func use(o Outer, f Other, r Reader) {
 		t.Run(target.String(), func(t *testing.T) {
 			var lines []int
 			res := snib.Evaluate(c, snib.Invariant{
-				Name: "check-target", Anchors: []snib.Anchor{snib.Func("internal/a", "Run")},
+				Name: "check-target", Claim: "Each local target must name a declaration so a typo cannot disable the rule.", Anchors: []snib.Anchor{snib.Func("internal/a", "Run")},
 				Check: func(r *snib.Run) {
 					f := r.GoFile("internal/a/a.go")
 					r.RefsTo(f, f.Syntax(), func(ref snib.Reference) { lines = append(lines, r.Go().Fset.Position(ref.Pos).Line) }, target, target)
@@ -103,7 +103,7 @@ func TestTargetQueriesWithoutWalk(t *testing.T) {
 	const missing = "example.com/fixture/gone"
 	for _, name := range []string{"none", "package", "reference", "shared", "replayed"} {
 		t.Run(name, func(t *testing.T) {
-			rule := snib.Invariant{Name: name, Anchors: []snib.Anchor{snib.Package("a")}, Check: func(r *snib.Run) {
+			rule := snib.Invariant{Name: name, Claim: "Targets must be declared even without a walk so empty input cannot hide a typo.", Anchors: []snib.Anchor{snib.Package("a")}, Check: func(r *snib.Run) {
 				switch name {
 				case "package":
 					r.PackageRefs(nil, nil, missing, nil)
@@ -142,7 +142,7 @@ func TestTargetTestPackages(t *testing.T) {
 	} {
 		for _, suffix := range []string{"", "_test"} {
 			target := snib.Identity{Pkg: "example.com/fixture/a" + suffix, Name: tc.name}
-			res := snib.Evaluate(c, snib.Invariant{Name: "test-helper", Anchors: []snib.Anchor{snib.Package("a")}, Check: func(r *snib.Run) {
+			res := snib.Evaluate(c, snib.Invariant{Name: "test-helper", Claim: "Test helpers need declared targets so references in tests remain visible.", Anchors: []snib.Anchor{snib.Package("a")}, Check: func(r *snib.Run) {
 				f := r.GoFile(tc.file)
 				r.RefsTo(f, f.Syntax(), func(ref snib.Reference) { r.ReportAt(ref.Pos, f.Site(ref.Pos), "test helper") }, target)
 			}})

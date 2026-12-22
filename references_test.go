@@ -94,6 +94,7 @@ func TestProbeShapesOnReferences(t *testing.T) {
 					var gotUses []snib.RefUse
 					rule := snib.Invariant{
 						Name:    "probe-refs-" + mode,
+						Claim:   "Every targeted use must resolve so forbidden calls and values are visible.",
 						Anchors: []snib.Anchor{snib.Package("internal/a")},
 						Check: func(r *snib.Run) {
 							for _, f := range r.GoFiles(snib.Production, "internal/a") {
@@ -184,6 +185,7 @@ func run() {
 		var got []seenRef
 		rule := snib.Invariant{
 			Name:    "refs-to-kinds",
+			Claim:   "Every targeted use must resolve so forbidden calls and values are visible.",
 			Anchors: []snib.Anchor{snib.Func("internal/use", "run")},
 			Check: func(r *snib.Run) {
 				f := r.GoFile("internal/use/use.go")
@@ -220,6 +222,7 @@ func run() {
 	t.Run("empty target list aborts", func(t *testing.T) {
 		rule := snib.Invariant{
 			Name:    "empty-targets",
+			Claim:   "Every targeted use must resolve so forbidden calls and values are visible.",
 			Anchors: []snib.Anchor{snib.Func("internal/use", "run")},
 			Check: func(r *snib.Run) {
 				f := r.GoFile("internal/use/use.go")
@@ -232,6 +235,7 @@ func run() {
 	t.Run("target with empty name aborts", func(t *testing.T) {
 		rule := snib.Invariant{
 			Name:    "empty-target-name",
+			Claim:   "Every targeted use must resolve so forbidden calls and values are visible.",
 			Anchors: []snib.Anchor{snib.Func("internal/use", "run")},
 			Check: func(r *snib.Run) {
 				f := r.GoFile("internal/use/use.go")
@@ -270,6 +274,7 @@ func use() {
 	t.Run("unrelated cgo error does not fail rule asking for os.Exit", func(t *testing.T) {
 		rule := snib.Invariant{
 			Name:    "cgo-no-exit",
+			Claim:   "Every targeted use must resolve so forbidden calls and values are visible.",
 			Anchors: []snib.Anchor{snib.Func("internal/cgoerr", "use")},
 			Check: func(r *snib.Run) {
 				f := r.GoFile("internal/cgoerr/c.go")
@@ -284,6 +289,7 @@ func use() {
 	t.Run("cgo error with matching name fails as unresolved", func(t *testing.T) {
 		rule := snib.Invariant{
 			Name:    "cgo-matching-name",
+			Claim:   "Every targeted use must resolve so forbidden calls and values are visible.",
 			Anchors: []snib.Anchor{snib.Func("internal/cgoerr", "use")},
 			Check: func(r *snib.Run) {
 				f := r.GoFile("internal/cgoerr/c.go")
@@ -331,6 +337,7 @@ func TestClean(t *testing.T) {
 
 		rule := snib.Invariant{
 			Name:    "test-no-exit",
+			Claim:   "Every targeted use must resolve so forbidden calls and values are visible.",
 			Anchors: []snib.Anchor{snib.Func("internal/a", "Ok")},
 			Check: func(r *snib.Run) {
 				f := r.GoFile("internal/a/a_test.go")
@@ -373,6 +380,7 @@ func TestShadowed(t *testing.T) {
 
 		rule := snib.Invariant{
 			Name:    "test-shadowed-exit",
+			Claim:   "Every targeted use must resolve so forbidden calls and values are visible.",
 			Anchors: []snib.Anchor{snib.Func("internal/a", "Ok")},
 			Check: func(r *snib.Run) {
 				f := r.GoFile("internal/a/a_test.go")
@@ -410,6 +418,7 @@ func TestSync(t *testing.T) {
 		fileSync := snib.Identity{Pkg: "os", Recv: "File", Name: "Sync"}
 		rule := snib.Invariant{
 			Name:    "test-file-sync",
+			Claim:   "Every targeted use must resolve so forbidden calls and values are visible.",
 			Anchors: []snib.Anchor{snib.Func("internal/a", "Ok")},
 			Check: func(r *snib.Run) {
 				f := r.GoFile("internal/a/a_test.go")
@@ -450,6 +459,7 @@ func shadowed() {
 
 		rule := snib.Invariant{
 			Name:    "excluded-shadowed",
+			Claim:   "Every targeted use must resolve so forbidden calls and values are visible.",
 			Anchors: []snib.Anchor{snib.Func("internal/a", "Ok")},
 			Exempt:  []snib.Exemption{{Key: "test/ex/ex.go:shadowed", Reason: "must not hide unresolved"}},
 			Check: func(r *snib.Run) {
@@ -526,6 +536,7 @@ func useCgo() {
 	t.Run("empty pkg aborts", func(t *testing.T) {
 		rule := snib.Invariant{
 			Name:    "empty-pkg",
+			Claim:   "Every targeted use must resolve so forbidden calls and values are visible.",
 			Anchors: []snib.Anchor{snib.Package("internal/a")},
 			Check: func(r *snib.Run) {
 				f := r.GoFile("internal/a/a.go")
@@ -544,6 +555,7 @@ func useCgo() {
 
 		rule := snib.Invariant{
 			Name:    "pkg-refs-skip-untyped",
+			Claim:   "Every targeted use must resolve so forbidden calls and values are visible.",
 			Anchors: []snib.Anchor{snib.Func("internal/a", "Ok")},
 			Check: func(r *snib.Run) {
 				f := r.GoFile("internal/a/a_test.go")
@@ -562,6 +574,7 @@ func useCgo() {
 		var got []snib.Identity
 		rule := snib.Invariant{
 			Name:    "pkg-refs-os",
+			Claim:   "Every targeted use must resolve so forbidden calls and values are visible.",
 			Anchors: []snib.Anchor{snib.Package("internal/a")},
 			Check: func(r *snib.Run) {
 				for _, f := range r.GoFiles(snib.Production, "internal/a") {
@@ -587,6 +600,7 @@ func useCgo() {
 	t.Run("cgo file importing os ignores unrelated v.G() error", func(t *testing.T) {
 		rule := snib.Invariant{
 			Name:    "pkg-refs-cgo",
+			Claim:   "Every targeted use must resolve so forbidden calls and values are visible.",
 			Anchors: []snib.Anchor{snib.Func("internal/cgo", "useCgo")},
 			Check: func(r *snib.Run) {
 				f := r.GoFile("internal/cgo/c.go")
@@ -664,6 +678,7 @@ func shadowed() {
 
 		rule := snib.Invariant{
 			Name:    "helpers-typed",
+			Claim:   "Every targeted use must resolve so forbidden calls and values are visible.",
 			Anchors: []snib.Anchor{snib.Func("internal/app", "use")},
 			Check: func(r *snib.Run) {
 				f := r.GoFile("internal/app/app.go")
@@ -738,6 +753,7 @@ func shadowed() {
 			t.Run(helper, func(t *testing.T) {
 				rule := snib.Invariant{
 					Name:    "helper-unresolved-" + helper,
+					Claim:   "Every targeted use must resolve so forbidden calls and values are visible.",
 					Anchors: []snib.Anchor{snib.Func("internal/app", "use")},
 					Check: func(r *snib.Run) {
 						f := r.GoFile("test/ex/ex.go")
@@ -792,6 +808,7 @@ func run(b B) {
 	var refs []snib.Reference
 	rule := snib.Invariant{
 		Name:    "no-double-visit",
+		Claim:   "Every targeted use must resolve so forbidden calls and values are visible.",
 		Anchors: []snib.Anchor{snib.Func("internal/chain", "run")},
 		Check: func(r *snib.Run) {
 			f := r.GoFile("internal/chain/chain.go")
@@ -893,6 +910,7 @@ func run(f *os.File, err error) {
 			t.Parallel()
 			rule := snib.Invariant{
 				Name:    "invalid-target-" + name,
+				Claim:   "Every targeted use must resolve so forbidden calls and values are visible.",
 				Anchors: []snib.Anchor{snib.Func("internal/a", "run")},
 				Check: func(r *snib.Run) {
 					f := r.GoFile("internal/a/a.go")
@@ -913,6 +931,7 @@ func run(f *os.File, err error) {
 		var got []snib.Reference
 		rule := snib.Invariant{
 			Name:    "valid-error-Error",
+			Claim:   "Every targeted use must resolve so forbidden calls and values are visible.",
 			Anchors: []snib.Anchor{snib.Func("internal/a", "run")},
 			Check: func(r *snib.Run) {
 				f := r.GoFile("internal/a/a.go")
@@ -931,6 +950,7 @@ func run(f *os.File, err error) {
 		t.Parallel()
 		rule := snib.Invariant{
 			Name:    "absent-target",
+			Claim:   "Every targeted use must resolve so forbidden calls and values are visible.",
 			Anchors: []snib.Anchor{snib.Func("internal/a", "run")},
 			Check: func(r *snib.Run) {
 				f := r.GoFile("internal/a/a.go")
@@ -975,6 +995,7 @@ func run(f *os.File, h holder, g func()) {
 
 	rule := snib.Invariant{
 		Name:    "call-exprs-vs-calls",
+		Claim:   "Every targeted use must resolve so forbidden calls and values are visible.",
 		Anchors: []snib.Anchor{snib.Func("internal/a", "run")},
 		Check: func(r *snib.Run) {
 			f := r.GoFile("internal/a/a.go")
@@ -1046,6 +1067,7 @@ func TestBlank(t *testing.T) {
 		var seen []snib.Identity
 		rule := snib.Invariant{
 			Name:    "blank-in-untyped-test",
+			Claim:   "Every targeted use must resolve so forbidden calls and values are visible.",
 			Anchors: []snib.Anchor{snib.Func("internal/a", "Target")},
 			Check: func(r *snib.Run) {
 				f := r.GoFile("internal/a/a_test.go")
@@ -1097,6 +1119,7 @@ func TestLocalInit(t *testing.T) {
 		var prodRes, testRes snib.Resolution
 		rule := snib.Invariant{
 			Name:    "local-init-parity",
+			Claim:   "Every targeted use must resolve so forbidden calls and values are visible.",
 			Anchors: []snib.Anchor{snib.Func("internal/a", "Prod")},
 			Check: func(r *snib.Run) {
 				pf := r.GoFile("internal/a/a.go")
@@ -1166,6 +1189,7 @@ func TestSize(t *testing.T) {
 
 		rule := snib.Invariant{
 			Name:    "unsafe-identity",
+			Claim:   "Every targeted use must resolve so forbidden calls and values are visible.",
 			Anchors: []snib.Anchor{snib.Func("internal/a", "Size")},
 			Check: func(r *snib.Run) {
 				af := r.GoFile("internal/a/a.go")

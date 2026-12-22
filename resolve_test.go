@@ -124,6 +124,7 @@ func useCgo() {
 		var out []snib.Resolution
 		res := snib.Evaluate(corpus, snib.Invariant{
 			Name:    "find-calls-" + funcName,
+			Claim:   "Each selected reference must resolve so rules identify the declaration in use.",
 			Anchors: []snib.Anchor{snib.Package(dir)},
 			Check: func(r *snib.Run) {
 				for i, sf := range pkg.Syntax() {
@@ -193,6 +194,7 @@ func useCgo() {
 		var selRes []snib.Resolution
 		evalRes := snib.Evaluate(corpus, snib.Invariant{
 			Name:    "fnval-selector",
+			Claim:   "Each selected reference must resolve so rules identify the declaration in use.",
 			Anchors: []snib.Anchor{snib.Package("internal/a")},
 			Check: func(r *snib.Run) {
 				for i, sf := range pkgA.Syntax() {
@@ -374,6 +376,7 @@ type H struct {
 		var fieldRes snib.Resolution
 		res := snib.Evaluate(corpus, snib.Invariant{
 			Name:    "chain-edge",
+			Claim:   "Each selected reference must resolve so rules identify the declaration in use.",
 			Anchors: []snib.Anchor{snib.Package("internal/chain")},
 			Check: func(r *snib.Run) {
 				for i, sf := range pkg.Syntax() {
@@ -425,6 +428,7 @@ type H struct {
 		var sawExit bool
 		res := snib.Evaluate(corpus, snib.Invariant{
 			Name:    "decl-forms",
+			Claim:   "Each selected reference must resolve so rules identify the declaration in use.",
 			Anchors: []snib.Anchor{snib.Package("internal/chain")},
 			Check: func(r *snib.Run) {
 				if res := r.ResolveIdent(f, sf.Name); !res.IsNotReference() {
@@ -466,6 +470,7 @@ type H struct {
 		var callRes, selRes, idRes snib.Resolution
 		res := snib.Evaluate(corpus, snib.Invariant{
 			Name:    "cgo-clean",
+			Claim:   "Each selected reference must resolve so rules identify the declaration in use.",
 			Anchors: []snib.Anchor{snib.Package("internal/cgoclean")},
 			Check: func(r *snib.Run) {
 				for i, sf := range pkg.Syntax() {
@@ -500,6 +505,7 @@ type H struct {
 		var missingRes, gRes snib.Resolution
 		res := snib.Evaluate(corpus, snib.Invariant{
 			Name:    "cgo-err",
+			Claim:   "Each selected reference must resolve so rules identify the declaration in use.",
 			Anchors: []snib.Anchor{snib.Package("internal/cgoerr")},
 			Check: func(r *snib.Run) {
 				for i, sf := range pkg.Syntax() {
@@ -541,6 +547,7 @@ type H struct {
 		var got []snib.Identity
 		res := snib.Evaluate(corpus, snib.Invariant{
 			Name:    "embed-fields",
+			Claim:   "Each selected reference must resolve so rules identify the declaration in use.",
 			Anchors: []snib.Anchor{snib.Package("internal/embed")},
 			Check: func(r *snib.Run) {
 				for i, sf := range pkg.Syntax() {
@@ -713,6 +720,7 @@ func TestBuiltinAndShadow(t *testing.T) {
 					var calls, ids []snib.Resolution
 					result := snib.Evaluate(c, snib.Invariant{
 						Name:    "builtin-" + name,
+						Claim:   "A local declaration shadows a builtin only after it enters scope.",
 						Anchors: []snib.Anchor{snib.GoPath(path)},
 						Check: func(r *snib.Run) {
 							snib.CallExprs(fn.Body, func(call *ast.CallExpr) {

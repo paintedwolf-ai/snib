@@ -20,6 +20,7 @@ var rootLayout = snib.Layout{
 
 var probeRule = snib.Invariant{
 	Name:    "no-exit-outside-door",
+	Claim:   "Only the exit boundary may end the process so callers can finish cleanup.",
 	Anchors: []snib.Anchor{snib.Func("internal/door", "Exit")},
 	Exempt:  []snib.Exemption{{Key: "internal/app/main.go:main", Reason: "process entry point"}},
 	Check: func(r *snib.Run) {
@@ -90,6 +91,24 @@ func TestEvaluateFailsClosed(t *testing.T) {
 	}
 }
 
+func TestClaimPreservesFindings(t *testing.T) {
+	t.Parallel()
+	const path = "internal/app/clean.go"
+	c := snibtest.Fixture(t, rootLayout, "", snibtest.With(probeTree, map[string]string{path: "package app\nimport \"os\"\nfunc clean(){ os.Exit(1) }\n"}))
+	defer c.Close()
+	rule := probeRule
+	for _, claim := range []string{rule.Claim, "Libraries must leave shutdown to their caller."} {
+		rule.Claim = claim
+		res := snib.Evaluate(c, rule)
+		snibtest.Expect(t, res, snibtest.Violates, 1)
+		snibtest.ExpectSite(t, res.Violations, path, 3, path+":clean")
+		if res.Claim != claim {
+			t.Fatalf("claim = %q, want %q", res.Claim, claim)
+		}
+		t.Log(res)
+	}
+}
+
 func TestEvaluateRefusesMalformedRules(t *testing.T) {
 	t.Parallel()
 	corpus := snibtest.Fixture(t, rootLayout, "", probeTree)
@@ -97,10 +116,12 @@ func TestEvaluateRefusesMalformedRules(t *testing.T) {
 	check := func(*snib.Run) {}
 	anchor := []snib.Anchor{snib.Package("internal/door")}
 	for name, r := range map[string]snib.Invariant{
-		"no check":            {Name: "x", Anchors: anchor},
-		"no anchor":           {Name: "x", Check: check},
-		"unreasoned exempt":   {Name: "x", Anchors: anchor, Check: check, Exempt: []snib.Exemption{{Key: "k"}}},
-		"duplicate exemption": {Name: "x", Anchors: anchor, Check: check, Exempt: []snib.Exemption{{Key: "k", Reason: "a"}, {Key: "k", Reason: "b"}}},
+		"blank claim":         {Name: "x", Claim: " \n\t", Anchors: anchor, Check: check},
+		"missing claim":       {Name: "x", Anchors: anchor, Check: check},
+		"no check":            {Claim: "Each selected input must be readable so missing evidence fails the rule.", Name: "x", Anchors: anchor},
+		"no anchor":           {Claim: "Each selected input must be readable so missing evidence fails the rule.", Name: "x", Check: check},
+		"unreasoned exempt":   {Claim: "Each selected input must be readable so missing evidence fails the rule.", Name: "x", Anchors: anchor, Check: check, Exempt: []snib.Exemption{{Key: "k"}}},
+		"duplicate exemption": {Claim: "Each selected input must be readable so missing evidence fails the rule.", Name: "x", Anchors: anchor, Check: check, Exempt: []snib.Exemption{{Key: "k", Reason: "a"}, {Key: "k", Reason: "b"}}},
 	} {
 		r := r
 		t.Run(name, func(t *testing.T) {
@@ -133,6 +154,7 @@ func TestTextAndTreeFailClosed(t *testing.T) {
 			t.Parallel()
 			rule := snib.Invariant{
 				Name:    name,
+				Claim:   "Each selected input must be readable so missing evidence fails the rule.",
 				Anchors: []snib.Anchor{snib.Package("internal/x")},
 				Check:   read,
 			}
@@ -151,6 +173,7 @@ func TestTypedProgramAndRootPackage(t *testing.T) {
 
 	rule := snib.Invariant{
 		Name:    "typed-callee-check",
+		Claim:   "Each selected input must be readable so missing evidence fails the rule.",
 		Anchors: []snib.Anchor{snib.Func(".", "main"), snib.Func("internal/door", "Exit")},
 		Check: func(r *snib.Run) {
 			pkg := r.TypedPackage(".")
@@ -195,6 +218,7 @@ func TestNestedLayoutAndOnClose(t *testing.T) {
 	})
 	rule := snib.Invariant{
 		Name:    "nested-decl",
+		Claim:   "Each selected input must be readable so missing evidence fails the rule.",
 		Anchors: []snib.Anchor{snib.Func("internal/a", "Hello")},
 		Check: func(r *snib.Run) {
 			files := r.GoFiles(snib.Production, "internal/a")
@@ -223,6 +247,7 @@ func TestFindingsReportAndReportAt(t *testing.T) {
 		t.Parallel()
 		rule := snib.Invariant{
 			Name:    "report-plain",
+			Claim:   "Each selected input must be readable so missing evidence fails the rule.",
 			Anchors: []snib.Anchor{snib.Package("internal/app")},
 			Check: func(r *snib.Run) {
 				r.Report("plain violation")
@@ -237,6 +262,7 @@ func TestFindingsReportAndReportAt(t *testing.T) {
 		t.Parallel()
 		rule := snib.Invariant{
 			Name:    "report-key-unexempt",
+			Claim:   "Each selected input must be readable so missing evidence fails the rule.",
 			Anchors: []snib.Anchor{snib.Func("internal/app", "main")},
 			Check: func(r *snib.Run) {
 				f := r.GoFile("internal/app/main.go")
@@ -264,6 +290,7 @@ func TestFindingsReportAndReportAt(t *testing.T) {
 		t.Parallel()
 		rule := snib.Invariant{
 			Name:    "report-key-exempt",
+			Claim:   "Each selected input must be readable so missing evidence fails the rule.",
 			Anchors: []snib.Anchor{snib.Func("internal/app", "main")},
 			Exempt:  []snib.Exemption{{Key: "internal/app/main.go:main", Reason: "entry point"}},
 			Check: func(r *snib.Run) {
@@ -287,6 +314,7 @@ func TestFindingsReportAndReportAt(t *testing.T) {
 		t.Parallel()
 		rule := snib.Invariant{
 			Name:    "report-key-stale",
+			Claim:   "Each selected input must be readable so missing evidence fails the rule.",
 			Anchors: []snib.Anchor{snib.Func("internal/app", "clean")},
 			Exempt:  []snib.Exemption{{Key: "internal/app/clean.go:clean", Reason: "no longer needed"}},
 			Check: func(r *snib.Run) {
@@ -307,6 +335,7 @@ func TestFindingsReportAndReportAt(t *testing.T) {
 		t.Parallel()
 		rule := snib.Invariant{
 			Name:    "report-key-nopos",
+			Claim:   "Each selected input must be readable so missing evidence fails the rule.",
 			Anchors: []snib.Anchor{snib.Package("internal/app")},
 			Check: func(r *snib.Run) {
 				r.ReportAt(token.NoPos, "custom-key", "missing item")
@@ -322,6 +351,7 @@ func TestReformatMovesLineOnly(t *testing.T) {
 
 	rule := snib.Invariant{
 		Name:    "reformat-check",
+		Claim:   "Each selected input must be readable so missing evidence fails the rule.",
 		Anchors: []snib.Anchor{snib.Func("internal/app", "main")},
 		Check: func(r *snib.Run) {
 			f := r.GoFile("internal/app/main.go")
