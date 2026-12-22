@@ -82,6 +82,10 @@ const (
 	// ReasonMissingTypeInfo means a typed file had no type-checker entry for
 	// the expression.
 	ReasonMissingTypeInfo
+	// ReasonTypesRequired means syntactic evidence alone cannot answer the
+	// question (for example a method call, a composite-literal key, or an
+	// unqualified identifier not declared in the package or predeclared).
+	ReasonTypesRequired
 )
 
 func (r UnresolvedReason) String() string {
@@ -98,6 +102,8 @@ func (r UnresolvedReason) String() string {
 		return "cgo type error"
 	case ReasonMissingTypeInfo:
 		return "missing type information"
+	case ReasonTypesRequired:
+		return "types required"
 	default:
 		return fmt.Sprintf("UnresolvedReason(%d)", r)
 	}
@@ -135,30 +141,28 @@ func (k ObjectKind) String() string {
 }
 
 // Identity uniquely identifies a Go package-level declaration or method by
-// canonical source import path, receiver type name (for methods on named types),
-// name, and kind. Comparable directly with ==.
+// canonical source import path, receiver type name (non-empty for methods),
+// and name. Comparable directly with ==.
 type Identity struct {
 	Pkg  string
 	Recv string
 	Name string
-	Kind ObjectKind
 }
 
 // Is reports whether id is a package-level declaration named name in pkg.
-// It ignores Kind apart from methods (which lets C.name match without a kind)
-// and never matches a method.
+// It never matches a method (which always has a non-empty Recv).
 func (id Identity) Is(pkg, name string) bool {
-	return id.Kind != ObjMethod && id.Recv == "" && id.Pkg == pkg && id.Name == name
+	return id.Recv == "" && id.Pkg == pkg && id.Name == name
 }
 
 // IsMethod reports whether id is a method named name on receiver type recv in pkg.
 func (id Identity) IsMethod(pkg, recv, name string) bool {
-	return id.Kind == ObjMethod && id.Pkg == pkg && id.Recv == recv && id.Name == name
+	return id.Recv != "" && id.Pkg == pkg && id.Recv == recv && id.Name == name
 }
 
 // String renders id as "pkg.Name" or "(pkg.Recv).Name".
 func (id Identity) String() string {
-	if id.Kind == ObjMethod {
+	if id.Recv != "" {
 		if id.Pkg == "" {
 			return "(" + id.Recv + ")." + id.Name
 		}
@@ -171,12 +175,12 @@ func (id Identity) String() string {
 }
 
 // IdentityOf converts a package-level declaration or method types.Object to its
-// canonical Identity. Locals, parameters, results, struct fields, and methods
-// on receivers with no package-level name (unnamed interfaces or function-local
-// types) have no Identity and return (Identity{}, false).
-func IdentityOf(obj types.Object) (Identity, bool) {
+// canonical Identity and ObjectKind. Locals, parameters, results, struct fields,
+// and methods on receivers with no package-level name (unnamed interfaces or
+// function-local types) have no Identity and return (Identity{}, ObjUnknown, false).
+func IdentityOf(obj types.Object) (Identity, ObjectKind, bool) {
 	if obj == nil {
-		return Identity{}, false
+		return Identity{}, ObjUnknown, false
 	}
 	pkgPath := ""
 	if p := obj.Pkg(); p != nil {
@@ -188,52 +192,47 @@ func IdentityOf(obj types.Object) (Identity, bool) {
 		if sig != nil && sig.Recv() != nil {
 			recv, ok := receiverTypeName(sig.Recv().Type())
 			if !ok {
-				return Identity{}, false
+				return Identity{}, ObjUnknown, false
 			}
 			return Identity{
 				Pkg:  pkgPath,
 				Recv: recv,
 				Name: o.Name(),
-				Kind: ObjMethod,
-			}, true
+			}, ObjMethod, true
 		}
 		if isPackageScope(o) {
 			return Identity{
 				Pkg:  pkgPath,
 				Name: o.Name(),
-				Kind: ObjFunc,
-			}, true
+			}, ObjFunc, true
 		}
-		return Identity{}, false
+		return Identity{}, ObjUnknown, false
 	case *types.Var:
 		if isPackageScope(o) && !o.IsField() {
 			return Identity{
 				Pkg:  pkgPath,
 				Name: o.Name(),
-				Kind: ObjVar,
-			}, true
+			}, ObjVar, true
 		}
-		return Identity{}, false
+		return Identity{}, ObjUnknown, false
 	case *types.Const:
 		if isPackageScope(o) {
 			return Identity{
 				Pkg:  pkgPath,
 				Name: o.Name(),
-				Kind: ObjConst,
-			}, true
+			}, ObjConst, true
 		}
-		return Identity{}, false
+		return Identity{}, ObjUnknown, false
 	case *types.TypeName:
 		if isPackageScope(o) {
 			return Identity{
 				Pkg:  pkgPath,
 				Name: o.Name(),
-				Kind: ObjType,
-			}, true
+			}, ObjType, true
 		}
-		return Identity{}, false
+		return Identity{}, ObjUnknown, false
 	default:
-		return Identity{}, false
+		return Identity{}, ObjUnknown, false
 	}
 }
 
@@ -264,12 +263,13 @@ func receiverTypeName(t types.Type) (string, bool) {
 
 // Resolution is the three-state result of resolving a reference.
 type Resolution struct {
-	Kind   ResolutionKind
-	Object Identity
-	NotRef NotRefKind
-	Reason UnresolvedReason
-	Detail string
-	Pos    token.Pos
+	Kind    ResolutionKind
+	Object  Identity
+	ObjKind ObjectKind
+	NotRef  NotRefKind
+	Reason  UnresolvedReason
+	Detail  string
+	Pos     token.Pos
 }
 
 // IsResolved reports whether r resolved to a declared object.
@@ -306,7 +306,8 @@ func (r Resolution) String() string {
 type FileCoverage uint8
 
 const (
-	CoverageTyped FileCoverage = iota + 1
+	CoverageTypedUpFront FileCoverage = iota + 1
+	CoverageTypedOnDemand
 	CoverageBuildConstraint
 	CoverageExcludedLayout
 	CoverageNotListed
@@ -314,8 +315,10 @@ const (
 
 func (c FileCoverage) String() string {
 	switch c {
-	case CoverageTyped:
-		return "typed"
+	case CoverageTypedUpFront:
+		return "typed up front"
+	case CoverageTypedOnDemand:
+		return "typed on demand"
 	case CoverageBuildConstraint:
 		return "excluded by build constraint"
 	case CoverageExcludedLayout:
@@ -363,13 +366,13 @@ func (p *TypedPackage) ResolveIdent(id *ast.Ident) Resolution {
 		if o.IsField() {
 			return Resolution{Kind: NotAReference, NotRef: NotRefOther, Pos: id.Pos()}
 		}
-		if ident, ok := IdentityOf(o); ok {
-			return Resolution{Kind: Resolved, Object: ident, Pos: id.Pos()}
+		if ident, okind, ok := IdentityOf(o); ok {
+			return Resolution{Kind: Resolved, Object: ident, ObjKind: okind, Pos: id.Pos()}
 		}
 		return Resolution{Kind: NotAReference, NotRef: NotRefLocal, Pos: id.Pos()}
 	case *types.Func, *types.Const, *types.TypeName:
-		if ident, ok := IdentityOf(o); ok {
-			return Resolution{Kind: Resolved, Object: ident, Pos: id.Pos()}
+		if ident, okind, ok := IdentityOf(o); ok {
+			return Resolution{Kind: Resolved, Object: ident, ObjKind: okind, Pos: id.Pos()}
 		}
 		return Resolution{Kind: NotAReference, NotRef: NotRefLocal, Pos: id.Pos()}
 	default:
@@ -397,8 +400,8 @@ func (p *TypedPackage) ResolveSelector(sel *ast.SelectorExpr) Resolution {
 	if s, ok := p.Info.Selections[sel]; ok {
 		switch s.Kind() {
 		case types.MethodVal, types.MethodExpr:
-			if ident, ok := IdentityOf(s.Obj()); ok {
-				return Resolution{Kind: Resolved, Object: ident, Pos: pos}
+			if ident, okind, ok := IdentityOf(s.Obj()); ok {
+				return Resolution{Kind: Resolved, Object: ident, ObjKind: okind, Pos: pos}
 			}
 			return Resolution{Kind: NotAReference, NotRef: NotRefOther, Pos: pos}
 		case types.FieldVal:
@@ -406,8 +409,8 @@ func (p *TypedPackage) ResolveSelector(sel *ast.SelectorExpr) Resolution {
 		}
 	}
 	if obj, ok := p.Info.Uses[sel.Sel]; ok && obj != nil {
-		if ident, ok := IdentityOf(obj); ok {
-			return Resolution{Kind: Resolved, Object: ident, Pos: pos}
+		if ident, okind, ok := IdentityOf(obj); ok {
+			return Resolution{Kind: Resolved, Object: ident, ObjKind: okind, Pos: pos}
 		}
 		return Resolution{Kind: NotAReference, NotRef: NotRefOther, Pos: pos}
 	}
@@ -451,8 +454,8 @@ func (p *TypedPackage) ResolveCall(call *ast.CallExpr) Resolution {
 		case *types.TypeName:
 			return Resolution{Kind: NotAReference, NotRef: NotRefConversion, Pos: pos}
 		case *types.Func:
-			if ident, ok := IdentityOf(o); ok {
-				return Resolution{Kind: Resolved, Object: ident, Pos: pos}
+			if ident, okind, ok := IdentityOf(o); ok {
+				return Resolution{Kind: Resolved, Object: ident, ObjKind: okind, Pos: pos}
 			}
 			return Resolution{Kind: NotAReference, NotRef: NotRefDynamicCall, Pos: pos}
 		case *types.Var:
@@ -474,8 +477,8 @@ func (p *TypedPackage) ResolveCall(call *ast.CallExpr) Resolution {
 		if s, ok := p.Info.Selections[f]; ok {
 			switch s.Kind() {
 			case types.MethodVal, types.MethodExpr:
-				if ident, ok := IdentityOf(s.Obj()); ok {
-					return Resolution{Kind: Resolved, Object: ident, Pos: pos}
+				if ident, okind, ok := IdentityOf(s.Obj()); ok {
+					return Resolution{Kind: Resolved, Object: ident, ObjKind: okind, Pos: pos}
 				}
 				return Resolution{Kind: NotAReference, NotRef: NotRefDynamicCall, Pos: pos}
 			case types.FieldVal:
@@ -488,8 +491,8 @@ func (p *TypedPackage) ResolveCall(call *ast.CallExpr) Resolution {
 		if obj, ok := p.Info.Uses[f.Sel]; ok && obj != nil {
 			switch o := obj.(type) {
 			case *types.Func:
-				if ident, ok := IdentityOf(o); ok {
-					return Resolution{Kind: Resolved, Object: ident, Pos: pos}
+				if ident, okind, ok := IdentityOf(o); ok {
+					return Resolution{Kind: Resolved, Object: ident, ObjKind: okind, Pos: pos}
 				}
 				return Resolution{Kind: NotAReference, NotRef: NotRefDynamicCall, Pos: pos}
 			case *types.TypeName:

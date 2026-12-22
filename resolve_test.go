@@ -147,7 +147,7 @@ func useCgo() {
 	t.Run("shadowed qualifier resolves to fake.Exit regardless of local name", func(t *testing.T) {
 		got1 := findCallsInFunc(pkgA, "shadow")
 		got2 := findCallsInFunc(pkgA, "shadowRenamed")
-		want := snib.Identity{Pkg: "example.com/fixture/internal/a", Recv: "fake", Name: "Exit", Kind: snib.ObjMethod}
+		want := snib.Identity{Pkg: "example.com/fixture/internal/a", Recv: "fake", Name: "Exit"}
 		if len(got1) != 1 || !got1[0].IsResolved() || got1[0].Object != want {
 			t.Fatalf("shadow = %+v, want %v", got1, want)
 		}
@@ -218,15 +218,15 @@ func useCgo() {
 			idx int
 			id  snib.Identity
 		}{
-			{0, snib.Identity{Pkg: pkg, Recv: "T", Name: "M", Kind: snib.ObjMethod}},
-			{1, snib.Identity{Pkg: pkg, Recv: "T", Name: "M", Kind: snib.ObjMethod}},
-			{2, snib.Identity{Pkg: pkg, Recv: "T", Name: "PM", Kind: snib.ObjMethod}},
-			{3, snib.Identity{Pkg: pkg, Recv: "I", Name: "M", Kind: snib.ObjMethod}},
-			{4, snib.Identity{Pkg: "io", Recv: "Closer", Name: "Close", Kind: snib.ObjMethod}},
-			{5, snib.Identity{Pkg: "net", Recv: "Conn", Name: "Close", Kind: snib.ObjMethod}},
-			{6, snib.Identity{Pkg: "io", Recv: "Closer", Name: "Close", Kind: snib.ObjMethod}},
-			{7, snib.Identity{Pkg: "", Recv: "error", Name: "Error", Kind: snib.ObjMethod}},
-			{8, snib.Identity{Pkg: pkg, Recv: "Box", Name: "Get", Kind: snib.ObjMethod}},
+			{0, snib.Identity{Pkg: pkg, Recv: "T", Name: "M"}},
+			{1, snib.Identity{Pkg: pkg, Recv: "T", Name: "M"}},
+			{2, snib.Identity{Pkg: pkg, Recv: "T", Name: "PM"}},
+			{3, snib.Identity{Pkg: pkg, Recv: "I", Name: "M"}},
+			{4, snib.Identity{Pkg: "io", Recv: "Closer", Name: "Close"}},
+			{5, snib.Identity{Pkg: "net", Recv: "Conn", Name: "Close"}},
+			{6, snib.Identity{Pkg: "io", Recv: "Closer", Name: "Close"}},
+			{7, snib.Identity{Pkg: "", Recv: "error", Name: "Error"}},
+			{8, snib.Identity{Pkg: pkg, Recv: "Box", Name: "Get"}},
 		}
 		for _, w := range wantResolved {
 			if !got[w.idx].IsResolved() || got[w.idx].Object != w.id {
