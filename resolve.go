@@ -497,7 +497,7 @@ func (p *TypedPackage) hasInvalidType(t types.Type) bool {
 }
 
 func (p *TypedPackage) unresolvedFor(pos token.Pos) Resolution {
-	if p.hasCgo && len(p.cgoErrs) > 0 {
+	if p.hasCgo {
 		return Resolution{Kind: Unresolved, Reason: ReasonCgoTypeError, Pos: pos}
 	}
 	return Resolution{Kind: Unresolved, Reason: ReasonMissingTypeInfo, Pos: pos}

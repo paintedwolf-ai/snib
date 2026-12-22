@@ -223,7 +223,7 @@ func useCgo() {
 			{2, snib.Identity{Pkg: pkg, Recv: "T", Name: "PM", Kind: snib.ObjMethod}},
 			{3, snib.Identity{Pkg: pkg, Recv: "I", Name: "M", Kind: snib.ObjMethod}},
 			{4, snib.Identity{Pkg: "io", Recv: "Closer", Name: "Close", Kind: snib.ObjMethod}},
-			{5, snib.Identity{Pkg: "io", Recv: "Closer", Name: "Close", Kind: snib.ObjMethod}},
+			{5, snib.Identity{Pkg: "net", Recv: "Conn", Name: "Close", Kind: snib.ObjMethod}},
 			{6, snib.Identity{Pkg: "io", Recv: "Closer", Name: "Close", Kind: snib.ObjMethod}},
 			{7, snib.Identity{Pkg: "", Recv: "error", Name: "Error", Kind: snib.ObjMethod}},
 			{8, snib.Identity{Pkg: pkg, Recv: "Box", Name: "Get", Kind: snib.ObjMethod}},
