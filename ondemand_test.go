@@ -1,16 +1,13 @@
-package snib_test
+package snib
 
 import (
 	"go/ast"
 	"strings"
 	"testing"
-
-	"github.com/paintedwolf-ai/snib"
-	"github.com/paintedwolf-ai/snib/snibtest"
 )
 
-func findFileCallsInFunc(prog *snib.Program, f *snib.GoFile, funcName string) []snib.Resolution {
-	var out []snib.Resolution
+func findFileCallsInFunc(prog *Program, f *GoFile, funcName string) []Resolution {
+	var out []Resolution
 	for _, decl := range f.Syntax().Decls {
 		fn, ok := decl.(*ast.FuncDecl)
 		if !ok || fn.Name.Name != funcName || fn.Body == nil {
@@ -18,7 +15,7 @@ func findFileCallsInFunc(prog *snib.Program, f *snib.GoFile, funcName string) []
 		}
 		ast.Inspect(fn.Body, func(n ast.Node) bool {
 			if call, ok := n.(*ast.CallExpr); ok {
-				out = append(out, prog.ResolveCall(f, call))
+				out = append(out, prog.resolveCall(f, call))
 			}
 			return true
 		})
@@ -29,7 +26,7 @@ func findFileCallsInFunc(prog *snib.Program, f *snib.GoFile, funcName string) []
 func TestOnDemandResolutionShapesAndRoots(t *testing.T) {
 	t.Parallel()
 
-	layout := snib.Layout{
+	layout := Layout{
 		GoRoots:     []string{"."},
 		SourceRoots: []string{"internal"},
 	}
@@ -40,7 +37,6 @@ func TestOnDemandResolutionShapesAndRoots(t *testing.T) {
 func Target() {}
 `,
 		"internal/a/a_test.go": `package a
-
 import (
 	"os"
 	"testing"
@@ -65,7 +61,6 @@ func TestInPkg(t *testing.T) {
 }
 `,
 		"internal/a/dot_test.go": `package a
-
 import (
 	. "os"
 	"testing"
@@ -77,7 +72,6 @@ func TestInPkgDot(t *testing.T) {
 }
 `,
 		"internal/a/ext_test.go": `package a_test
-
 import (
 	"os"
 	"testing"
@@ -100,7 +94,6 @@ func TestExternal(t *testing.T) {
 }
 `,
 		"internal/a/ext_dot_test.go": `package a_test
-
 import (
 	. "os"
 	"testing"
@@ -112,7 +105,6 @@ func TestExternalDot(t *testing.T) {
 }
 `,
 		"config/cfg.go": `package config
-
 import (
 	"os"
 	"example.com/fixture/internal/a"
@@ -135,7 +127,7 @@ func CallTarget() {
 `,
 	}
 
-	corpus := snibtest.Fixture(t, layout, "", files)
+	corpus := syntacticFixture(t, layout, files)
 	defer corpus.Close()
 
 	prog := corpus.Types()
@@ -160,9 +152,9 @@ func CallTarget() {
 	if len(inPkgCalls) != 4 {
 		t.Fatalf("TestInPkg calls = %d, want 4: %+v", len(inPkgCalls), inPkgCalls)
 	}
-	wantFake := snib.Identity{Pkg: "example.com/fixture/internal/a", Recv: "fake", Name: "Exit"}
-	wantYAML := snib.Identity{Pkg: "example.com/fixture/internal/yaml.v3", Name: "Load"}
-	wantTarget := snib.Identity{Pkg: "example.com/fixture/internal/a", Name: "Target"}
+	wantFake := Identity{Pkg: "example.com/fixture/internal/a", Recv: "fake", Name: "Exit"}
+	wantYAML := Identity{Pkg: "example.com/fixture/internal/yaml.v3", Name: "Load"}
+	wantTarget := Identity{Pkg: "example.com/fixture/internal/a", Name: "Target"}
 	if !inPkgCalls[0].IsResolved() || inPkgCalls[0].Object != wantFake {
 		t.Errorf("in-pkg shadowed os.Exit = %+v, want %v", inPkgCalls[0], wantFake)
 	}
@@ -192,7 +184,7 @@ func CallTarget() {
 	if len(extCalls) != 3 {
 		t.Fatalf("TestExternal calls = %d, want 3: %+v", len(extCalls), extCalls)
 	}
-	wantExtFake := snib.Identity{Pkg: "example.com/fixture/internal/a_test", Recv: "extFake", Name: "Exit"}
+	wantExtFake := Identity{Pkg: "example.com/fixture/internal/a_test", Recv: "extFake", Name: "Exit"}
 	if !extCalls[0].IsResolved() || extCalls[0].Object != wantExtFake {
 		t.Errorf("ext shadowed os.Exit = %+v, want %v", extCalls[0], wantExtFake)
 	}
@@ -269,7 +261,8 @@ func Run() {
 }
 `,
 		}
-		withTest := snibtest.With(prodOnly, map[string]string{
+		withTest := map[string]string{
+			"internal/p/p.go": prodOnly["internal/p/p.go"],
 			"internal/p/p_test.go": `package p
 
 import "testing"
@@ -282,11 +275,11 @@ func TestP(t *testing.T) {
 	Helper()
 }
 `,
-		})
+		}
 
-		c1 := snibtest.Fixture(t, rootLayout, "", prodOnly)
+		c1 := syntacticFixture(t, syntacticRootLayout, prodOnly)
 		defer c1.Close()
-		c2 := snibtest.Fixture(t, rootLayout, "", withTest)
+		c2 := syntacticFixture(t, syntacticRootLayout, withTest)
 		defer c2.Close()
 
 		p1 := c1.Types()
@@ -331,7 +324,6 @@ func TestFirst(t *testing.T) {
 }
 `,
 			"internal/ev/second_test.go": `package ev
-
 import (
 	"os"
 	"testing"
@@ -344,9 +336,9 @@ func TestSecond(t *testing.T) {
 }
 `,
 		}
-		offlineLayout := rootLayout
-		offlineLayout.GoEnv = append(append([]string(nil), rootLayout.GoEnv...), "GOPROXY=off")
-		corpus := snibtest.Fixture(t, offlineLayout, "", files)
+		offlineLayout := syntacticRootLayout
+		offlineLayout.GoEnv = append(append([]string(nil), syntacticRootLayout.GoEnv...), "GOPROXY=off")
+		corpus := syntacticFixture(t, offlineLayout, files)
 		defer corpus.Close()
 
 		prog := corpus.Types()
@@ -363,11 +355,11 @@ func TestSecond(t *testing.T) {
 
 		// Calling second.Syntax() now re-parses from disk using the preserved tokenFile base.
 		sf := second.Syntax()
-		var gotExitCall, gotExitSel, gotExitIdent, gotPingCall snib.Resolution
+		var gotExitCall, gotExitSel, gotExitIdent, gotPingCall Resolution
 		ast.Inspect(sf, func(n ast.Node) bool {
 			switch node := n.(type) {
 			case *ast.CallExpr:
-				res := prog.ResolveCall(second, node)
+				res := prog.resolveCall(second, node)
 				if res.IsResolved() && res.Object.Is("os", "Exit") {
 					gotExitCall = res
 				}
@@ -376,8 +368,8 @@ func TestSecond(t *testing.T) {
 				}
 			case *ast.SelectorExpr:
 				if node.Sel.Name == "Exit" {
-					gotExitSel = prog.ResolveSelector(second, node)
-					gotExitIdent = prog.ResolveIdent(second, node.Sel)
+					gotExitSel = prog.resolveSelector(second, node)
+					gotExitIdent = prog.resolveIdent(second, node.Sel)
 				}
 			}
 			return true
@@ -417,9 +409,9 @@ import "os"
 func excluded() { os.Exit(1) }
 `,
 		}
-		offlineLayout := rootLayout
-		offlineLayout.GoEnv = append(append([]string(nil), rootLayout.GoEnv...), "GOPROXY=off")
-		corpus := snibtest.Fixture(t, offlineLayout, "", files)
+		offlineLayout := syntacticRootLayout
+		offlineLayout.GoEnv = append(append([]string(nil), syntacticRootLayout.GoEnv...), "GOPROXY=off")
+		corpus := syntacticFixture(t, offlineLayout, files)
 		defer corpus.Close()
 
 		prog := corpus.Types()
@@ -430,14 +422,14 @@ func excluded() { os.Exit(1) }
 			if !ok {
 				t.Fatalf("missing %s", rel)
 			}
-			var calls []snib.Resolution
+			var calls []Resolution
 			ast.Inspect(f.Syntax(), func(n ast.Node) bool {
 				if call, ok := n.(*ast.CallExpr); ok {
-					calls = append(calls, prog.ResolveCall(f, call))
+					calls = append(calls, prog.resolveCall(f, call))
 				}
 				return true
 			})
-			if len(calls) != 1 || !calls[0].IsUnresolved() || calls[0].Reason != snib.ReasonMissingTypeInfo {
+			if len(calls) != 1 || !calls[0].IsUnresolved() || calls[0].Reason != ReasonMissingTypeInfo {
 				t.Errorf("%s call = %+v, want Unresolved(ReasonMissingTypeInfo)", rel, calls)
 			}
 		}
@@ -461,15 +453,15 @@ func TestBroken(t *testing.T) {
 }
 `,
 		}
-		offlineLayout := rootLayout
-		offlineLayout.GoEnv = append(append([]string(nil), rootLayout.GoEnv...), "GOPROXY=off")
-		corpus := snibtest.Fixture(t, offlineLayout, "", files)
+		offlineLayout := syntacticRootLayout
+		offlineLayout.GoEnv = append(append([]string(nil), syntacticRootLayout.GoEnv...), "GOPROXY=off")
+		corpus := syntacticFixture(t, offlineLayout, files)
 		defer corpus.Close()
 
-		prodRule := snib.Invariant{
+		prodRule := Invariant{
 			Name:    "prod-only",
-			Anchors: []snib.Anchor{snib.Func("internal/a", "Good")},
-			Check: func(r *snib.Run) {
+			Anchors: []Anchor{Func("internal/a", "Good")},
+			Check: func(r *Run) {
 				prog := r.Types()
 				f := r.GoFile("internal/a/a.go")
 				if _, ok := prog.PackageForFile(f); !ok {
@@ -477,33 +469,37 @@ func TestBroken(t *testing.T) {
 				}
 			},
 		}
-		snibtest.Expect(t, snib.Evaluate(corpus, prodRule), snibtest.Passes, 0)
+		if res := Evaluate(corpus, prodRule); res.Failed() {
+			t.Fatalf("prodRule failed:\n%s", res)
+		}
 		if stats := corpus.Stats(); stats.TypeChecks != 1 || stats.OnDemandUnits != 0 {
 			t.Fatalf("after prod-only rule: stats = %+v, want TypeChecks=1 OnDemandUnits=0", stats)
 		}
 
-		testRule := snib.Invariant{
+		testRule := Invariant{
 			Name:    "asks-broken-test",
-			Anchors: []snib.Anchor{snib.Func("internal/a", "Good")},
-			Check: func(r *snib.Run) {
+			Anchors: []Anchor{Func("internal/a", "Good")},
+			Check: func(r *Run) {
 				prog := r.Types()
 				f := r.GoFile("internal/a/broken_test.go")
 				ast.Inspect(f.Syntax(), func(n ast.Node) bool {
 					if call, ok := n.(*ast.CallExpr); ok {
-						_ = prog.ResolveCall(f, call)
+						_ = prog.resolveCall(f, call)
 					}
 					return true
 				})
 			},
 		}
-		snibtest.Expect(t, snib.Evaluate(corpus, testRule), snibtest.Fails, 0)
+		if res := Evaluate(corpus, testRule); res.Err == nil {
+			t.Fatalf("testRule succeeded, want load/type error:\n%s", res)
+		}
 		if stats := corpus.Stats(); stats.OnDemandUnits != 1 || stats.OnDemandChecks != 1 {
 			t.Fatalf("after broken test rule: stats = %+v, want OnDemandUnits=1 OnDemandChecks=1", stats)
 		}
 	})
 
 	t.Run("test unit importing local package outside SourceRoots resolves cleanly", func(t *testing.T) {
-		layout := snib.Layout{
+		layout := Layout{
 			GoRoots:     []string{"internal", "test"},
 			SourceRoots: []string{"internal"},
 		}
@@ -512,7 +508,7 @@ func TestBroken(t *testing.T) {
 			"test/helper/helper.go":    "package helper\n\nfunc Assert() {}\n",
 			"internal/app/app_test.go": "package app_test\n\nimport (\n\t\"testing\"\n\t\"example.com/fixture/test/helper\"\n)\n\nfunc TestApp(t *testing.T) {\n\t_ = t\n\thelper.Assert()\n}\n",
 		}
-		corpus := snibtest.Fixture(t, layout, "", files)
+		corpus := syntacticFixture(t, layout, files)
 		defer corpus.Close()
 
 		prog := corpus.Types()
@@ -527,7 +523,7 @@ func TestBroken(t *testing.T) {
 	})
 
 	t.Run("shared on-demand package and unit checked once across two rules and two importers", func(t *testing.T) {
-		layout := snib.Layout{
+		layout := Layout{
 			GoRoots:     []string{"."},
 			SourceRoots: []string{"internal"},
 		}
@@ -536,7 +532,6 @@ func TestBroken(t *testing.T) {
 			"internal/b/b.go": "package b\n\nfunc B() {}\n",
 			"shared/s.go":     "package shared\n\nfunc Helper() {}\n",
 			"internal/a/a_test.go": `package a
-
 import (
 	"testing"
 	"example.com/fixture/shared"
@@ -548,7 +543,6 @@ func TestA(t *testing.T) {
 }
 `,
 			"internal/b/b_test.go": `package b
-
 import (
 	"testing"
 	"example.com/fixture/shared"
@@ -560,20 +554,20 @@ func TestB(t *testing.T) {
 }
 `,
 		}
-		corpus := snibtest.Fixture(t, layout, "", files)
+		corpus := syntacticFixture(t, layout, files)
 		defer corpus.Close()
 
-		checkTestFile := func(name, rel string) snib.Invariant {
-			return snib.Invariant{
+		checkTestFile := func(name, rel string) Invariant {
+			return Invariant{
 				Name:    name,
-				Anchors: []snib.Anchor{snib.Func("internal/a", "A")},
-				Check: func(r *snib.Run) {
+				Anchors: []Anchor{Func("internal/a", "A")},
+				Check: func(r *Run) {
 					prog := r.Types()
 					f := r.GoFile(rel)
 					found := 0
 					ast.Inspect(f.Syntax(), func(n ast.Node) bool {
 						if call, ok := n.(*ast.CallExpr); ok {
-							if res := prog.ResolveCall(f, call); res.IsResolved() && res.Object.Is("example.com/fixture/shared", "Helper") {
+							if res := prog.resolveCall(f, call); res.IsResolved() && res.Object.Is("example.com/fixture/shared", "Helper") {
 								found++
 							}
 						}
@@ -584,24 +578,30 @@ func TestB(t *testing.T) {
 			}
 		}
 
-		snibtest.Expect(t, snib.Evaluate(corpus, checkTestFile("rule-a-1", "internal/a/a_test.go")), snibtest.Passes, 0)
+		if res := Evaluate(corpus, checkTestFile("rule-a-1", "internal/a/a_test.go")); res.Failed() {
+			t.Fatalf("rule-a-1 failed:\n%s", res)
+		}
 		if stats := corpus.Stats(); stats.OnDemandUnits != 2 || stats.OnDemandChecks != 2 {
 			t.Fatalf("after first importer: stats = %+v, want OnDemandUnits=2 OnDemandChecks=2", stats)
 		}
 
-		snibtest.Expect(t, snib.Evaluate(corpus, checkTestFile("rule-a-2", "internal/a/a_test.go")), snibtest.Passes, 0)
+		if res := Evaluate(corpus, checkTestFile("rule-a-2", "internal/a/a_test.go")); res.Failed() {
+			t.Fatalf("rule-a-2 failed:\n%s", res)
+		}
 		if stats := corpus.Stats(); stats.OnDemandUnits != 2 || stats.OnDemandChecks != 2 {
 			t.Fatalf("after second rule on same file: stats = %+v, want OnDemandUnits=2 OnDemandChecks=2", stats)
 		}
 
-		snibtest.Expect(t, snib.Evaluate(corpus, checkTestFile("rule-b", "internal/b/b_test.go")), snibtest.Passes, 0)
+		if res := Evaluate(corpus, checkTestFile("rule-b", "internal/b/b_test.go")); res.Failed() {
+			t.Fatalf("rule-b failed:\n%s", res)
+		}
 		if stats := corpus.Stats(); stats.OnDemandUnits != 3 || stats.OnDemandChecks != 3 {
 			t.Fatalf("after second importer: stats = %+v, want OnDemandUnits=3 OnDemandChecks=3", stats)
 		}
 	})
 
 	t.Run("default test exclusion agrees between FileCoverage and on-demand loader", func(t *testing.T) {
-		defaultLayout := snib.Layout{
+		defaultLayout := Layout{
 			GoRoots:     []string{"."},
 			SourceRoots: []string{"."},
 		}
@@ -614,7 +614,7 @@ import "os"
 func excluded() { os.Exit(1) }
 `,
 		}
-		corpus := snibtest.Fixture(t, defaultLayout, "", files)
+		corpus := syntacticFixture(t, defaultLayout, files)
 		defer corpus.Close()
 
 		g := corpus.Go()
@@ -622,18 +622,18 @@ func excluded() { os.Exit(1) }
 		if !ok {
 			t.Fatal("missing test/ex/ex.go")
 		}
-		if cov := g.FileCoverage(exFile); cov != snib.CoverageExcludedLayout {
+		if cov := g.FileCoverage(exFile); cov != CoverageExcludedLayout {
 			t.Fatalf("FileCoverage(test/ex/ex.go) = %v, want CoverageExcludedLayout", cov)
 		}
 		prog := corpus.Types()
-		var calls []snib.Resolution
+		var calls []Resolution
 		ast.Inspect(exFile.Syntax(), func(n ast.Node) bool {
 			if call, ok := n.(*ast.CallExpr); ok {
-				calls = append(calls, prog.ResolveCall(exFile, call))
+				calls = append(calls, prog.resolveCall(exFile, call))
 			}
 			return true
 		})
-		if len(calls) != 1 || !calls[0].IsUnresolved() || calls[0].Reason != snib.ReasonMissingTypeInfo {
+		if len(calls) != 1 || !calls[0].IsUnresolved() || calls[0].Reason != ReasonMissingTypeInfo {
 			t.Fatalf("excluded test/ex/ex.go call = %+v, want Unresolved(ReasonMissingTypeInfo)", calls)
 		}
 		if stats := corpus.Stats(); stats.OnDemandUnits != 0 || stats.OnDemandChecks != 0 {
@@ -664,9 +664,9 @@ func TestCgoErr(t *testing.T) {
 }
 `,
 		}
-		offlineLayout := rootLayout
-		offlineLayout.GoEnv = append(append([]string(nil), rootLayout.GoEnv...), "GOPROXY=off")
-		corpus := snibtest.Fixture(t, offlineLayout, "", files)
+		offlineLayout := syntacticRootLayout
+		offlineLayout.GoEnv = append(append([]string(nil), syntacticRootLayout.GoEnv...), "GOPROXY=off")
+		corpus := syntacticFixture(t, offlineLayout, files)
 		defer corpus.Close()
 
 		prog := corpus.Types()
@@ -675,7 +675,7 @@ func TestCgoErr(t *testing.T) {
 			t.Fatal("missing internal/cgotest/c_test.go")
 		}
 		calls := findFileCallsInFunc(prog, tf, "TestCgoErr")
-		if len(calls) != 1 || !calls[0].IsUnresolved() || calls[0].Reason != snib.ReasonCgoTypeError {
+		if len(calls) != 1 || !calls[0].IsUnresolved() || calls[0].Reason != ReasonCgoTypeError {
 			t.Fatalf("TestCgoErr calls = %+v, want Unresolved(ReasonCgoTypeError)", calls)
 		}
 		errs := prog.TypeErrors(tf)
@@ -698,7 +698,6 @@ func TestCgoErr(t *testing.T) {
 		files := map[string]string{
 			"internal/a/a.go": "package a\n\nfunc Ok() {}\n",
 			"internal/a/a_test.go": `package a
-
 import (
 	"os"
 	"testing"
@@ -722,7 +721,6 @@ func TestReal(t *testing.T) {
 `,
 			"internal/b/b.go": "package b\n\nfunc Ok() {}\n",
 			"internal/b/b_test.go": `package b
-
 import (
 	"testing"
 
@@ -735,17 +733,17 @@ func TestBrokenImport(t *testing.T) {
 }
 `,
 		}
-		offlineLayout := rootLayout
-		offlineLayout.GoEnv = append(append([]string(nil), rootLayout.GoEnv...), "GOPROXY=off")
-		corpus := snibtest.Fixture(t, offlineLayout, "", files)
+		offlineLayout := syntacticRootLayout
+		offlineLayout.GoEnv = append(append([]string(nil), syntacticRootLayout.GoEnv...), "GOPROXY=off")
+		corpus := syntacticFixture(t, offlineLayout, files)
 		defer corpus.Close()
 
 		// A rule asking about internal/a/a_test.go must succeed even though
 		// internal/b/b_test.go has a missing external import.
-		ruleA := snib.Invariant{
+		ruleA := Invariant{
 			Name:    "check-a",
-			Anchors: []snib.Anchor{snib.Func("internal/a", "Ok")},
-			Check: func(r *snib.Run) {
+			Anchors: []Anchor{Func("internal/a", "Ok")},
+			Check: func(r *Run) {
 				af := r.GoFile("internal/a/a_test.go")
 				prog := r.Types()
 				shadowCalls := findFileCallsInFunc(prog, af, "TestShadowed")
@@ -753,27 +751,27 @@ func TestBrokenImport(t *testing.T) {
 					r.Fatalf("TestShadowed calls = %+v, want resolved fakeOS.Exit", shadowCalls)
 				}
 				realCalls := findFileCallsInFunc(prog, af, "TestReal")
-				if len(realCalls) != 1 || !realCalls[0].IsResolved() || realCalls[0].Object != (snib.Identity{Pkg: "os", Name: "Exit"}) {
+				if len(realCalls) != 1 || !realCalls[0].IsResolved() || realCalls[0].Object != (Identity{Pkg: "os", Name: "Exit"}) {
 					r.Fatalf("TestReal calls = %+v, want resolved os.Exit", realCalls)
 				}
 			},
 		}
-		if res := snib.Evaluate(corpus, ruleA); res.Failed() {
+		if res := Evaluate(corpus, ruleA); res.Failed() {
 			t.Fatalf("ruleA failed despite valid internal/a/a_test.go:\n%s", res)
 		}
 
 		// A rule asking about internal/b/b_test.go must fail with an error
 		// naming internal/b and the missing import.
-		ruleB := snib.Invariant{
+		ruleB := Invariant{
 			Name:    "check-b",
-			Anchors: []snib.Anchor{snib.Func("internal/b", "Ok")},
-			Check: func(r *snib.Run) {
+			Anchors: []Anchor{Func("internal/b", "Ok")},
+			Check: func(r *Run) {
 				bf := r.GoFile("internal/b/b_test.go")
 				prog := r.Types()
 				_ = findFileCallsInFunc(prog, bf, "TestBrokenImport")
 			},
 		}
-		resB := snib.Evaluate(corpus, ruleB)
+		resB := Evaluate(corpus, ruleB)
 		if resB.Err == nil {
 			t.Fatalf("ruleB succeeded, want load/type-check error for internal/b:\n%s", resB)
 		}
@@ -784,7 +782,7 @@ func TestBrokenImport(t *testing.T) {
 	})
 
 	t.Run("transitive main-module dependency of SourceRoots is typed up front", func(t *testing.T) {
-		layout := snib.Layout{
+		layout := Layout{
 			GoRoots:     []string{"internal", "config", "extra"},
 			SourceRoots: []string{"internal"},
 		}
@@ -798,7 +796,7 @@ func Run() int { return config.Value() }
 `,
 			"extra/x.go": "package extra\n\nfunc Unused() int { return 2 }\n",
 		}
-		corpus := snibtest.Fixture(t, layout, "", files)
+		corpus := syntacticFixture(t, layout, files)
 		defer corpus.Close()
 
 		g := corpus.Go()
@@ -806,14 +804,14 @@ func Run() int { return config.Value() }
 		if !ok {
 			t.Fatal("missing config/cfg.go")
 		}
-		if cov := g.FileCoverage(cfgFile); cov != snib.CoverageTypedUpFront {
+		if cov := g.FileCoverage(cfgFile); cov != CoverageTypedUpFront {
 			t.Fatalf("FileCoverage(config/cfg.go) = %v, want CoverageTypedUpFront", cov)
 		}
 		extraFile, ok := g.File("extra/x.go")
 		if !ok {
 			t.Fatal("missing extra/x.go")
 		}
-		if cov := g.FileCoverage(extraFile); cov != snib.CoverageTypedOnDemand {
+		if cov := g.FileCoverage(extraFile); cov != CoverageTypedOnDemand {
 			t.Fatalf("FileCoverage(extra/x.go) = %v, want CoverageTypedOnDemand", cov)
 		}
 		prog := corpus.Types()
@@ -826,7 +824,7 @@ func Run() int { return config.Value() }
 	})
 
 	t.Run("test importing excluded main-module helper shares source-typed production types", func(t *testing.T) {
-		defaultLayout := snib.Layout{
+		defaultLayout := Layout{
 			SourceRoots: []string{"."},
 			GoEnv:       []string{"GOPROXY=off"},
 		}
@@ -840,7 +838,6 @@ func Mk() b.T { return b.T{} }
 `,
 			"internal/a/a.go": "package a\n\nfunc Ok() {}\n",
 			"internal/a/a_test.go": `package a
-
 import (
 	"testing"
 
@@ -855,7 +852,6 @@ func TestUseHelper(t *testing.T) {
 `,
 			"internal/c/c.go": "package c\n\nfunc Ok() {}\n",
 			"internal/c/c_test.go": `package c
-
 import (
 	"testing"
 
@@ -869,7 +865,7 @@ func TestUseHelperToo(t *testing.T) {
 }
 `,
 		}
-		corpus := snibtest.Fixture(t, defaultLayout, "", files)
+		corpus := syntacticFixture(t, defaultLayout, files)
 		defer corpus.Close()
 
 		g := corpus.Go()
@@ -877,7 +873,7 @@ func TestUseHelperToo(t *testing.T) {
 		if !ok {
 			t.Fatal("missing test/helper/h.go")
 		}
-		if cov := g.FileCoverage(hFile); cov != snib.CoverageExcludedLayout {
+		if cov := g.FileCoverage(hFile); cov != CoverageExcludedLayout {
 			t.Fatalf("FileCoverage(test/helper/h.go) = %v, want CoverageExcludedLayout", cov)
 		}
 
@@ -888,8 +884,8 @@ func TestUseHelperToo(t *testing.T) {
 		}
 		aCalls := findFileCallsInFunc(prog, af, "TestUseHelper")
 		if len(aCalls) != 2 ||
-			!aCalls[0].IsResolved() || aCalls[0].Object != (snib.Identity{Pkg: "example.com/fixture/internal/b", Name: "Use"}) ||
-			!aCalls[1].IsResolved() || aCalls[1].Object != (snib.Identity{Pkg: "example.com/fixture/test/helper", Name: "Mk"}) {
+			!aCalls[0].IsResolved() || aCalls[0].Object != (Identity{Pkg: "example.com/fixture/internal/b", Name: "Use"}) ||
+			!aCalls[1].IsResolved() || aCalls[1].Object != (Identity{Pkg: "example.com/fixture/test/helper", Name: "Mk"}) {
 			t.Fatalf("a_test.go calls = %+v, want [b.Use, helper.Mk]", aCalls)
 		}
 		// 2 checks: a [test] + test/helper (dependency only).
@@ -903,8 +899,8 @@ func TestUseHelperToo(t *testing.T) {
 		}
 		cCalls := findFileCallsInFunc(prog, cf, "TestUseHelperToo")
 		if len(cCalls) != 2 ||
-			!cCalls[0].IsResolved() || cCalls[0].Object != (snib.Identity{Pkg: "example.com/fixture/internal/b", Name: "Use"}) ||
-			!cCalls[1].IsResolved() || cCalls[1].Object != (snib.Identity{Pkg: "example.com/fixture/test/helper", Name: "Mk"}) {
+			!cCalls[0].IsResolved() || cCalls[0].Object != (Identity{Pkg: "example.com/fixture/internal/b", Name: "Use"}) ||
+			!cCalls[1].IsResolved() || cCalls[1].Object != (Identity{Pkg: "example.com/fixture/test/helper", Name: "Mk"}) {
 			t.Fatalf("c_test.go calls = %+v, want [b.Use, helper.Mk]", cCalls)
 		}
 		// 3 checks total: test/helper was typed once and reused by c [test].
@@ -917,20 +913,20 @@ func TestUseHelperToo(t *testing.T) {
 		if len(hCalls) != 0 {
 			t.Fatalf("expected 0 calls in Mk, got %+v", hCalls)
 		}
-		var hSels []snib.Resolution
+		var hSels []Resolution
 		ast.Inspect(hFile.Syntax(), func(n ast.Node) bool {
 			if sel, ok := n.(*ast.SelectorExpr); ok {
-				hSels = append(hSels, prog.ResolveSelector(hFile, sel))
+				hSels = append(hSels, prog.resolveSelector(hFile, sel))
 			}
 			return true
 		})
-		if len(hSels) == 0 || !hSels[0].IsUnresolved() || hSels[0].Reason != snib.ReasonMissingTypeInfo {
+		if len(hSels) == 0 || !hSels[0].IsUnresolved() || hSels[0].Reason != ReasonMissingTypeInfo {
 			t.Fatalf("excluded h.go selector = %+v, want Unresolved(ReasonMissingTypeInfo)", hSels)
 		}
 	})
 
 	t.Run("external test with in-package test and rebuilt excluded helper resolves", func(t *testing.T) {
-		defaultLayout := snib.Layout{
+		defaultLayout := Layout{
 			SourceRoots: []string{"."},
 			GoEnv:       []string{"GOPROXY=off"},
 		}
@@ -943,7 +939,6 @@ import "testing"
 func TestInPkg(t *testing.T) { _ = t }
 `,
 			"internal/b/x_test.go": `package b_test
-
 import (
 	"testing"
 
@@ -963,7 +958,7 @@ import "example.com/fixture/internal/b"
 func Mk() b.T { return b.T{} }
 `,
 		}
-		corpus := snibtest.Fixture(t, defaultLayout, "", files)
+		corpus := syntacticFixture(t, defaultLayout, files)
 		defer corpus.Close()
 
 		g := corpus.Go()
@@ -971,7 +966,7 @@ func Mk() b.T { return b.T{} }
 		if !ok {
 			t.Fatal("missing test/helper/h.go")
 		}
-		if cov := g.FileCoverage(hFile); cov != snib.CoverageExcludedLayout {
+		if cov := g.FileCoverage(hFile); cov != CoverageExcludedLayout {
 			t.Fatalf("FileCoverage(test/helper/h.go) = %v, want CoverageExcludedLayout", cov)
 		}
 
@@ -982,26 +977,26 @@ func Mk() b.T { return b.T{} }
 		}
 		calls := findFileCallsInFunc(prog, xf, "TestExternalUsesRebuiltHelper")
 		if len(calls) != 2 ||
-			!calls[0].IsResolved() || calls[0].Object != (snib.Identity{Pkg: "example.com/fixture/internal/b", Name: "Use"}) ||
-			!calls[1].IsResolved() || calls[1].Object != (snib.Identity{Pkg: "example.com/fixture/test/helper", Name: "Mk"}) {
+			!calls[0].IsResolved() || calls[0].Object != (Identity{Pkg: "example.com/fixture/internal/b", Name: "Use"}) ||
+			!calls[1].IsResolved() || calls[1].Object != (Identity{Pkg: "example.com/fixture/test/helper", Name: "Mk"}) {
 			t.Fatalf("x_test.go calls = %+v, want [b.Use, helper.Mk]", calls)
 		}
 
 		// Excluded helper file still has no index and remains unresolved.
-		var hSels []snib.Resolution
+		var hSels []Resolution
 		ast.Inspect(hFile.Syntax(), func(n ast.Node) bool {
 			if sel, ok := n.(*ast.SelectorExpr); ok {
-				hSels = append(hSels, prog.ResolveSelector(hFile, sel))
+				hSels = append(hSels, prog.resolveSelector(hFile, sel))
 			}
 			return true
 		})
-		if len(hSels) == 0 || !hSels[0].IsUnresolved() || hSels[0].Reason != snib.ReasonMissingTypeInfo {
+		if len(hSels) == 0 || !hSels[0].IsUnresolved() || hSels[0].Reason != ReasonMissingTypeInfo {
 			t.Fatalf("excluded h.go selector = %+v, want Unresolved(ReasonMissingTypeInfo)", hSels)
 		}
 	})
 
 	t.Run("main-module import outside GoRoots fails only importing unit", func(t *testing.T) {
-		internalOnly := snib.Layout{
+		internalOnly := Layout{
 			GoRoots:     []string{"internal"},
 			SourceRoots: []string{"internal"},
 			GoEnv:       []string{"GOPROXY=off"},
@@ -1010,7 +1005,6 @@ func Mk() b.T { return b.T{} }
 			"tools/x/x.go":    "package x\n\nfunc Run() {}\n",
 			"internal/a/a.go": "package a\n\nfunc Ok() {}\n",
 			"internal/a/a_test.go": `package a
-
 import (
 	"testing"
 
@@ -1024,7 +1018,6 @@ func TestCallsOutsideRoot(t *testing.T) {
 `,
 			"internal/b/b.go": "package b\n\nfunc Ok() {}\n",
 			"internal/b/b_test.go": `package b
-
 import (
 	"os"
 	"testing"
@@ -1036,33 +1029,33 @@ func TestCallsOS(t *testing.T) {
 }
 `,
 		}
-		corpus := snibtest.Fixture(t, internalOnly, "", files)
+		corpus := syntacticFixture(t, internalOnly, files)
 		defer corpus.Close()
 
-		ruleB := snib.Invariant{
+		ruleB := Invariant{
 			Name:    "check-b",
-			Anchors: []snib.Anchor{snib.Func("internal/b", "Ok")},
-			Check: func(r *snib.Run) {
+			Anchors: []Anchor{Func("internal/b", "Ok")},
+			Check: func(r *Run) {
 				bf := r.GoFile("internal/b/b_test.go")
 				calls := findFileCallsInFunc(r.Types(), bf, "TestCallsOS")
-				if len(calls) != 1 || !calls[0].IsResolved() || calls[0].Object != (snib.Identity{Pkg: "os", Name: "Exit"}) {
+				if len(calls) != 1 || !calls[0].IsResolved() || calls[0].Object != (Identity{Pkg: "os", Name: "Exit"}) {
 					r.Fatalf("b_test.go calls = %+v, want [os.Exit]", calls)
 				}
 			},
 		}
-		if resB := snib.Evaluate(corpus, ruleB); resB.Failed() {
+		if resB := Evaluate(corpus, ruleB); resB.Failed() {
 			t.Fatalf("ruleB failed despite unrelated outside-GoRoots import in a_test.go:\n%s", resB)
 		}
 
-		ruleA := snib.Invariant{
+		ruleA := Invariant{
 			Name:    "check-a",
-			Anchors: []snib.Anchor{snib.Func("internal/a", "Ok")},
-			Check: func(r *snib.Run) {
+			Anchors: []Anchor{Func("internal/a", "Ok")},
+			Check: func(r *Run) {
 				af := r.GoFile("internal/a/a_test.go")
 				_ = findFileCallsInFunc(r.Types(), af, "TestCallsOutsideRoot")
 			},
 		}
-		resA := snib.Evaluate(corpus, ruleA)
+		resA := Evaluate(corpus, ruleA)
 		if resA.Err == nil {
 			t.Fatalf("ruleA succeeded, want error for outside-GoRoots main-module import:\n%s", resA)
 		}

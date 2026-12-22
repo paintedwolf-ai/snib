@@ -120,35 +120,45 @@ func useCgo() {
 		t.Fatal("internal/a not in typed program")
 	}
 
-	findCallsInFunc := func(pkg *snib.TypedPackage, funcName string) []snib.Resolution {
+	findCallsInFunc := func(pkg *snib.TypedPackage, dir, funcName string) ([]snib.Resolution, snib.Result) {
 		var out []snib.Resolution
-		for _, sf := range pkg.Syntax() {
-			for _, decl := range sf.Decls {
-				fn, ok := decl.(*ast.FuncDecl)
-				if !ok || fn.Name.Name != funcName || fn.Body == nil {
-					continue
-				}
-				ast.Inspect(fn.Body, func(n ast.Node) bool {
-					if call, ok := n.(*ast.CallExpr); ok {
-						out = append(out, pkg.Callee(call))
+		res := snib.Evaluate(corpus, snib.Invariant{
+			Name:    "find-calls-" + funcName,
+			Anchors: []snib.Anchor{snib.Package(dir)},
+			Check: func(r *snib.Run) {
+				for i, sf := range pkg.Syntax() {
+					f := pkg.Files[i]
+					for _, decl := range sf.Decls {
+						fn, ok := decl.(*ast.FuncDecl)
+						if !ok || fn.Name.Name != funcName || fn.Body == nil {
+							continue
+						}
+						ast.Inspect(fn.Body, func(n ast.Node) bool {
+							if call, ok := n.(*ast.CallExpr); ok {
+								out = append(out, r.Callee(f, call))
+							}
+							return true
+						})
 					}
-					return true
-				})
-			}
-		}
-		return out
+				}
+			},
+		})
+		return out, res
 	}
 
 	t.Run("direct qualified call", func(t *testing.T) {
-		got := findCallsInFunc(pkgA, "direct")
+		got, res := findCallsInFunc(pkgA, "internal/a", "direct")
+		snibtest.Expect(t, res, snibtest.Passes, 0)
 		if len(got) != 1 || !got[0].IsResolved() || !got[0].Object.Is("os", "Exit") {
 			t.Fatalf("direct = %+v, want resolved os.Exit", got)
 		}
 	})
 
 	t.Run("shadowed qualifier resolves to fake.Exit regardless of local name", func(t *testing.T) {
-		got1 := findCallsInFunc(pkgA, "shadow")
-		got2 := findCallsInFunc(pkgA, "shadowRenamed")
+		got1, res1 := findCallsInFunc(pkgA, "internal/a", "shadow")
+		got2, res2 := findCallsInFunc(pkgA, "internal/a", "shadowRenamed")
+		snibtest.Expect(t, res1, snibtest.Passes, 0)
+		snibtest.Expect(t, res2, snibtest.Passes, 0)
 		want := snib.Identity{Pkg: "example.com/fixture/internal/a", Recv: "fake", Name: "Exit"}
 		if len(got1) != 1 || !got1[0].IsResolved() || got1[0].Object != want {
 			t.Fatalf("shadow = %+v, want %v", got1, want)
@@ -159,46 +169,58 @@ func useCgo() {
 	})
 
 	t.Run("dot import resolves to os.Exit", func(t *testing.T) {
-		got := findCallsInFunc(pkgA, "dot")
+		got, res := findCallsInFunc(pkgA, "internal/a", "dot")
+		snibtest.Expect(t, res, snibtest.Passes, 0)
 		if len(got) != 1 || !got[0].IsResolved() || !got[0].Object.Is("os", "Exit") {
 			t.Fatalf("dot = %+v, want resolved os.Exit", got)
 		}
 	})
 
 	t.Run("versioned import path resolves to yaml.v3.Load", func(t *testing.T) {
-		got := findCallsInFunc(pkgA, "versioned")
+		got, res := findCallsInFunc(pkgA, "internal/a", "versioned")
+		snibtest.Expect(t, res, snibtest.Passes, 0)
 		if len(got) != 1 || !got[0].IsResolved() || !got[0].Object.Is("example.com/fixture/internal/yaml.v3", "Load") {
 			t.Fatalf("versioned = %+v, want resolved yaml.v3.Load", got)
 		}
 	})
 
 	t.Run("function value is dynamic call while selector resolves to os.Exit", func(t *testing.T) {
-		got := findCallsInFunc(pkgA, "fnVal")
+		got, res := findCallsInFunc(pkgA, "internal/a", "fnVal")
+		snibtest.Expect(t, res, snibtest.Passes, 0)
 		if len(got) != 1 || !got[0].IsDynamicCall() {
 			t.Fatalf("fnVal call = %+v, want dynamic call", got)
 		}
 		var selRes []snib.Resolution
-		for _, sf := range pkgA.Syntax() {
-			for _, decl := range sf.Decls {
-				fn, ok := decl.(*ast.FuncDecl)
-				if !ok || fn.Name.Name != "fnVal" {
-					continue
-				}
-				ast.Inspect(fn.Body, func(n ast.Node) bool {
-					if sel, ok := n.(*ast.SelectorExpr); ok {
-						selRes = append(selRes, pkgA.ResolveSelector(sel))
+		evalRes := snib.Evaluate(corpus, snib.Invariant{
+			Name:    "fnval-selector",
+			Anchors: []snib.Anchor{snib.Package("internal/a")},
+			Check: func(r *snib.Run) {
+				for i, sf := range pkgA.Syntax() {
+					f := pkgA.Files[i]
+					for _, decl := range sf.Decls {
+						fn, ok := decl.(*ast.FuncDecl)
+						if !ok || fn.Name.Name != "fnVal" {
+							continue
+						}
+						ast.Inspect(fn.Body, func(n ast.Node) bool {
+							if sel, ok := n.(*ast.SelectorExpr); ok {
+								selRes = append(selRes, r.ResolveSelector(f, sel))
+							}
+							return true
+						})
 					}
-					return true
-				})
-			}
-		}
+				}
+			},
+		})
+		snibtest.Expect(t, evalRes, snibtest.Passes, 0)
 		if len(selRes) != 1 || !selRes[0].IsResolved() || !selRes[0].Object.Is("os", "Exit") {
 			t.Fatalf("fnVal selector = %+v, want resolved os.Exit", selRes)
 		}
 	})
 
 	t.Run("conversion and builtin are not references", func(t *testing.T) {
-		got := findCallsInFunc(pkgA, "convAndBuiltin")
+		got, res := findCallsInFunc(pkgA, "internal/a", "convAndBuiltin")
+		snibtest.Expect(t, res, snibtest.Passes, 0)
 		if len(got) != 2 {
 			t.Fatalf("convAndBuiltin len = %d, want 2", len(got))
 		}
@@ -211,7 +233,8 @@ func useCgo() {
 	})
 
 	t.Run("receivers: aliases, named/unnamed/local interfaces, export data, error, generics", func(t *testing.T) {
-		got := findCallsInFunc(pkgA, "receivers")
+		got, res := findCallsInFunc(pkgA, "internal/a", "receivers")
+		snibtest.Expect(t, res, snibtest.Passes, 0)
 		if len(got) != 11 {
 			t.Fatalf("receivers len = %d, want 11: %+v", len(got), got)
 		}
@@ -242,7 +265,8 @@ func useCgo() {
 			t.Errorf("struct field func call receivers[10] = %+v, want dynamic call", got[10])
 		}
 
-		localCalls := findCallsInFunc(pkgA, "localInterface")
+		localCalls, localRes := findCallsInFunc(pkgA, "internal/a", "localInterface")
+		snibtest.Expect(t, localRes, snibtest.Passes, 0)
 		if len(localCalls) != 1 || !localCalls[0].IsDynamicCall() {
 			t.Fatalf("local interface call = %+v, want dynamic call", localCalls)
 		}
@@ -253,7 +277,8 @@ func useCgo() {
 		if !ok {
 			t.Fatal("internal/cgo not in typed program")
 		}
-		got := findCallsInFunc(pkgC, "useCgo")
+		got, res := findCallsInFunc(pkgC, "internal/cgo", "useCgo")
+		snibtest.Expect(t, res, snibtest.Unresolved, 1)
 		if len(got) != 2 {
 			t.Fatalf("useCgo len = %d, want 2: %+v", len(got), got)
 		}
@@ -347,30 +372,38 @@ type H struct {
 		pkg := prog.Packages["example.com/fixture/internal/chain"]
 		var chainCalls, plainCalls []snib.Resolution
 		var fieldRes snib.Resolution
-		for _, sf := range pkg.Syntax() {
-			for _, decl := range sf.Decls {
-				fn, ok := decl.(*ast.FuncDecl)
-				if !ok || fn.Body == nil {
-					continue
+		res := snib.Evaluate(corpus, snib.Invariant{
+			Name:    "chain-edge",
+			Anchors: []snib.Anchor{snib.Package("internal/chain")},
+			Check: func(r *snib.Run) {
+				for i, sf := range pkg.Syntax() {
+					f := pkg.Files[i]
+					for _, decl := range sf.Decls {
+						fn, ok := decl.(*ast.FuncDecl)
+						if !ok || fn.Body == nil {
+							continue
+						}
+						ast.Inspect(fn.Body, func(n ast.Node) bool {
+							if call, ok := n.(*ast.CallExpr); ok {
+								res := r.ResolveCall(f, call)
+								if fn.Name.Name == "chained" {
+									chainCalls = append(chainCalls, res)
+								} else if fn.Name.Name == "plain" {
+									plainCalls = append(plainCalls, res)
+								}
+							}
+							if fn.Name.Name == "chained" {
+								if sel, ok := n.(*ast.SelectorExpr); ok && sel.Sel.Name == "f" {
+									fieldRes = r.ResolveIdent(f, sel.Sel)
+								}
+							}
+							return true
+						})
+					}
 				}
-				ast.Inspect(fn.Body, func(n ast.Node) bool {
-					if call, ok := n.(*ast.CallExpr); ok {
-						res := pkg.ResolveCall(call)
-						if fn.Name.Name == "chained" {
-							chainCalls = append(chainCalls, res)
-						} else if fn.Name.Name == "plain" {
-							plainCalls = append(plainCalls, res)
-						}
-					}
-					if fn.Name.Name == "chained" {
-						if sel, ok := n.(*ast.SelectorExpr); ok && sel.Sel.Name == "f" {
-							fieldRes = pkg.ResolveIdent(sel.Sel)
-						}
-					}
-					return true
-				})
-			}
-		}
+			},
+		})
+		snibtest.Expect(t, res, snibtest.Passes, 0)
 		if len(chainCalls) != 2 {
 			t.Fatalf("chained calls = %d, want 2", len(chainCalls))
 		}
@@ -388,30 +421,38 @@ type H struct {
 	t.Run("package name, type-switch var, and blank ident are not unresolved while real use resolves", func(t *testing.T) {
 		pkg := prog.Packages["example.com/fixture/internal/chain"]
 		sf := pkg.Syntax()[0]
-		if res := pkg.ResolveIdent(sf.Name); res.Kind != snib.NotAReference {
-			t.Fatalf("package name = %+v, want NotAReference", res)
-		}
+		f := pkg.Files[0]
 		var sawExit bool
-		for _, decl := range sf.Decls {
-			fn, ok := decl.(*ast.FuncDecl)
-			if !ok || fn.Name.Name != "declForms" {
-				continue
-			}
-			ast.Inspect(fn.Body, func(n ast.Node) bool {
-				id, ok := n.(*ast.Ident)
-				if !ok {
-					return true
+		res := snib.Evaluate(corpus, snib.Invariant{
+			Name:    "decl-forms",
+			Anchors: []snib.Anchor{snib.Package("internal/chain")},
+			Check: func(r *snib.Run) {
+				if res := r.ResolveIdent(f, sf.Name); res.Kind != snib.NotAReference {
+					t.Fatalf("package name = %+v, want NotAReference", res)
 				}
-				res := pkg.ResolveIdent(id)
-				if res.IsUnresolved() {
-					t.Errorf("ident %q at %v unexpectedly unresolved: %s", id.Name, corpus.Go().Position(id.Pos()), res)
+				for _, decl := range sf.Decls {
+					fn, ok := decl.(*ast.FuncDecl)
+					if !ok || fn.Name.Name != "declForms" {
+						continue
+					}
+					ast.Inspect(fn.Body, func(n ast.Node) bool {
+						id, ok := n.(*ast.Ident)
+						if !ok {
+							return true
+						}
+						res := r.ResolveIdent(f, id)
+						if res.IsUnresolved() {
+							t.Errorf("ident %q at %v unexpectedly unresolved: %s", id.Name, corpus.Go().Position(id.Pos()), res)
+						}
+						if id.Name == "Exit" && res.IsResolved() && res.Object.Is("os", "Exit") {
+							sawExit = true
+						}
+						return true
+					})
 				}
-				if id.Name == "Exit" && res.IsResolved() && res.Object.Is("os", "Exit") {
-					sawExit = true
-				}
-				return true
-			})
-		}
+			},
+		})
+		snibtest.Expect(t, res, snibtest.Passes, 0)
 		if !sawExit {
 			t.Fatal("expected os.Exit use beside declaration forms to resolve")
 		}
@@ -423,18 +464,26 @@ type H struct {
 			t.Fatalf("clean cgo package reported TypeErrors: %v", errs)
 		}
 		var callRes, selRes, idRes snib.Resolution
-		for _, sf := range pkg.Syntax() {
-			ast.Inspect(sf, func(n ast.Node) bool {
-				if call, ok := n.(*ast.CallExpr); ok {
-					callRes = pkg.ResolveCall(call)
+		res := snib.Evaluate(corpus, snib.Invariant{
+			Name:    "cgo-clean",
+			Anchors: []snib.Anchor{snib.Package("internal/cgoclean")},
+			Check: func(r *snib.Run) {
+				for i, sf := range pkg.Syntax() {
+					f := pkg.Files[i]
+					ast.Inspect(sf, func(n ast.Node) bool {
+						if call, ok := n.(*ast.CallExpr); ok {
+							callRes = r.ResolveCall(f, call)
+						}
+						if sel, ok := n.(*ast.SelectorExpr); ok && sel.Sel.Name == "malloc" {
+							selRes = r.ResolveSelector(f, sel)
+							idRes = r.ResolveIdent(f, sel.Sel)
+						}
+						return true
+					})
 				}
-				if sel, ok := n.(*ast.SelectorExpr); ok && sel.Sel.Name == "malloc" {
-					selRes = pkg.ResolveSelector(sel)
-					idRes = pkg.ResolveIdent(sel.Sel)
-				}
-				return true
-			})
-		}
+			},
+		})
+		snibtest.Expect(t, res, snibtest.Passes, 0)
 		if !callRes.IsResolved() || !selRes.IsResolved() || !idRes.IsResolved() {
 			t.Fatalf("expected all three resolved: call=%+v sel=%+v id=%+v", callRes, selRes, idRes)
 		}
@@ -449,25 +498,33 @@ type H struct {
 			t.Fatal("expected TypeErrors on cgo package with type errors, got none")
 		}
 		var missingRes, gRes snib.Resolution
-		for _, sf := range pkg.Syntax() {
-			ast.Inspect(sf, func(n ast.Node) bool {
-				call, ok := n.(*ast.CallExpr)
-				if !ok {
-					return true
+		res := snib.Evaluate(corpus, snib.Invariant{
+			Name:    "cgo-err",
+			Anchors: []snib.Anchor{snib.Package("internal/cgoerr")},
+			Check: func(r *snib.Run) {
+				for i, sf := range pkg.Syntax() {
+					f := pkg.Files[i]
+					ast.Inspect(sf, func(n ast.Node) bool {
+						call, ok := n.(*ast.CallExpr)
+						if !ok {
+							return true
+						}
+						switch fn := call.Fun.(type) {
+						case *ast.Ident:
+							if fn.Name == "missing" {
+								missingRes = r.ResolveCall(f, call)
+							}
+						case *ast.SelectorExpr:
+							if fn.Sel.Name == "G" {
+								gRes = r.ResolveCall(f, call)
+							}
+						}
+						return true
+					})
 				}
-				switch f := call.Fun.(type) {
-				case *ast.Ident:
-					if f.Name == "missing" {
-						missingRes = pkg.ResolveCall(call)
-					}
-				case *ast.SelectorExpr:
-					if f.Sel.Name == "G" {
-						gRes = pkg.ResolveCall(call)
-					}
-				}
-				return true
-			})
-		}
+			},
+		})
+		snibtest.Expect(t, res, snibtest.Unresolved, 2)
 		if !missingRes.IsUnresolved() || missingRes.Reason != snib.ReasonCgoTypeError || !strings.Contains(missingRes.Detail, "undefined: missing") {
 			t.Fatalf("missing() = %+v, want unresolved ReasonCgoTypeError citing undefined: missing", missingRes)
 		}
@@ -482,31 +539,39 @@ type H struct {
 	t.Run("embedded fields resolve to their types while named field type also resolves", func(t *testing.T) {
 		pkg := prog.Packages["example.com/fixture/internal/embed"]
 		var got []snib.Identity
-		for _, sf := range pkg.Syntax() {
-			for _, decl := range sf.Decls {
-				gd, ok := decl.(*ast.GenDecl)
-				if !ok {
-					continue
-				}
-				for _, spec := range gd.Specs {
-					ts, ok := spec.(*ast.TypeSpec)
-					if !ok || ts.Name.Name != "H" {
-						continue
-					}
-					st := ts.Type.(*ast.StructType)
-					for _, field := range st.Fields.List {
-						ast.Inspect(field.Type, func(n ast.Node) bool {
-							if id, ok := n.(*ast.Ident); ok {
-								if res := pkg.ResolveIdent(id); res.IsResolved() {
-									got = append(got, res.Object)
-								}
+		res := snib.Evaluate(corpus, snib.Invariant{
+			Name:    "embed-fields",
+			Anchors: []snib.Anchor{snib.Package("internal/embed")},
+			Check: func(r *snib.Run) {
+				for i, sf := range pkg.Syntax() {
+					f := pkg.Files[i]
+					for _, decl := range sf.Decls {
+						gd, ok := decl.(*ast.GenDecl)
+						if !ok {
+							continue
+						}
+						for _, spec := range gd.Specs {
+							ts, ok := spec.(*ast.TypeSpec)
+							if !ok || ts.Name.Name != "H" {
+								continue
 							}
-							return true
-						})
+							st := ts.Type.(*ast.StructType)
+							for _, field := range st.Fields.List {
+								ast.Inspect(field.Type, func(n ast.Node) bool {
+									if id, ok := n.(*ast.Ident); ok {
+										if res := r.ResolveIdent(f, id); res.IsResolved() {
+											got = append(got, res.Object)
+										}
+									}
+									return true
+								})
+							}
+						}
 					}
 				}
-			}
-		}
+			},
+		})
+		snibtest.Expect(t, res, snibtest.Passes, 0)
 		want := []snib.Identity{
 			{Pkg: "example.com/fixture/internal/embed", Name: "Base"},
 			{Pkg: "io", Name: "Closer"},

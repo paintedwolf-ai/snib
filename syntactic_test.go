@@ -757,7 +757,7 @@ func valRef() {
 			switch node := n.(type) {
 			case *ast.CallExpr:
 				syn := f.resolveCallSyntactic(node)
-				typed := pkg.ResolveCall(node)
+				typed := pkg.resolveCall(node)
 				checkAgree(f.Rel, "call", syn, typed)
 				if f.Rel == "internal/agree/shadow.go" {
 					if syn.Kind != Unresolved || syn.Reason != ReasonShadowedQualifier {
@@ -773,11 +773,11 @@ func valRef() {
 				}
 			case *ast.SelectorExpr:
 				syn := f.resolveSelectorSyntactic(node)
-				typed := pkg.ResolveSelector(node)
+				typed := pkg.resolveSelector(node)
 				checkAgree(f.Rel, "selector", syn, typed)
 			case *ast.Ident:
 				syn := f.resolveIdentSyntactic(node)
-				typed := pkg.ResolveIdent(node)
+				typed := pkg.resolveIdent(node)
 				checkAgree(f.Rel, "ident", syn, typed)
 			}
 			return true

@@ -24,8 +24,8 @@ var probeRule = snib.Invariant{
 	Exempt:  []snib.Exemption{{Key: "internal/app/main.go:main", Reason: "process entry point"}},
 	Check: func(r *snib.Run) {
 		for _, f := range r.GoFiles(snib.Production, "internal") {
-			f.Calls(f.Syntax(), func(call *ast.CallExpr, pkg, name string) {
-				if pkg == "os" && name == "Exit" && !snib.Under(f, "internal/door") && !r.Exempt(f.Site(call.Pos())) {
+			r.Calls(f, f.Syntax(), func(call *ast.CallExpr, id snib.Identity) {
+				if id.Is("os", "Exit") && !snib.Under(f, "internal/door") && !r.Exempt(f.Site(call.Pos())) {
 					r.ReportAt(call.Pos(), "os.Exit outside internal/door")
 				}
 			})
@@ -150,13 +150,14 @@ func TestTypedProgramAndRootPackage(t *testing.T) {
 		Check: func(r *snib.Run) {
 			pkg := r.TypedPackage(".")
 			found := 0
-			for _, f := range pkg.Syntax() {
-				ast.Inspect(f, func(n ast.Node) bool {
+			for i, sf := range pkg.Syntax() {
+				f := pkg.Files[i]
+				ast.Inspect(sf, func(n ast.Node) bool {
 					call, ok := n.(*ast.CallExpr)
 					if !ok {
 						return true
 					}
-					if res := pkg.Callee(call); res.IsResolved() && res.Object.Is("example.com/fixture/internal/door", "Exit") {
+					if res := r.Callee(f, call); res.IsResolved() && res.Object.Is("example.com/fixture/internal/door", "Exit") {
 						found++
 					}
 					return true
@@ -234,8 +235,8 @@ func TestFindingsReportAndReportKey(t *testing.T) {
 			Anchors: []snib.Anchor{snib.Func("internal/app", "main")},
 			Check: func(r *snib.Run) {
 				f := r.GoFile("internal/app/main.go")
-				f.Calls(f.Syntax(), func(call *ast.CallExpr, pkg, name string) {
-					if pkg == "os" && name == "Exit" {
+				r.Calls(f, f.Syntax(), func(call *ast.CallExpr, id snib.Identity) {
+					if id.Is("os", "Exit") {
 						r.ReportAt(call.Pos(), "os.Exit call")
 					}
 				})
@@ -255,8 +256,8 @@ func TestFindingsReportAndReportKey(t *testing.T) {
 			Anchors: []snib.Anchor{snib.Func("internal/app", "main")},
 			Check: func(r *snib.Run) {
 				f := r.GoFile("internal/app/main.go")
-				f.Calls(f.Syntax(), func(call *ast.CallExpr, pkg, name string) {
-					if pkg == "os" && name == "Exit" {
+				r.Calls(f, f.Syntax(), func(call *ast.CallExpr, id snib.Identity) {
+					if id.Is("os", "Exit") {
 						r.ReportKey(f.Site(call.Pos()), call.Pos(), "os.Exit call")
 					}
 				})
@@ -278,8 +279,8 @@ func TestFindingsReportAndReportKey(t *testing.T) {
 			Exempt:  []snib.Exemption{{Key: "internal/app/main.go:main", Reason: "entry point"}},
 			Check: func(r *snib.Run) {
 				f := r.GoFile("internal/app/main.go")
-				f.Calls(f.Syntax(), func(call *ast.CallExpr, pkg, name string) {
-					if pkg == "os" && name == "Exit" {
+				r.Calls(f, f.Syntax(), func(call *ast.CallExpr, id snib.Identity) {
+					if id.Is("os", "Exit") {
 						r.ReportKey(f.Site(call.Pos()), call.Pos(), "os.Exit call")
 					}
 				})
@@ -296,7 +297,7 @@ func TestFindingsReportAndReportKey(t *testing.T) {
 			Exempt:  []snib.Exemption{{Key: "internal/app/clean.go:clean", Reason: "no longer needed"}},
 			Check: func(r *snib.Run) {
 				f := r.GoFile("internal/app/clean.go")
-				f.Calls(f.Syntax(), func(call *ast.CallExpr, pkg, name string) {
+				r.Calls(f, f.Syntax(), func(call *ast.CallExpr, id snib.Identity) {
 					r.ReportKey(f.Site(call.Pos()), call.Pos(), "unexpected call")
 				})
 			},
@@ -329,8 +330,8 @@ func TestReformatMovesLineOnly(t *testing.T) {
 		Anchors: []snib.Anchor{snib.Func("internal/app", "main")},
 		Check: func(r *snib.Run) {
 			f := r.GoFile("internal/app/main.go")
-			f.Calls(f.Syntax(), func(call *ast.CallExpr, pkg, name string) {
-				if pkg == "os" && name == "Exit" {
+			r.Calls(f, f.Syntax(), func(call *ast.CallExpr, id snib.Identity) {
+				if id.Is("os", "Exit") {
 					r.ReportKey(f.Site(call.Pos()), call.Pos(), "os.Exit call")
 				}
 			})

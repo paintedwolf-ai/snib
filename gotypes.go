@@ -1031,8 +1031,3 @@ func (r *Run) TypedPackage(dir string) *TypedPackage {
 	}
 	return pkg
 }
-
-// Callee resolves the callee of call through the package's type information.
-func (p *TypedPackage) Callee(call *ast.CallExpr) Resolution {
-	return p.ResolveCall(call)
-}
