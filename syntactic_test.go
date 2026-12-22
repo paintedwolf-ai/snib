@@ -418,7 +418,8 @@ func use(t time.Time) {
 	// ReasonTypesRequired only when targeting the file's own package and name.
 	runRefsTo := func(target Identity) Result {
 		return Evaluate(corpus, Invariant{
-			Claim: "Unchecked files must preserve binding identity so shadowed names cannot pass silently.", Name: "refs-to-" + target.String(),
+			Name:    "refs-to-" + target.String(),
+			Claim:   "Unchecked files must preserve binding identity so shadowed names cannot pass silently.",
 			Anchors: []Anchor{Package("internal/app")},
 			Check: func(r *Run) {
 				f := r.GoFile("test/app/app.go")
@@ -626,7 +627,8 @@ func TestGoListFailureAbortsFailClosed(t *testing.T) {
 		corpus := Load(root, brokenLayout)
 		defer corpus.Close()
 		res := Evaluate(corpus, Invariant{
-			Claim: "Unchecked files must preserve binding identity so shadowed names cannot pass silently.", Name: "broken-go-list-import",
+			Name:    "broken-go-list-import",
+			Claim:   "Unchecked files must preserve binding identity so shadowed names cannot pass silently.",
 			Anchors: []Anchor{Package("internal/app")},
 			Check: func(r *Run) {
 				f := r.GoFile("internal/app/app.go")
@@ -642,7 +644,8 @@ func TestGoListFailureAbortsFailClosed(t *testing.T) {
 		corpus := Load(root, brokenLayout)
 		defer corpus.Close()
 		res := Evaluate(corpus, Invariant{
-			Claim: "Unchecked files must preserve binding identity so shadowed names cannot pass silently.", Name: "broken-go-list-coverage",
+			Name:    "broken-go-list-coverage",
+			Claim:   "Unchecked files must preserve binding identity so shadowed names cannot pass silently.",
 			Anchors: []Anchor{Package("internal/app")},
 			Check: func(r *Run) {
 				f := r.GoFile("internal/app/app.go")

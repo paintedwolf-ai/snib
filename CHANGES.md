@@ -2,6 +2,10 @@
 
 ## v0.3.0
 
+- Add a claim to each invariant, including test rules. For example, write
+  `Claim: "Only the entry point may exit the process so callers can finish cleanup.",`
+  beside `Name`. Evaluation rejects blank claims. Failures print `Result.Claim`.
+
 - `ReportKey` rejects blank keys. Use `r.ReportAt(pos, format, args...)`
   for an unkeyed finding.
 - Enroll complete families with `os.Exit(snibtest.Run(m, family))` in TestMain.

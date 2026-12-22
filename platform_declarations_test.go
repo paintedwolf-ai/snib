@@ -15,7 +15,8 @@ func evalOnFile(t *testing.T, files map[string]string, target string, check func
 	defer corpus.Close()
 	var cov snib.FileCoverage
 	rule := snib.Invariant{
-		Claim: "Platform declarations must identify the same subject for every supported build.", Name: "check",
+		Name:    "check",
+		Claim:   "Platform declarations must identify the same subject for every supported build.",
 		Anchors: []snib.Anchor{snib.GoPath("internal/a/a.go")},
 		Check: func(r *snib.Run) {
 			f := r.GoFile(target)
@@ -280,7 +281,8 @@ func PROBE(any) {}
 				var status snib.StringStatus
 				found := false
 				res := snib.Evaluate(corpus, snib.Invariant{
-					Claim: "Platform declarations must identify the same subject for every supported build.", Name: "probe",
+					Name:    "probe",
+					Claim:   "Platform declarations must identify the same subject for every supported build.",
 					Anchors: []snib.Anchor{snib.GoPath("internal/a/a.go")},
 					Check: func(r *snib.Run) {
 						f := r.GoFile(tc.target)
@@ -482,7 +484,8 @@ func cgoPtr() *C.char { return nil }
 			var vVal string
 			var vOK bool
 			resVar := snib.Evaluate(corpus, snib.Invariant{
-				Claim: "Platform declarations must identify the same subject for every supported build.", Name: "cgo-var",
+				Name:    "cgo-var",
+				Claim:   "Platform declarations must identify the same subject for every supported build.",
 				Anchors: []snib.Anchor{snib.GoPath("internal/a/a.go")},
 				Check: func(r *snib.Run) {
 					f := r.GoFile(tc.target)
@@ -512,7 +515,8 @@ func cgoPtr() *C.char { return nil }
 			var cVal string
 			var cOK bool
 			resCgo := snib.Evaluate(corpus, snib.Invariant{
-				Claim: "Platform declarations must identify the same subject for every supported build.", Name: "cgo-missing",
+				Name:    "cgo-missing",
+				Claim:   "Platform declarations must identify the same subject for every supported build.",
 				Anchors: []snib.Anchor{snib.GoPath("internal/a/a.go")},
 				Check: func(r *snib.Run) {
 					f := r.GoFile(tc.target)
@@ -551,7 +555,8 @@ func TestIgnoredLibraryBesideCommand(t *testing.T) {
 	defer corpus.Close()
 
 	anchorRes := snib.Evaluate(corpus, snib.Invariant{
-		Claim: "Platform declarations must identify the same subject for every supported build.", Name: "helper-anchor",
+		Name:    "helper-anchor",
+		Claim:   "Platform declarations must identify the same subject for every supported build.",
 		Anchors: []snib.Anchor{snib.Func("cmd/tool", "helper")},
 		Check:   func(*snib.Run) {},
 	})
@@ -564,7 +569,8 @@ func TestIgnoredLibraryBesideCommand(t *testing.T) {
 			refsTo := 0
 			pkgRefs := 0
 			res := snib.Evaluate(corpus, snib.Invariant{
-				Claim: "Platform declarations must identify the same subject for every supported build.", Name: "refs",
+				Name:    "refs",
+				Claim:   "Platform declarations must identify the same subject for every supported build.",
 				Anchors: []snib.Anchor{snib.GoPath(target)},
 				Check: func(r *snib.Run) {
 					f := r.GoFile(target)
@@ -595,7 +601,8 @@ func TestOutsideDirPkgNeighbours(t *testing.T) {
 		})
 		defer corpus.Close()
 		res := snib.Evaluate(corpus, snib.Invariant{
-			Claim: "Platform declarations must identify the same subject for every supported build.", Name: "named",
+			Name:    "named",
+			Claim:   "Platform declarations must identify the same subject for every supported build.",
 			Anchors: []snib.Anchor{snib.Named("cmd/tool", "docOnly")},
 			Check:   func(*snib.Run) {},
 		})
@@ -618,7 +625,8 @@ func TestOutsideDirPkgNeighbours(t *testing.T) {
 			{"Named", snib.Named("internal/sys", "genOnly")},
 		} {
 			res := snib.Evaluate(corpus, snib.Invariant{
-				Claim: "Platform declarations must identify the same subject for every supported build.", Name: tc.name,
+				Name:    tc.name,
+				Claim:   "Platform declarations must identify the same subject for every supported build.",
 				Anchors: []snib.Anchor{tc.anchor},
 				Check:   func(*snib.Run) {},
 			})
@@ -676,7 +684,8 @@ func TestOutsideDirPkgNeighbours(t *testing.T) {
 		helperID := snib.Identity{Pkg: "example.com/fixture/cmd/tool", Name: "helper"}
 		refs := 0
 		res := snib.Evaluate(corpus, snib.Invariant{
-			Claim: "Platform declarations must identify the same subject for every supported build.", Name: "refs-in-doc",
+			Name:    "refs-in-doc",
+			Claim:   "Platform declarations must identify the same subject for every supported build.",
 			Anchors: []snib.Anchor{snib.GoPath("cmd/tool/doc_gen.go")},
 			Check: func(r *snib.Run) {
 				f := r.GoFile("cmd/tool/doc_gen.go")
@@ -739,7 +748,8 @@ func TestFuncAnchorMultipleDecls(t *testing.T) {
 			c := snibtest.Fixture(t, rootLayout, "", tc.files)
 			defer c.Close()
 			res := snib.Evaluate(c, snib.Invariant{
-				Claim: "Platform declarations must identify the same subject for every supported build.", Name: "anchor",
+				Name:    "anchor",
+				Claim:   "Platform declarations must identify the same subject for every supported build.",
 				Anchors: []snib.Anchor{snib.Func(dir, "Exit")},
 				Check:   func(*snib.Run) {},
 			})

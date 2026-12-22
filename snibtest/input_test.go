@@ -19,7 +19,8 @@ func TestInputSites(t *testing.T) {
 		{"", false, Violates},
 	} {
 		res := snib.Evaluate(c, snib.Invariant{
-			Claim: "Packages must be registered to be included in the build.", Name: "package",
+			Name:    "package",
+			Claim:   "Packages must be registered to be included in the build.",
 			Anchors: []snib.Anchor{snib.GoPath("p.go")},
 			Check: func(r *snib.Run) {
 				pos := r.GoFile("p.go").Syntax().Name.Pos()
@@ -50,7 +51,8 @@ func TestInputSites(t *testing.T) {
 		{snib.InputSite{Key: "beta"}, Fails},
 	} {
 		rule := snib.Invariant{
-			Claim: "Every list entry needs a registration so readers can resolve it.", Name: "list",
+			Name:    "list",
+			Claim:   "Every list entry needs a registration so readers can resolve it.",
 			Anchors: []snib.Anchor{snib.File(path)},
 			Check: func(r *snib.Run) {
 				r.ReportInput(tc.site, "invalid list")
@@ -70,7 +72,8 @@ func TestInputSites(t *testing.T) {
 func TestSummaryCoverage(t *testing.T) {
 	c := Fixture(t, snib.Layout{}, "", map[string]string{"marker": "present"})
 	f := snib.Family{Name: "inputs", Invariants: []snib.Invariant{{
-		Claim: "Required inputs must be present for the build.", Name: "required", Anchors: []snib.Anchor{snib.File("marker")},
+		Name: "required", Anchors: []snib.Anchor{snib.File("marker")},
+		Claim: "Required inputs must be present for the build.",
 		Check: func(r *snib.Run) {
 			r.Report("missing inputs")
 			r.ReportInput(snib.InputSite{File: "missing", Key: "required"}, "missing input")

@@ -123,7 +123,8 @@ func useCgo() {
 	findCallsInFunc := func(pkg *snib.TypedPackage, dir, funcName string) ([]snib.Resolution, snib.Result) {
 		var out []snib.Resolution
 		res := snib.Evaluate(corpus, snib.Invariant{
-			Claim: "Each selected reference must resolve so rules identify the declaration in use.", Name: "find-calls-" + funcName,
+			Name:    "find-calls-" + funcName,
+			Claim:   "Each selected reference must resolve so rules identify the declaration in use.",
 			Anchors: []snib.Anchor{snib.Package(dir)},
 			Check: func(r *snib.Run) {
 				for i, sf := range pkg.Syntax() {
@@ -192,7 +193,8 @@ func useCgo() {
 		}
 		var selRes []snib.Resolution
 		evalRes := snib.Evaluate(corpus, snib.Invariant{
-			Claim: "Each selected reference must resolve so rules identify the declaration in use.", Name: "fnval-selector",
+			Name:    "fnval-selector",
+			Claim:   "Each selected reference must resolve so rules identify the declaration in use.",
 			Anchors: []snib.Anchor{snib.Package("internal/a")},
 			Check: func(r *snib.Run) {
 				for i, sf := range pkgA.Syntax() {
@@ -373,7 +375,8 @@ type H struct {
 		var chainCalls, plainCalls []snib.Resolution
 		var fieldRes snib.Resolution
 		res := snib.Evaluate(corpus, snib.Invariant{
-			Claim: "Each selected reference must resolve so rules identify the declaration in use.", Name: "chain-edge",
+			Name:    "chain-edge",
+			Claim:   "Each selected reference must resolve so rules identify the declaration in use.",
 			Anchors: []snib.Anchor{snib.Package("internal/chain")},
 			Check: func(r *snib.Run) {
 				for i, sf := range pkg.Syntax() {
@@ -424,7 +427,8 @@ type H struct {
 		f := pkg.Files[0]
 		var sawExit bool
 		res := snib.Evaluate(corpus, snib.Invariant{
-			Claim: "Each selected reference must resolve so rules identify the declaration in use.", Name: "decl-forms",
+			Name:    "decl-forms",
+			Claim:   "Each selected reference must resolve so rules identify the declaration in use.",
 			Anchors: []snib.Anchor{snib.Package("internal/chain")},
 			Check: func(r *snib.Run) {
 				if res := r.ResolveIdent(f, sf.Name); res.Kind != snib.NotAReference {
@@ -465,7 +469,8 @@ type H struct {
 		}
 		var callRes, selRes, idRes snib.Resolution
 		res := snib.Evaluate(corpus, snib.Invariant{
-			Claim: "Each selected reference must resolve so rules identify the declaration in use.", Name: "cgo-clean",
+			Name:    "cgo-clean",
+			Claim:   "Each selected reference must resolve so rules identify the declaration in use.",
 			Anchors: []snib.Anchor{snib.Package("internal/cgoclean")},
 			Check: func(r *snib.Run) {
 				for i, sf := range pkg.Syntax() {
@@ -499,7 +504,8 @@ type H struct {
 		}
 		var missingRes, gRes snib.Resolution
 		res := snib.Evaluate(corpus, snib.Invariant{
-			Claim: "Each selected reference must resolve so rules identify the declaration in use.", Name: "cgo-err",
+			Name:    "cgo-err",
+			Claim:   "Each selected reference must resolve so rules identify the declaration in use.",
 			Anchors: []snib.Anchor{snib.Package("internal/cgoerr")},
 			Check: func(r *snib.Run) {
 				for i, sf := range pkg.Syntax() {
@@ -540,7 +546,8 @@ type H struct {
 		pkg := prog.Packages["example.com/fixture/internal/embed"]
 		var got []snib.Identity
 		res := snib.Evaluate(corpus, snib.Invariant{
-			Claim: "Each selected reference must resolve so rules identify the declaration in use.", Name: "embed-fields",
+			Name:    "embed-fields",
+			Claim:   "Each selected reference must resolve so rules identify the declaration in use.",
 			Anchors: []snib.Anchor{snib.Package("internal/embed")},
 			Check: func(r *snib.Run) {
 				for i, sf := range pkg.Syntax() {
