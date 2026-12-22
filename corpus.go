@@ -95,16 +95,17 @@ type Corpus struct {
 	root   string
 	layout Layout
 
-	goOnce  sync.Once
-	goSrc   *GoCorpus
-	goErr   error
-	typed   onceValue[*Program]
-	texts   sync.Map // repo-relative path -> *onceValue[[]byte]
-	trees   sync.Map // cache key -> *onceValue[[]TreeFile]
-	parts   sync.Map // part name -> *onceValue[any]
-	parses  atomic.Int64
-	typings atomic.Int64
-	scratch onceValue[string]
+	goOnce   sync.Once
+	goSrc    *GoCorpus
+	goErr    error
+	typed    onceValue[*Program]
+	texts    sync.Map // repo-relative path -> *onceValue[[]byte]
+	trees    sync.Map // cache key -> *onceValue[[]TreeFile]
+	parts    sync.Map // part name -> *onceValue[any]
+	runParts sync.Map // part name -> *onceValue[runPartResult]
+	parses   atomic.Int64
+	typings  atomic.Int64
+	scratch  onceValue[string]
 
 	closeMu sync.Mutex
 	closers []func() error
@@ -251,6 +252,40 @@ func Part[T any](c *Corpus, name string, load func() (T, error)) T {
 		panic(abort{fmt.Errorf("load %s: %w", name, err)})
 	}
 	return value.(T)
+}
+
+type runPartResult struct {
+	value      any
+	unresolved []Finding
+}
+
+// RunPart memoizes a derived input under name like Part, executing load at most
+// once with an internal Run and replaying any recorded unresolved references
+// into every caller's Run. A load error ends the check.
+func RunPart[T any](r *Run, name string, load func(*Run) (T, error)) T {
+	raw, _ := r.Corpus.runParts.LoadOrStore(name, &onceValue[runPartResult]{})
+	entry, err := raw.(*onceValue[runPartResult]).get(func() (runPartResult, error) {
+		rec := &Run{Corpus: r.Corpus}
+		val, err := load(rec)
+		if err != nil {
+			return runPartResult{}, err
+		}
+		return runPartResult{
+			value:      val,
+			unresolved: rec.unresolved,
+		}, nil
+	})
+	if err != nil {
+		panic(abort{fmt.Errorf("load %s: %w", name, err)})
+	}
+	for _, f := range entry.unresolved {
+		r.addUnresolved(f)
+	}
+	if entry.value == nil {
+		var zero T
+		return zero
+	}
+	return entry.value.(T)
 }
 
 // readFile returns a repository file's bytes, once per process.

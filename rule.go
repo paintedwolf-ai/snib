@@ -1,13 +1,15 @@
 // Package snib evaluates cross-tree repository invariants over one fail-closed
-// corpus per test binary. An invariant fails when it finds a violation, when an
-// anchor it names is missing, when an exemption it declares matches nothing,
-// and when a load error or empty selection ends the check.
+// corpus per test binary. An invariant fails when it finds a violation, when a
+// reference cannot be resolved from evidence, when an anchor it names is
+// missing, when an exemption it declares matches nothing, and when a load error
+// or empty selection ends the check.
 package snib
 
 import (
 	"errors"
 	"fmt"
 	"go/token"
+	"path/filepath"
 	"sort"
 	"strings"
 )
@@ -36,9 +38,43 @@ type Exemption struct {
 	Reason string
 }
 
+// Finding is one structured violation or unresolved reference recorded during
+// evaluation.
+type Finding struct {
+	File    string
+	Line    int
+	Key     string
+	Message string
+	Reason  UnresolvedReason
+	pos     token.Pos
+}
+
+// String renders the finding for diagnostic output.
+func (f Finding) String() string {
+	if f.Reason != ReasonNone {
+		msg := f.Reason.String()
+		if f.Message != "" {
+			msg += ": " + f.Message
+		}
+		if f.File != "" {
+			return fmt.Sprintf("%s:%d: %s", f.File, f.Line, msg)
+		}
+		return msg
+	}
+	msg := f.Message
+	if f.File != "" {
+		msg = fmt.Sprintf("%s:%d: %s", f.File, f.Line, msg)
+	}
+	if f.Key != "" {
+		msg += fmt.Sprintf(" [key: %s]", f.Key)
+	}
+	return msg
+}
+
 // Result is what one evaluation found.
 type Result struct {
-	Violations      []string
+	Violations      []Finding
+	Unresolved      []Finding
 	MissingAnchors  []string
 	StaleExemptions []string
 	// Err is a load failure or an empty selection; it ends the check.
@@ -47,7 +83,7 @@ type Result struct {
 
 // Failed reports whether the invariant failed for any reason.
 func (r Result) Failed() bool {
-	return r.Err != nil || len(r.Violations)+len(r.MissingAnchors)+len(r.StaleExemptions) > 0
+	return r.Err != nil || len(r.Violations)+len(r.Unresolved)+len(r.MissingAnchors)+len(r.StaleExemptions) > 0
 }
 
 // String renders the result for a test failure.
@@ -67,18 +103,36 @@ func (r Result) String() string {
 			b.WriteByte('\n')
 		}
 	}
-	section("violations", r.Violations)
+	findings := func(title string, items []Finding) {
+		if len(items) == 0 {
+			return
+		}
+		strs := make([]string, len(items))
+		for i, item := range items {
+			strs[i] = item.String()
+		}
+		section(title, strs)
+	}
+	findings("violations", r.Violations)
+	findings("unresolved references", r.Unresolved)
 	section("anchors not found", r.MissingAnchors)
 	section("exemptions that match nothing", r.StaleExemptions)
 	return b.String()
 }
 
+type unresolvedKey struct {
+	pos    token.Pos
+	reason UnresolvedReason
+}
+
 // Run is the state of one invariant evaluation.
 type Run struct {
 	*Corpus
-	rule       *Invariant
-	exempt     map[string]bool
-	violations []string
+	rule           *Invariant
+	exempt         map[string]bool
+	violations     []Finding
+	unresolved     []Finding
+	seenUnresolved map[unresolvedKey]bool
 }
 
 type abort struct{ err error }
@@ -126,7 +180,9 @@ func Evaluate(c *Corpus, rule Invariant) (res Result) {
 	}()
 	rule.Check(run)
 	res.Violations = run.violations
-	sort.Strings(res.Violations)
+	sortFindings(res.Violations)
+	res.Unresolved = run.unresolved
+	sortFindings(res.Unresolved)
 	for key, used := range run.exempt {
 		if !used {
 			res.StaleExemptions = append(res.StaleExemptions, key)
@@ -155,12 +211,118 @@ func (r *Run) Must(err error) {
 
 // Report records a violation.
 func (r *Run) Report(format string, args ...any) {
-	r.violations = append(r.violations, fmt.Sprintf(format, args...))
+	r.violations = append(r.violations, Finding{
+		Message: fmt.Sprintf(format, args...),
+	})
 }
 
 // ReportAt records a violation at a Go source position.
 func (r *Run) ReportAt(pos token.Pos, format string, args ...any) {
-	r.Report("%s: %s", r.Go().Position(pos), fmt.Sprintf(format, args...))
+	var file string
+	var line int
+	if pos.IsValid() && r.Corpus != nil {
+		file, line = r.Go().fileLine(pos)
+	}
+	r.violations = append(r.violations, Finding{
+		File:    file,
+		Line:    line,
+		Message: fmt.Sprintf(format, args...),
+		pos:     pos,
+	})
+}
+
+// ReportKey records a violation with an exemption key at pos, unless key is
+// exempt. When key is exempt, the exemption is marked used and nothing is
+// recorded.
+func (r *Run) ReportKey(key string, pos token.Pos, format string, args ...any) {
+	if r.Exempt(key) {
+		return
+	}
+	var file string
+	var line int
+	if pos.IsValid() && r.Corpus != nil {
+		file, line = r.Go().fileLine(pos)
+	}
+	r.violations = append(r.violations, Finding{
+		File:    file,
+		Line:    line,
+		Key:     key,
+		Message: fmt.Sprintf(format, args...),
+		pos:     pos,
+	})
+}
+
+func (r *Run) recordUnresolved(res Resolution) {
+	if !res.IsUnresolved() {
+		return
+	}
+	var file string
+	var line int
+	if res.Pos.IsValid() && r.Corpus != nil {
+		file, line = r.Go().fileLine(res.Pos)
+	}
+	r.addUnresolved(Finding{
+		File:    file,
+		Line:    line,
+		Message: r.sanitizeDetail(res.Detail),
+		Reason:  res.Reason,
+		pos:     res.Pos,
+	})
+}
+
+func (r *Run) addUnresolved(f Finding) {
+	if r.seenUnresolved == nil {
+		r.seenUnresolved = map[unresolvedKey]bool{}
+	}
+	key := unresolvedKey{pos: f.pos, reason: f.Reason}
+	if r.seenUnresolved[key] {
+		return
+	}
+	r.seenUnresolved[key] = true
+	r.unresolved = append(r.unresolved, f)
+}
+
+func (r *Run) sanitizeDetail(detail string) string {
+	if detail == "" || r.Corpus == nil {
+		return detail
+	}
+	strip := func(dir string) {
+		if dir == "" {
+			return
+		}
+		detail = strings.ReplaceAll(detail, dir+"/", "")
+		if sep := string(filepath.Separator); sep != "/" {
+			detail = strings.ReplaceAll(detail, dir+sep, "")
+		}
+	}
+	dir := r.Corpus.ModuleDir()
+	strip(dir)
+	if eval, err := filepath.EvalSymlinks(dir); err == nil && eval != dir {
+		strip(eval)
+	}
+	return detail
+}
+
+func sortFindings(items []Finding) {
+	sort.Slice(items, func(i, j int) bool {
+		a, b := items[i], items[j]
+		if a.File != b.File {
+			return a.File < b.File
+		}
+		if a.Line != b.Line {
+			return a.Line < b.Line
+		}
+		if a.pos != b.pos {
+			return a.pos < b.pos
+		}
+		if a.Message != b.Message {
+			return a.Message < b.Message
+		}
+		if a.Key != b.Key {
+			return a.Key < b.Key
+		}
+		return a.Reason < b.Reason
+	})
 }
 
 // Exempt reports whether key is exempt, and marks the exemption as used.
