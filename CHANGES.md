@@ -2,6 +2,11 @@
 
 ## v0.3.0
 
+- Replace `r.Diff(label, want, got)` with
+  `r.Agree(snib.Side{Name: "wanted", Items: want}, snib.Side{Name: "actual", Items: got})`.
+  Supply a `snib.GoItem(key, pos)` or `snib.InputItem(site)` for each entry.
+  An empty side requires an explicit `AllowEmptyReason`. Duplicate keys fail.
+
 - `ReportKey` rejects blank keys. Use `r.ReportAt(pos, format, args...)`
   for an unkeyed finding.
 - Enroll complete families with `os.Exit(snibtest.Run(m, family))` in TestMain.

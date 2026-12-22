@@ -262,10 +262,14 @@ type InputSite struct {
 
 // ReportInput records a data violation unless its key is exempt.
 func (r *Run) ReportInput(site InputSite, format string, args ...any) {
+	r.validateInput(site)
+	r.report(site, token.NoPos, format, args...)
+}
+
+func (r *Run) validateInput(site InputSite) {
 	if !fs.ValidPath(site.File) || site.File == "." || strings.Contains(site.File, `\`) || !filepath.IsLocal(site.File) || strings.TrimSpace(site.Key) == "" || site.Line < 0 {
 		r.Fatalf("invalid input site %+v", site)
 	}
-	r.report(site, token.NoPos, format, args...)
 }
 
 // Report records a summary without a site.
@@ -395,28 +399,72 @@ func (r *Run) Expect(n int, what string) {
 	}
 }
 
-// Diff reports the members missing from got and the members got has beyond
-// want, each under its label.
-func (r *Run) Diff(label string, want, got []string) {
-	wantSet, gotSet := setOf(want), setOf(got)
-	for _, item := range sortedKeys(wantSet) {
-		if !gotSet[item] {
-			r.Report("%s: missing %s", label, item)
-		}
-	}
-	for _, item := range sortedKeys(gotSet) {
-		if !wantSet[item] {
-			r.Report("%s: unexpected %s", label, item)
-		}
-	}
+// Item identifies a comparison key at its declaration.
+type Item struct {
+	pos  token.Pos
+	site InputSite
 }
 
-func setOf(items []string) map[string]bool {
-	set := make(map[string]bool, len(items))
-	for _, item := range items {
-		set[item] = true
+// GoItem identifies key at a Go position in this corpus.
+func GoItem(key string, pos token.Pos) Item {
+	return Item{pos: pos, site: InputSite{Key: key}}
+}
+
+// InputItem identifies a data entry by its site and exemption key.
+func InputItem(site InputSite) Item {
+	return Item{site: site}
+}
+
+// Side names one source of a set. An empty set needs an explicit reason.
+type Side struct {
+	Name             string
+	Items            []Item
+	AllowEmptyReason string
+}
+
+// Agree reports each key present on only one side at the site that declares it.
+// Both sides are validated before any difference consumes an exemption.
+func (r *Run) Agree(left, right Side) {
+	if strings.TrimSpace(left.Name) == strings.TrimSpace(right.Name) {
+		r.Fatalf("comparison needs distinct side names, got %q and %q", left.Name, right.Name)
 	}
-	return set
+	a, b := r.indexSide(left), r.indexSide(right)
+	reportMissing := func(have, want map[string]Item, name string) {
+		for _, key := range sortedKeys(have) {
+			if _, ok := want[key]; !ok {
+				item := have[key]
+				r.report(item.site, item.pos, "%s is missing %q", name, key)
+			}
+		}
+	}
+	reportMissing(a, b, right.Name)
+	reportMissing(b, a, left.Name)
+}
+
+func (r *Run) indexSide(side Side) map[string]Item {
+	if strings.TrimSpace(side.Name) == "" {
+		r.Fatalf("comparison needs a side name")
+	}
+	if len(side.Items) == 0 && strings.TrimSpace(side.AllowEmptyReason) == "" {
+		r.Fatalf("empty comparison side %q", side.Name)
+	}
+	items := make(map[string]Item, len(side.Items))
+	for _, item := range side.Items {
+		key := item.site.Key
+		if _, found := items[key]; found {
+			r.Fatalf("duplicate key %q in %s", key, side.Name)
+		}
+		if item.pos.IsValid() {
+			file, line := r.Go().fileLine(item.pos)
+			if strings.TrimSpace(key) == "" || file == "" || line <= 0 {
+				r.Fatalf("invalid Go item %q in %s", key, side.Name)
+			}
+		} else {
+			r.validateInput(item.site)
+		}
+		items[key] = item
+	}
+	return items
 }
 
 func sortedKeys[V any](m map[string]V) []string {
