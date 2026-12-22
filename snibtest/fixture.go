@@ -80,10 +80,8 @@ func With(files map[string]string, overrides map[string]string) map[string]strin
 // Rule returns an invariant of a family by name.
 func Rule(t *testing.T, family snib.Family, name string) snib.Invariant {
 	t.Helper()
-	for _, r := range family.Invariants {
-		if r.Name == name {
-			return r
-		}
+	if r, ok := family.Rule(name); ok {
+		return r
 	}
 	t.Fatalf("family %s has no rule %s", family.Name, name)
 	return snib.Invariant{}
@@ -151,8 +149,14 @@ func Expect(t *testing.T, res snib.Result, want Outcome, count int) {
 // line, and key.
 func ExpectSite(t *testing.T, findings []snib.Finding, file string, line int, key string) {
 	t.Helper()
+	enrolled.expectSite(t, findings, file, line, key)
+}
+
+func (c coverage) expectSite(t *testing.T, findings []snib.Finding, file string, line int, key string) {
+	t.Helper()
 	for _, f := range findings {
 		if f.File == file && f.Line == line && f.Key == key {
+			c.record(f)
 			return
 		}
 	}
@@ -173,6 +177,9 @@ func ExpectSites(t *testing.T, findings []snib.Finding, want []snib.Finding) {
 				want[i].File, want[i].Line, want[i].Key,
 				formatFindings(findings))
 		}
+	}
+	for _, f := range findings {
+		enrolled.record(f)
 	}
 }
 

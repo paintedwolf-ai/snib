@@ -1,0 +1,67 @@
+package snibtest
+
+import (
+	"testing"
+
+	"github.com/paintedwolf-ai/snib"
+)
+
+func TestInputSites(t *testing.T) {
+	const path = "config/list"
+	c := Fixture(t, snib.Layout{}, "", map[string]string{path: "alpha\nbeta\n"})
+	for _, tc := range []struct {
+		site snib.InputSite
+		want Outcome
+	}{
+		{snib.InputSite{File: path, Line: 2, Key: "beta"}, Violates},
+		{snib.InputSite{File: path, Line: 2, Key: "allowed"}, Passes},
+		{snib.InputSite{File: "missing", Key: "whole"}, Violates},
+		{snib.InputSite{File: "/list", Line: 3, Key: "beta"}, Fails},
+		{snib.InputSite{File: path, Line: -1, Key: "beta"}, Fails},
+		{snib.InputSite{File: path, Line: 2}, Fails},
+		{snib.InputSite{File: "../list", Key: "beta"}, Fails},
+		{snib.InputSite{File: "./list", Key: "beta"}, Fails},
+		{snib.InputSite{Key: "beta"}, Fails},
+	} {
+		rule := snib.Invariant{
+			Name:    "list",
+			Anchors: []snib.Anchor{snib.File(path)},
+			Check: func(r *snib.Run) {
+				r.ReportInput(tc.site, "invalid list")
+			},
+		}
+		if tc.want == Passes {
+			rule.Exempt = []snib.Exemption{{Key: "allowed", Reason: "registered"}}
+		}
+		res := snib.Evaluate(c, rule)
+		Expect(t, res, tc.want, 1)
+		if tc.want == Violates {
+			ExpectSite(t, res.Violations, tc.site.File, tc.site.Line, tc.site.Key)
+		}
+	}
+}
+
+func TestSummaryCoverage(t *testing.T) {
+	c := Fixture(t, snib.Layout{}, "", map[string]string{"marker": "present"})
+	f := snib.Family{Name: "inputs", Invariants: []snib.Invariant{{
+		Name: "required", Anchors: []snib.Anchor{snib.File("marker")},
+		Check: func(r *snib.Run) {
+			r.Report("missing inputs")
+			r.ReportInput(snib.InputSite{File: "missing", Key: "required"}, "missing input")
+		},
+	}}}
+	rules, err := index([]snib.Family{f})
+	if err != nil {
+		t.Fatal(err)
+	}
+	res := snib.Evaluate(c, Rule(t, f, "required"))
+	Expect(t, res, Violates, 2)
+	rules.expectSite(t, res.Violations, "", 0, "")
+	if len(rules.missing()) != 1 {
+		t.Fatal("summary counted")
+	}
+	rules.expectSite(t, res.Violations, "missing", 0, "required")
+	if len(rules.missing()) != 0 {
+		t.Fatal("missing input did not count")
+	}
+}

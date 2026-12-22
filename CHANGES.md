@@ -1,5 +1,16 @@
 # Changelog
 
+## v0.3.0
+
+- Enroll complete families with `os.Exit(snibtest.Run(m, family))` in TestMain.
+  Select rules with `snibtest.Rule(t, family, name)` or `family.Rule(name)`.
+  Use keyed struct literals for `Invariant` and `Result`. Evaluations carry
+  `Result.Family` and `Result.Rule`, and `Finding.ViolationRule()` identifies
+  an unchanged violation site.
+- Add `snibtest.ExpectSite(t, res.Violations, file, line, key)` or
+  `ExpectSites` to count-only fixtures. For data violations, use
+  `r.ReportInput(snib.InputSite{File: file, Line: line, Key: key}, format, args...)`.
+
 ## v0.2.0
 
 `v0.2.0` replaces spelling-based call/selector matching with evidence-backed identity resolution, adds on-demand per-unit type-checking for test files and non-`SourceRoots` packages, fails closed on unresolved references, and represents violations and unresolved sites as structured `Finding` values.
