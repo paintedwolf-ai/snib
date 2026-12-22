@@ -1,0 +1,149 @@
+package snib_test
+
+import (
+	"go/ast"
+	"slices"
+	"testing"
+
+	"github.com/paintedwolf-ai/snib"
+	"github.com/paintedwolf-ai/snib/snibtest"
+)
+
+func TestArgumentRules(t *testing.T) {
+	t.Parallel()
+	const source = `package probe
+import (
+	"os"
+	"example.com/fixture/keys"
+)
+const key = "PATH"
+func check(runtime string) {
+	os.Getenv("PATH")
+	os.Getenv(key)
+	os.Getenv(keys.Search)
+	os.Getenv("PA" + "TH")
+	os.Getenv(("PATH"))
+	os.Getenv(
+		runtime)
+	g := os.Getenv
+	g("PATH")
+	h := os.Getenv
+	h("HOME")
+	os.Getenv("HOME")
+}
+`
+	for _, name := range []string{"direct.go", "direct_test.go", "syntax.go", "other.go"} {
+		t.Run(name, func(t *testing.T) {
+			file := "probe/" + name
+			files := map[string]string{
+				"keys/keys.go":  "package keys\nconst Search = \"PATH\"\n",
+				"probe/base.go": "package probe\n",
+				file:            source,
+			}
+			if name == "other.go" {
+				files[file] = "//go:build otherplatform\n\npackage probe\nimport \"os\"\nfunc check(){ const key = \"PATH\"; os.Getenv(key) }\n"
+			}
+			layout := rootLayout
+			if name == "syntax.go" {
+				layout.ExcludeTypeCheck = []string{"probe"}
+			}
+			corpus := snibtest.Fixture(t, layout, "", files)
+			defer corpus.Close()
+			for _, strict := range []bool{false, true} {
+				t.Run(map[bool]string{false: "path", true: "registered"}[strict], func(t *testing.T) {
+					type answer struct {
+						key    string
+						status snib.StringStatus
+					}
+					var got []answer
+					rule := snib.Invariant{Name: "keys", Anchors: []snib.Anchor{snib.Package("probe")}, Check: func(r *snib.Run) {
+						for _, f := range r.GoFiles(snib.AnyGo, "probe") {
+							values := snib.AcceptUse("Only direct reads name a key here")
+							dynamic := snib.AcceptUse("Dynamic keys are selected by the caller")
+							if strict {
+								values = snib.ReportUse("read the key directly")
+								dynamic = snib.ReportUse("use a constant key")
+							}
+							r.CallsTo(f, f.Syntax(), values, func(c *ast.CallExpr, id snib.Identity) {
+								key, status := r.StringValue(f, r.Argument(c, 0), dynamic)
+								got = append(got, answer{key, status})
+								if status == snib.StringConstant && (key == "PATH" || strict && key != "HOME") {
+									r.ReportKey(f.Site(c.Pos()), c.Pos(), "forbidden key")
+								}
+							}, snib.Identity{Pkg: "os", Name: "Getenv"})
+						}
+					}}
+					res := snib.Evaluate(corpus, rule)
+					if name == "other.go" {
+						if !slices.Equal(got, []answer{{"", snib.StringUnresolved}}) {
+							t.Fatal(got)
+						}
+						snibtest.Expect(t, res, snibtest.Unresolved, 1)
+						snibtest.ExpectSite(t, res.Unresolved, file, 5, "")
+						if len(res.Violations) != 0 {
+							t.Fatal(res)
+						}
+						return
+					}
+					path := answer{"PATH", snib.StringConstant}
+					want := []answer{path, path, path, path, path, {"", snib.NotConstant}, {"HOME", snib.StringConstant}}
+					if !slices.Equal(got, want) {
+						t.Fatalf("argument answers %v, want %v", got, want)
+					}
+					lines := []int{8, 9, 10, 11, 12}
+					if strict {
+						lines = append(lines, 14, 15, 17)
+					}
+					snibtest.Expect(t, res, snibtest.Violates, len(lines))
+					var sites []snib.Finding
+					for _, line := range lines {
+						sites = append(sites, snib.Finding{File: file, Line: line, Key: file + ":check"})
+					}
+					snibtest.ExpectSites(t, res.Violations, sites)
+				})
+			}
+		})
+	}
+}
+
+func TestUsePolicy(t *testing.T) {
+	t.Parallel()
+	const file = "probe/key.go"
+	corpus := snibtest.Fixture(t, rootLayout, "", map[string]string{file: "package probe\nimport \"os\"\nfunc check(){ os.Getenv(\"HOME\") }\n"})
+	defer corpus.Close()
+	accept := snib.AcceptUse("only direct constants are restricted")
+	report := snib.ReportUse("must be a direct constant")
+	for _, index := range []int{-1, 1} {
+		res := snib.Evaluate(corpus, snib.Invariant{Name: "index", Anchors: []snib.Anchor{snib.File(file)}, Check: func(r *snib.Run) {
+			for _, f := range r.GoFiles(snib.AnyGo, "probe") {
+				r.CallsTo(f, f.Syntax(), report, func(c *ast.CallExpr, _ snib.Identity) {
+					r.Argument(c, index)
+				}, snib.Identity{Pkg: "os", Name: "Getenv"})
+			}
+		}})
+		snibtest.Expect(t, res, snibtest.Fails, 0)
+	}
+	for _, tc := range []struct {
+		name            string
+		values, dynamic snib.UsePolicy
+		want            snibtest.Outcome
+	}{
+		{"accept", accept, accept, snibtest.Passes},
+		{"report", report, report, snibtest.Passes},
+		{"no value policy", snib.UsePolicy{}, report, snibtest.Fails},
+		{"no dynamic policy", accept, snib.UsePolicy{}, snibtest.Fails},
+		{"blank reason", snib.AcceptUse(" "), accept, snibtest.Fails},
+		{"blank message", accept, snib.ReportUse(""), snibtest.Fails},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			res := snib.Evaluate(corpus, snib.Invariant{Name: "policy", Anchors: []snib.Anchor{snib.File(file)}, Check: func(r *snib.Run) {
+				for _, f := range r.GoFiles(snib.AnyGo, "probe") {
+					r.CallsTo(f, f.Syntax(), tc.values, func(c *ast.CallExpr, _ snib.Identity) {
+						r.StringValue(f, r.Argument(c, 0), tc.dynamic)
+					}, snib.Identity{Pkg: "os", Name: "Getenv"})
+				}
+			}})
+			snibtest.Expect(t, res, tc.want, 0)
+		})
+	}
+}
