@@ -145,7 +145,7 @@ func CallTarget() {
 	}
 
 	// 1. In-package test: shadowed os.Exit -> fake.Exit, versioned yaml.v3.Load, a.Target.
-	inPkgFile, ok := g.File("internal/a/a_test.go")
+	inPkgFile, ok := g.file("internal/a/a_test.go")
 	if !ok {
 		t.Fatal("missing internal/a/a_test.go")
 	}
@@ -167,7 +167,7 @@ func CallTarget() {
 	}
 
 	// 2. Dot-imported Exit(1) in in-package test (same unit; also exercises re-parse after eviction).
-	inPkgDotFile, ok := g.File("internal/a/dot_test.go")
+	inPkgDotFile, ok := g.file("internal/a/dot_test.go")
 	if !ok {
 		t.Fatal("missing internal/a/dot_test.go")
 	}
@@ -177,7 +177,7 @@ func CallTarget() {
 	}
 
 	// 3. External _test package: shadowed os.Exit -> extFake.Exit, yaml.v3.Load, a.Target.
-	extFile, ok := g.File("internal/a/ext_test.go")
+	extFile, ok := g.file("internal/a/ext_test.go")
 	if !ok {
 		t.Fatal("missing internal/a/ext_test.go")
 	}
@@ -197,7 +197,7 @@ func CallTarget() {
 	}
 
 	// 4. External _test package dot-imported Exit(1).
-	extDotFile, ok := g.File("internal/a/ext_dot_test.go")
+	extDotFile, ok := g.file("internal/a/ext_dot_test.go")
 	if !ok {
 		t.Fatal("missing internal/a/ext_dot_test.go")
 	}
@@ -212,7 +212,7 @@ func CallTarget() {
 	}
 
 	// 5. Same Identity across production (internal/b), in-package test, and external test.
-	prodBFile, ok := g.File("internal/b/b.go")
+	prodBFile, ok := g.file("internal/b/b.go")
 	if !ok {
 		t.Fatal("missing internal/b/b.go")
 	}
@@ -226,7 +226,7 @@ func CallTarget() {
 	}
 
 	// 6. Non-SourceRoots production package config/cfg.go resolves via on-demand typing.
-	cfgFile, ok := g.File("config/cfg.go")
+	cfgFile, ok := g.file("config/cfg.go")
 	if !ok {
 		t.Fatal("missing config/cfg.go")
 	}
@@ -287,7 +287,7 @@ func TestP(t *testing.T) {
 		p2 := c2.Types()
 
 		// Trigger on-demand check of p_test.go in c2.
-		tf, ok := c2.Go().File("internal/p/p_test.go")
+		tf, ok := c2.Go().file("internal/p/p_test.go")
 		if !ok {
 			t.Fatal("missing internal/p/p_test.go")
 		}
@@ -303,8 +303,8 @@ func TestP(t *testing.T) {
 		}
 
 		// Production resolution yields identical Identity with or without tests.
-		f1, _ := c1.Go().File("internal/p/p.go")
-		f2, _ := c2.Go().File("internal/p/p.go")
+		f1, _ := c1.Go().file("internal/p/p.go")
+		f2, _ := c2.Go().file("internal/p/p.go")
 		calls1 := findFileCallsInFunc(p1, f1, "Run")
 		calls2 := findFileCallsInFunc(p2, f2, "Run")
 		if len(calls1) != 1 || len(calls2) != 1 || calls1[0].Object != calls2[0].Object {
@@ -347,8 +347,8 @@ func TestSecond(t *testing.T) {
 
 		// Resolve first_test.go first; second_test.go is not yet cached, so its AST is
 		// parsed during unit checking and evicted immediately after indexing.
-		first, _ := g.File("internal/ev/first_test.go")
-		second, _ := g.File("internal/ev/second_test.go")
+		first, _ := g.file("internal/ev/first_test.go")
+		second, _ := g.file("internal/ev/second_test.go")
 		firstCalls := findFileCallsInFunc(prog, first, "TestFirst")
 		if len(firstCalls) != 1 || !firstCalls[0].IsResolved() || !firstCalls[0].Object.Is("example.com/fixture/internal/ev", "Ping") {
 			t.Fatalf("TestFirst = %+v, want ev.Ping", firstCalls)
@@ -419,7 +419,7 @@ func excluded() { os.Exit(1) }
 		g := corpus.Go()
 
 		for _, rel := range []string{"internal/a/win_only.go", "test/ex/ex.go"} {
-			f, ok := g.File(rel)
+			f, ok := g.file(rel)
 			if !ok {
 				t.Fatalf("missing %s", rel)
 			}
@@ -430,7 +430,7 @@ func excluded() { os.Exit(1) }
 				}
 				return true
 			})
-			if len(calls) != 1 || !calls[0].IsUnresolved() || calls[0].Reason != ReasonMissingTypeInfo {
+			if len(calls) != 1 || !calls[0].IsUnresolved() || calls[0].reason != ReasonMissingTypeInfo {
 				t.Errorf("%s call = %+v, want Unresolved(ReasonMissingTypeInfo)", rel, calls)
 			}
 		}
@@ -465,7 +465,7 @@ func TestBroken(t *testing.T) {
 			Check: func(r *Run) {
 				prog := r.Types()
 				f := r.GoFile("internal/a/a.go")
-				if _, ok := prog.PackageForFile(f); !ok {
+				if _, ok := prog.packageForFile(f); !ok {
 					r.Fatalf("expected production file in typed program")
 				}
 			},
@@ -513,7 +513,7 @@ func TestBroken(t *testing.T) {
 		defer corpus.Close()
 
 		prog := corpus.Types()
-		tf, ok := corpus.Go().File("internal/app/app_test.go")
+		tf, ok := corpus.Go().file("internal/app/app_test.go")
 		if !ok {
 			t.Fatal("missing internal/app/app_test.go")
 		}
@@ -619,11 +619,11 @@ func excluded() { os.Exit(1) }
 		defer corpus.Close()
 
 		g := corpus.Go()
-		exFile, ok := g.File("test/ex/ex.go")
+		exFile, ok := g.file("test/ex/ex.go")
 		if !ok {
 			t.Fatal("missing test/ex/ex.go")
 		}
-		if cov := g.FileCoverage(exFile); cov != CoverageExcludedLayout {
+		if cov := g.fileCoverage(exFile); cov != coverageExcludedLayout {
 			t.Fatalf("FileCoverage(test/ex/ex.go) = %v, want CoverageExcludedLayout", cov)
 		}
 		prog := corpus.Types()
@@ -634,7 +634,7 @@ func excluded() { os.Exit(1) }
 			}
 			return true
 		})
-		if len(calls) != 1 || !calls[0].IsUnresolved() || calls[0].Reason != ReasonMissingTypeInfo {
+		if len(calls) != 1 || !calls[0].IsUnresolved() || calls[0].reason != ReasonMissingTypeInfo {
 			t.Fatalf("excluded test/ex/ex.go call = %+v, want Unresolved(ReasonMissingTypeInfo)", calls)
 		}
 		if stats := corpus.Stats(); stats.OnDemandUnits != 0 || stats.OnDemandChecks != 0 {
@@ -671,15 +671,15 @@ func TestCgoErr(t *testing.T) {
 		defer corpus.Close()
 
 		prog := corpus.Types()
-		tf, ok := corpus.Go().File("internal/cgotest/c_test.go")
+		tf, ok := corpus.Go().file("internal/cgotest/c_test.go")
 		if !ok {
 			t.Fatal("missing internal/cgotest/c_test.go")
 		}
 		calls := findFileCallsInFunc(prog, tf, "TestCgoErr")
-		if len(calls) != 1 || !calls[0].IsUnresolved() || calls[0].Reason != ReasonCgoTypeError {
+		if len(calls) != 1 || !calls[0].IsUnresolved() || calls[0].reason != ReasonCgoTypeError {
 			t.Fatalf("TestCgoErr calls = %+v, want Unresolved(ReasonCgoTypeError)", calls)
 		}
-		errs := prog.TypeErrors(tf)
+		errs := prog.typeErrors(tf)
 		if len(errs) == 0 {
 			t.Fatal("expected Program.TypeErrors on cgo test file, got none")
 		}
@@ -805,18 +805,18 @@ func Run() int { return config.Value() }
 		defer corpus.Close()
 
 		g := corpus.Go()
-		cfgFile, ok := g.File("config/cfg.go")
+		cfgFile, ok := g.file("config/cfg.go")
 		if !ok {
 			t.Fatal("missing config/cfg.go")
 		}
-		if cov := g.FileCoverage(cfgFile); cov != CoverageTypedUpFront {
+		if cov := g.fileCoverage(cfgFile); cov != coverageTypedUpFront {
 			t.Fatalf("FileCoverage(config/cfg.go) = %v, want CoverageTypedUpFront", cov)
 		}
-		extraFile, ok := g.File("extra/x.go")
+		extraFile, ok := g.file("extra/x.go")
 		if !ok {
 			t.Fatal("missing extra/x.go")
 		}
-		if cov := g.FileCoverage(extraFile); cov != CoverageTypedOnDemand {
+		if cov := g.fileCoverage(extraFile); cov != coverageTypedOnDemand {
 			t.Fatalf("FileCoverage(extra/x.go) = %v, want CoverageTypedOnDemand", cov)
 		}
 		prog := corpus.Types()
@@ -874,16 +874,16 @@ func TestUseHelperToo(t *testing.T) {
 		defer corpus.Close()
 
 		g := corpus.Go()
-		hFile, ok := g.File("test/helper/h.go")
+		hFile, ok := g.file("test/helper/h.go")
 		if !ok {
 			t.Fatal("missing test/helper/h.go")
 		}
-		if cov := g.FileCoverage(hFile); cov != CoverageExcludedLayout {
+		if cov := g.fileCoverage(hFile); cov != coverageExcludedLayout {
 			t.Fatalf("FileCoverage(test/helper/h.go) = %v, want CoverageExcludedLayout", cov)
 		}
 
 		prog := corpus.Types()
-		af, ok := g.File("internal/a/a_test.go")
+		af, ok := g.file("internal/a/a_test.go")
 		if !ok {
 			t.Fatal("missing internal/a/a_test.go")
 		}
@@ -898,7 +898,7 @@ func TestUseHelperToo(t *testing.T) {
 			t.Fatalf("after first importer: stats = %+v, want OnDemandChecks=2", stats)
 		}
 
-		cf, ok := g.File("internal/c/c_test.go")
+		cf, ok := g.file("internal/c/c_test.go")
 		if !ok {
 			t.Fatal("missing internal/c/c_test.go")
 		}
@@ -925,7 +925,7 @@ func TestUseHelperToo(t *testing.T) {
 			}
 			return true
 		})
-		if len(hSels) == 0 || !hSels[0].IsUnresolved() || hSels[0].Reason != ReasonMissingTypeInfo {
+		if len(hSels) == 0 || !hSels[0].IsUnresolved() || hSels[0].reason != ReasonMissingTypeInfo {
 			t.Fatalf("excluded h.go selector = %+v, want Unresolved(ReasonMissingTypeInfo)", hSels)
 		}
 	})
@@ -967,16 +967,16 @@ func Mk() b.T { return b.T{} }
 		defer corpus.Close()
 
 		g := corpus.Go()
-		hFile, ok := g.File("test/helper/h.go")
+		hFile, ok := g.file("test/helper/h.go")
 		if !ok {
 			t.Fatal("missing test/helper/h.go")
 		}
-		if cov := g.FileCoverage(hFile); cov != CoverageExcludedLayout {
+		if cov := g.fileCoverage(hFile); cov != coverageExcludedLayout {
 			t.Fatalf("FileCoverage(test/helper/h.go) = %v, want CoverageExcludedLayout", cov)
 		}
 
 		prog := corpus.Types()
-		xf, ok := g.File("internal/b/x_test.go")
+		xf, ok := g.file("internal/b/x_test.go")
 		if !ok {
 			t.Fatal("missing internal/b/x_test.go")
 		}
@@ -995,7 +995,7 @@ func Mk() b.T { return b.T{} }
 			}
 			return true
 		})
-		if len(hSels) == 0 || !hSels[0].IsUnresolved() || hSels[0].Reason != ReasonMissingTypeInfo {
+		if len(hSels) == 0 || !hSels[0].IsUnresolved() || hSels[0].reason != ReasonMissingTypeInfo {
 			t.Fatalf("excluded h.go selector = %+v, want Unresolved(ReasonMissingTypeInfo)", hSels)
 		}
 	})
@@ -1131,7 +1131,7 @@ func TestDirectTestdataHelper(t *testing.T) {
 		}
 
 		prog := corpus.Types()
-		af, ok := g.File("internal/a/a_test.go")
+		af, ok := g.file("internal/a/a_test.go")
 		if !ok {
 			t.Fatal("missing internal/a/a_test.go")
 		}
@@ -1142,7 +1142,7 @@ func TestDirectTestdataHelper(t *testing.T) {
 			t.Fatalf("a_test.go calls = %+v, want [b.Use, h.Mk]", aCalls)
 		}
 
-		xf, ok := g.File("internal/b/x_test.go")
+		xf, ok := g.file("internal/b/x_test.go")
 		if !ok {
 			t.Fatal("missing internal/b/x_test.go")
 		}

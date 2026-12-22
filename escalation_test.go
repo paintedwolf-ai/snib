@@ -56,7 +56,7 @@ func TestClean(t *testing.T) {
 		corpus := writeEscalationFixture(t, layout, files)
 		defer corpus.Close()
 
-		tf, ok := corpus.Go().File("internal/a/a_test.go")
+		tf, ok := corpus.Go().file("internal/a/a_test.go")
 		if !ok {
 			t.Fatal("missing internal/a/a_test.go")
 		}
@@ -126,7 +126,7 @@ func TestShadowed(t *testing.T) {
 		corpus := writeEscalationFixture(t, layout, files)
 		defer corpus.Close()
 
-		tf, ok := corpus.Go().File("internal/a/a_test.go")
+		tf, ok := corpus.Go().file("internal/a/a_test.go")
 		if !ok {
 			t.Fatal("missing internal/a/a_test.go")
 		}
@@ -168,7 +168,7 @@ func shadowed() {
 		corpus := writeEscalationFixture(t, layout, files)
 		defer corpus.Close()
 
-		ef, ok := corpus.Go().File("test/ex/ex.go")
+		ef, ok := corpus.Go().file("test/ex/ex.go")
 		if !ok {
 			t.Fatal("missing test/ex/ex.go")
 		}
@@ -179,7 +179,7 @@ func shadowed() {
 			}
 			return true
 		})
-		if !callRes.IsUnresolved() || callRes.Reason != ReasonShadowedQualifier {
+		if !callRes.IsUnresolved() || callRes.reason != ReasonShadowedQualifier {
 			t.Fatalf("excluded shadowed call = %+v, want Unresolved(ReasonShadowedQualifier)", callRes)
 		}
 		if stats := corpus.Stats(); stats.TypeChecks != 0 || stats.OnDemandUnits != 0 {

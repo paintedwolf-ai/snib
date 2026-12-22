@@ -44,7 +44,7 @@ func TestFixtureDependencies(t *testing.T) {
 				defer server.Close()
 				layout.GoEnv = append(layout.GoEnv, "GOPROXY="+server.URL)
 			}
-			mod := snibtest.DefaultModule
+			mod := "module example.com/fixture\n\ngo 1.23.0\n"
 			files := map[string]string{"a/a.go": "package a\n", tc.file: tc.source}
 			if tc.newer {
 				mod = "module example.com/fixture\n\ngo 1.999.0\n"
@@ -60,7 +60,7 @@ func TestFixtureDependencies(t *testing.T) {
 				c.Types()
 				for _, f := range r.GoFiles(snib.AnyGo, "a") {
 					r.RefsTo(f, f.Syntax(), func(ref snib.Reference) {
-						r.ReportKey(f.Site(ref.Pos), ref.Pos, "found %s", ref.Object)
+						r.ReportAt(ref.Pos, f.Site(ref.Pos), "found %s", ref.Object)
 					}, snib.Identity{Pkg: "go.uber.org/goleak", Name: "Find"})
 				}
 			}})

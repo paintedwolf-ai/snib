@@ -144,7 +144,7 @@ func TestTargetTestPackages(t *testing.T) {
 			target := snib.Identity{Pkg: "example.com/fixture/a" + suffix, Name: tc.name}
 			res := snib.Evaluate(c, snib.Invariant{Name: "test-helper", Anchors: []snib.Anchor{snib.Package("a")}, Check: func(r *snib.Run) {
 				f := r.GoFile(tc.file)
-				r.RefsTo(f, f.Syntax(), func(ref snib.Reference) { r.ReportKey(f.Site(ref.Pos), ref.Pos, "test helper") }, target)
+				r.RefsTo(f, f.Syntax(), func(ref snib.Reference) { r.ReportAt(ref.Pos, f.Site(ref.Pos), "test helper") }, target)
 			}})
 			if suffix != tc.suffix {
 				snibtest.Expect(t, res, snibtest.UndeclaredTarget, 1)

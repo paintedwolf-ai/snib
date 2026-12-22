@@ -78,7 +78,7 @@ func (l Layout) excludeTypeCheck() []string {
 
 // TreeFile is an immutable source snapshot with a slash-separated relative path.
 type TreeFile struct {
-	Path string
+	path string
 	Rel  string
 	data []byte
 }
@@ -120,9 +120,9 @@ type Stats struct {
 	GoParses int64
 	// TypeChecks counts type-checks of the Go production packages.
 	TypeChecks int64
-	// OnDemandUnits counts on-demand units type-checked.
+	// onDemandUnits counts on-demand units type-checked.
 	OnDemandUnits int64
-	// OnDemandChecks counts on-demand package type-checks.
+	// onDemandChecks counts on-demand package type-checks.
 	OnDemandChecks int64
 }
 
@@ -185,9 +185,6 @@ func FindRoot(marker string) (string, error) {
 // Root is the absolute repository root.
 func (c *Corpus) Root() string { return c.root }
 
-// Layout returns the corpus layout.
-func (c *Corpus) Layout() Layout { return c.layout }
-
 // ModuleDir returns the absolute Go module directory.
 func (c *Corpus) ModuleDir() string { return c.layout.moduleDir(c.root) }
 
@@ -201,10 +198,10 @@ func (c *Corpus) Stats() Stats {
 	}
 }
 
-// FileCoverage states whether f is covered by the type checker and why if it is
+// fileCoverage states whether f is covered by the type checker and why if it is
 // not.
-func (c *Corpus) FileCoverage(f *GoFile) FileCoverage {
-	return c.Go().FileCoverage(f)
+func (c *Corpus) fileCoverage(f *GoFile) fileCoverage {
+	return c.Go().fileCoverage(f)
 }
 
 // OnClose registers a cleanup function invoked by Close.
@@ -298,7 +295,7 @@ type runPartResult struct {
 // RunPart memoizes a derived input under name like Part, executing load at most
 // once with an internal Run and replaying any recorded unresolved references
 // into every caller's Run. A shared part has no rule and cannot own violations
-// or exemptions: calling Report, ReportAt, ReportKey, or Exempt on the part's
+// or exemptions: calling Report, ReportAt, or Exempt on the part's
 // Run ends the check with an error naming the part. A load error ends the check.
 func RunPart[T any](r *Run, name string, load func(*Run) (T, error)) T {
 	if name == "" {
@@ -430,7 +427,7 @@ func loadTree(root string, exts map[string]bool) ([]TreeFile, error) {
 			return err
 		}
 		out = append(out, TreeFile{
-			Path: p,
+			path: p,
 			Rel:  filepath.ToSlash(rel),
 			data: data,
 		})

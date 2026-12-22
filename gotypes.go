@@ -45,8 +45,8 @@ type Program struct {
 	skipReasons map[string]string
 }
 
-// PackageForFile returns the typed package owning f, if f is in the typed program.
-func (p *Program) PackageForFile(f *GoFile) (*TypedPackage, bool) {
+// packageForFile returns the typed package owning f, if f is in the typed program.
+func (p *Program) packageForFile(f *GoFile) (*TypedPackage, bool) {
 	if p == nil || f == nil {
 		return nil, false
 	}
@@ -71,10 +71,10 @@ type TypedPackage struct {
 	cgoIdents map[*ast.Ident]bool
 }
 
-// TypeErrors returns any type-checker errors recorded while checking a cgo
+// typeErrors returns any type-checker errors recorded while checking a cgo
 // package, in deterministic order. Non-cgo packages fail loading on any type
 // error and always return nil.
-func (p *TypedPackage) TypeErrors() []string {
+func (p *TypedPackage) typeErrors() []string {
 	if p == nil || len(p.cgoErrs) == 0 {
 		return nil
 	}
@@ -326,7 +326,7 @@ func upFrontMainPackages(moduleDir, module string, listed []listedPackage, layou
 }
 
 func (g *GoCorpus) buildCoverageIndex() {
-	g.coverage = make(map[string]FileCoverage)
+	g.coverage = make(map[string]fileCoverage)
 	g.listedPkgNames = make(map[string]string, len(g.listed))
 	upFront := upFrontMainPackages(g.ModuleDir, g.Module, g.listed, g.layout)
 	for _, pkg := range g.listed {
@@ -343,9 +343,9 @@ func (g *GoCorpus) buildCoverageIndex() {
 		if eval, err := filepath.EvalSymlinks(dir); err == nil {
 			dir = eval
 		}
-		prodCov := CoverageTypedOnDemand
+		prodCov := coverageTypedOnDemand
 		if upFront[pkg.ImportPath] {
-			prodCov = CoverageTypedUpFront
+			prodCov = coverageTypedUpFront
 		}
 		for _, list := range [][]string{pkg.GoFiles, pkg.CgoFiles} {
 			for _, name := range list {
@@ -354,13 +354,13 @@ func (g *GoCorpus) buildCoverageIndex() {
 		}
 		for _, list := range [][]string{pkg.TestGoFiles, pkg.XTestGoFiles} {
 			for _, name := range list {
-				g.coverage[filepath.Join(dir, name)] = CoverageTypedOnDemand
+				g.coverage[filepath.Join(dir, name)] = coverageTypedOnDemand
 			}
 		}
 		for _, name := range pkg.IgnoredGoFiles {
 			p := filepath.Join(dir, name)
 			if _, ok := g.coverage[p]; !ok {
-				g.coverage[p] = CoverageBuildConstraint
+				g.coverage[p] = coverageBuildConstraint
 			}
 		}
 	}
@@ -722,10 +722,10 @@ func (p *Program) skipReasonFor(f *GoFile) string {
 	if f == nil {
 		return ""
 	}
-	if reason, ok := p.skipReasons[f.Path]; ok {
+	if reason, ok := p.skipReasons[f.path]; ok {
 		return reason
 	}
-	if reason, ok := p.skipReasons[filepath.Dir(f.Path)]; ok {
+	if reason, ok := p.skipReasons[filepath.Dir(f.path)]; ok {
 		return reason
 	}
 	return ""

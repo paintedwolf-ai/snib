@@ -42,29 +42,29 @@ func TestRecordUnresolvedSameLineAndDedup(t *testing.T) {
 
 			detail := r.ModuleDir() + "/internal/a/a.go:3: missing info"
 			r.recordUnresolved(Resolution{
-				Kind:   Unresolved,
-				Reason: ReasonTypesRequired,
-				Detail: detail,
-				Pos:    pos1,
+				kind:   unresolved,
+				reason: ReasonTypesRequired,
+				detail: detail,
+				pos:    pos1,
 			})
 			// Duplicate (pos1, ReasonTypesRequired) must deduplicate.
 			r.recordUnresolved(Resolution{
-				Kind:   Unresolved,
-				Reason: ReasonTypesRequired,
-				Detail: detail,
-				Pos:    pos1,
+				kind:   unresolved,
+				reason: ReasonTypesRequired,
+				detail: detail,
+				pos:    pos1,
 			})
 			// Second distinct token.Pos on the same line must be kept.
 			r.recordUnresolved(Resolution{
-				Kind:   Unresolved,
-				Reason: ReasonTypesRequired,
-				Pos:    pos2,
+				kind:   unresolved,
+				reason: ReasonTypesRequired,
+				pos:    pos2,
 			})
 			// Non-unresolved resolution is ignored.
 			r.recordUnresolved(Resolution{
-				Kind:   NotAReference,
-				NotRef: NotRefLocal,
-				Pos:    pos1,
+				kind:   notAReference,
+				notRef: notRefLocal,
+				pos:    pos1,
 			})
 		},
 	}
@@ -131,9 +131,9 @@ func TestRunPartPropagatesUnresolvedBothOrders(t *testing.T) {
 						return true
 					})
 					rec.recordUnresolved(Resolution{
-						Kind:   Unresolved,
-						Reason: ReasonDotImport,
-						Pos:    fnPos,
+						kind:   unresolved,
+						reason: ReasonDotImport,
+						pos:    fnPos,
 					})
 					return "built", nil
 				})
@@ -236,14 +236,7 @@ func TestRunPartRejectsReportingAndExempt(t *testing.T) {
 			name: "ReportAt",
 			call: func(r *Run) {
 				f := r.GoFile("internal/a/a.go")
-				r.ReportAt(f.Syntax().Package, "bad thing")
-			},
-		},
-		{
-			name: "ReportKey",
-			call: func(r *Run) {
-				f := r.GoFile("internal/a/a.go")
-				r.ReportKey("internal/a/a.go:f", f.Syntax().Package, "bad thing")
+				r.ReportAt(f.Syntax().Package, "internal/a/a.go:f", "bad thing")
 			},
 		},
 		{

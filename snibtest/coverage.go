@@ -89,3 +89,22 @@ func (c coverage) record(f snib.Finding) {
 		seen.Store(true)
 	}
 }
+
+// Check runs each rule against the same repository corpus as a family/rule
+// subtest. Use Run in TestMain to check failing fixtures separately.
+func Check(t *testing.T, corpus *snib.Corpus, families ...snib.Family) {
+	t.Helper()
+	if _, err := index(families); err != nil {
+		t.Fatal(err)
+	}
+	for _, family := range families {
+		for _, rule := range family.Invariants {
+			t.Run(family.Name+"/"+rule.Name, func(t *testing.T) {
+				result := snib.Evaluate(corpus, Rule(t, family, rule.Name))
+				if result.Failed() {
+					t.Error(result.String())
+				}
+			})
+		}
+	}
+}

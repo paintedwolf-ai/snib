@@ -14,9 +14,9 @@ func forbid(name string) snib.Invariant {
 		Name:    name,
 		Anchors: []snib.Anchor{snib.GoPath("p.go")},
 		Check: func(r *snib.Run) {
-			f, _ := r.Go().File("p.go")
+			f := r.GoFile("p.go")
 			if f.Syntax().Name.Name == "bad" {
-				r.ReportKey(name, f.Syntax().Name.Pos(), "forbidden package")
+				r.ReportAt(f.Syntax().Name.Pos(), name, "forbidden package")
 			}
 		},
 	}
@@ -102,9 +102,9 @@ func TestExternalTargetCoverage(t *testing.T) {
 		family := snib.Family{Name: "calls", Invariants: []snib.Invariant{{
 			Name: "no-exit", Anchors: []snib.Anchor{snib.GoPath("p.go")},
 			Check: func(r *snib.Run) {
-				f, _ := r.Go().File("p.go")
+				f := r.GoFile("p.go")
 				r.RefsTo(f, f.Syntax(), func(ref snib.Reference) {
-					r.ReportKey("exit", ref.Pos, "forbidden exit")
+					r.ReportAt(ref.Pos, "exit", "forbidden exit")
 				}, snib.Identity{Pkg: "os", Name: target})
 			},
 		}}}

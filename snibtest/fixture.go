@@ -12,9 +12,9 @@ import (
 	"github.com/paintedwolf-ai/snib"
 )
 
-// DefaultModule is the go.mod written by Fixture when no module header is
+// defaultModule is the go.mod written by Fixture when no module header is
 // supplied and files does not provide go.mod.
-const DefaultModule = "module example.com/fixture\n\ngo 1.23.0\n"
+const defaultModule = "module example.com/fixture\n\ngo 1.23.0\n"
 
 // Fixture writes a repository tree, keyed by repository-relative path, and
 // returns a corpus over it using layout. go.mod is added inside the module
@@ -26,7 +26,7 @@ func Fixture(t *testing.T, layout snib.Layout, moduleHeader string, files map[st
 	root := t.TempDir()
 	files = With(files, nil)
 	if moduleHeader == "" {
-		moduleHeader = DefaultModule
+		moduleHeader = defaultModule
 	}
 	modPrefix := ""
 	if layout.ModuleSubdir != "" && layout.ModuleSubdir != "." {

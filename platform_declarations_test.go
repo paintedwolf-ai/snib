@@ -9,17 +9,17 @@ import (
 	"github.com/paintedwolf-ai/snib/snibtest"
 )
 
-func evalOnFile(t *testing.T, files map[string]string, target string, check func(r *snib.Run, f *snib.GoFile)) (snib.Result, snib.FileCoverage) {
+func evalOnFile(t *testing.T, files map[string]string, target string, check func(r *snib.Run, f *snib.GoFile)) (snib.Result, snib.FileCoverageForTest) {
 	t.Helper()
 	corpus := snibtest.Fixture(t, rootLayout, "", files)
 	defer corpus.Close()
-	var cov snib.FileCoverage
+	var cov snib.FileCoverageForTest
 	rule := snib.Invariant{
 		Name:    "check",
 		Anchors: []snib.Anchor{snib.GoPath("internal/a/a.go")},
 		Check: func(r *snib.Run) {
 			f := r.GoFile(target)
-			cov = f.Coverage()
+			cov = f.CoverageForTest()
 			check(r, f)
 		},
 	}
@@ -57,7 +57,7 @@ func NAME() {
 	exitID := snib.Identity{Pkg: "example.com/fixture/internal/sys", Name: "Exit"}
 	for _, tc := range []struct {
 		target      string
-		wantCov     snib.FileCoverage
+		wantCov     snib.FileCoverageForTest
 		wantCall    bool
 		wantValKind snib.ObjectKind
 		wantSep     string
@@ -66,7 +66,7 @@ func NAME() {
 	}{
 		{
 			target:      "internal/a/a.go",
-			wantCov:     snib.CoverageTypedUpFront,
+			wantCov:     snib.CoverageTypedUpFrontForTest,
 			wantCall:    true,
 			wantValKind: snib.ObjFunc,
 			wantSep:     "/",
@@ -74,7 +74,7 @@ func NAME() {
 		},
 		{
 			target:      "internal/a/a_test.go",
-			wantCov:     snib.CoverageTypedOnDemand,
+			wantCov:     snib.CoverageTypedOnDemandForTest,
 			wantCall:    true,
 			wantValKind: snib.ObjUnknown,
 			wantSep:     "/",
@@ -82,7 +82,7 @@ func NAME() {
 		},
 		{
 			target:      "internal/a/a_plan9.go",
-			wantCov:     snib.CoverageBuildConstraint,
+			wantCov:     snib.CoverageBuildConstraintForTest,
 			wantCall:    false,
 			wantValKind: snib.ObjUnknown,
 			wantSep:     "",
@@ -107,7 +107,12 @@ func NAME() {
 				unresTrue bool
 			)
 			res, cov := evalOnFile(t, files, tc.target, func(r *snib.Run, f *snib.GoFile) {
-				r.Calls(f, f.Syntax(), func(_ *ast.CallExpr, id snib.Identity) {
+				snib.CallExprs(f.Syntax(), func(call *ast.CallExpr) {
+					result := r.ResolveCall(f, call)
+					if !result.IsResolved() {
+						return
+					}
+					id := result.Object
 					if id == exitID {
 						sawCall = true
 					}
@@ -135,7 +140,7 @@ func NAME() {
 					}
 					return true
 				})
-				r.References(f, f.Syntax(), func(ref snib.Reference) {
+				r.ReferencesForTest(f, f.Syntax(), func(ref snib.Reference) {
 					if ref.Object == (snib.Identity{Name: "int"}) {
 						sawInt = true
 						intKind = ref.ObjKind
@@ -469,10 +474,10 @@ func cgoPtr() *C.char { return nil }
 	}
 	for _, tc := range []struct {
 		target string
-		want   snib.FileCoverage
+		want   snib.FileCoverageForTest
 	}{
-		{"internal/a/a.go", snib.CoverageTypedUpFront},
-		{"internal/a/a_test.go", snib.CoverageTypedOnDemand},
+		{"internal/a/a.go", snib.CoverageTypedUpFrontForTest},
+		{"internal/a/a_test.go", snib.CoverageTypedOnDemandForTest},
 	} {
 		t.Run(tc.target, func(t *testing.T) {
 			corpus := snibtest.Fixture(t, rootLayout, "", files)
@@ -486,7 +491,7 @@ func cgoPtr() *C.char { return nil }
 				Anchors: []snib.Anchor{snib.GoPath("internal/a/a.go")},
 				Check: func(r *snib.Run) {
 					f := r.GoFile(tc.target)
-					if got := f.Coverage(); got != tc.want {
+					if got := f.CoverageForTest(); got != tc.want {
 						t.Fatalf("coverage = %v, want %v", got, tc.want)
 					}
 					ast.Inspect(f.Syntax(), func(n ast.Node) bool {
@@ -642,7 +647,12 @@ func TestOutsideDirPkgNeighbours(t *testing.T) {
 			sepOK   bool
 		)
 		res, _ := evalOnFile(t, files, "internal/a/a_plan9.go", func(r *snib.Run, f *snib.GoFile) {
-			r.Calls(f, f.Syntax(), func(_ *ast.CallExpr, id snib.Identity) {
+			snib.CallExprs(f.Syntax(), func(call *ast.CallExpr) {
+				result := r.ResolveCall(f, call)
+				if !result.IsResolved() {
+					return
+				}
+				id := result.Object
 				if id == exitID {
 					sawCall = true
 				}

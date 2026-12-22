@@ -65,7 +65,7 @@ func Dir(rel string) Anchor {
 // GoPath anchors on a parsed Go file, relative to the module.
 func GoPath(rel string) Anchor {
 	return AnchorFunc("go file "+rel, func(c *Corpus) error {
-		if _, ok := c.Go().File(rel); !ok {
+		if _, ok := c.Go().file(rel); !ok {
 			return errors.New("not in the Go corpus")
 		}
 		return nil
@@ -90,7 +90,7 @@ func Package(dir string) Anchor {
 func Decl(dir, name string) Anchor {
 	return AnchorFunc(dir+"."+name, func(c *Corpus) error {
 		g := c.Go()
-		if !g.HasDecl(g.Pkg(dir), name) {
+		if !g.hasDecl(g.Pkg(dir), name) {
 			return errors.New("not declared")
 		}
 		return nil
@@ -101,10 +101,10 @@ func Decl(dir, name string) Anchor {
 func Func(dir, name string) Anchor {
 	return AnchorFunc("func "+dir+"."+name, func(c *Corpus) error {
 		g := c.Go()
-		if !g.HasDecl(g.Pkg(dir), name) {
+		if !g.hasDecl(g.Pkg(dir), name) {
 			return errors.New("not declared")
 		}
-		if !g.HasFunc(g.Pkg(dir), name) {
+		if !g.hasFunc(g.Pkg(dir), name) {
 			return errors.New("not a function with a body")
 		}
 		return nil
@@ -164,7 +164,7 @@ func AnyGo(*GoFile) bool { return true }
 
 // GoFile returns one parsed Go file by module-relative path.
 func (r *Run) GoFile(rel string) *GoFile {
-	f, ok := r.Go().File(rel)
+	f, ok := r.Go().file(rel)
 	if !ok {
 		r.Fatalf("Go file %s is not in the corpus", rel)
 	}
@@ -174,7 +174,7 @@ func (r *Run) GoFile(rel string) *GoFile {
 // Declaration returns a production declaration or ends the check.
 func (r *Run) Declaration(dir, name string) Declaration {
 	g := r.Go()
-	d, ok := g.Decl(g.Pkg(dir), name)
+	d, ok := g.decl(g.Pkg(dir), name)
 	if !ok {
 		r.Fatalf("%s.%s is not declared", dir, name)
 	}

@@ -286,17 +286,20 @@ func (r *Run) Report(format string, args ...any) {
 	r.report(InputSite{}, token.NoPos, format, args...)
 }
 
-// ReportAt records a violation at a Go source position.
-func (r *Run) ReportAt(pos token.Pos, format string, args ...any) {
-	r.report(InputSite{}, pos, format, args...)
-}
-
-// ReportKey records a violation at pos unless its key is exempt.
-func (r *Run) ReportKey(key string, pos token.Pos, format string, args ...any) {
+// ReportAt records a violation at a Go source position unless key is exempt.
+// Use ReportInput for data and Report for a summary.
+func (r *Run) ReportAt(pos token.Pos, key, format string, args ...any) {
 	if strings.TrimSpace(key) == "" {
-		r.Fatalf("ReportKey requires a key. Use ReportAt for an unkeyed finding")
+		r.Fatalf("ReportAt requires a key")
 	}
-	r.report(InputSite{Key: key}, pos, format, args...)
+	if !pos.IsValid() || r.Corpus == nil {
+		r.Fatalf("ReportAt requires a Go position")
+	}
+	file, line := r.Go().fileLine(pos)
+	if file == "" || line <= 0 {
+		r.Fatalf("ReportAt position is outside the corpus")
+	}
+	r.report(InputSite{File: file, Line: line, Key: key}, pos, format, args...)
 }
 
 func (r *Run) report(site InputSite, pos token.Pos, format string, args ...any) {
@@ -306,7 +309,7 @@ func (r *Run) report(site InputSite, pos token.Pos, format string, args ...any) 
 	if site.Key != "" && r.Exempt(site.Key) {
 		return
 	}
-	if pos.IsValid() && r.Corpus != nil {
+	if pos.IsValid() && site.File == "" && r.Corpus != nil {
 		site.File, site.Line = r.Go().fileLine(pos)
 	}
 	r.violations = append(r.violations, Finding{
@@ -322,10 +325,10 @@ func (r *Run) recordUnresolved(res Resolution) {
 	}
 	var file string
 	var line int
-	if res.Pos.IsValid() && r.Corpus != nil {
-		file, line = r.Go().fileLine(res.Pos)
-		if res.Reason == ReasonUnknownImportName && r.Corpus.fixture {
-			if f, ok := r.Go().File(file); ok {
+	if res.pos.IsValid() && r.Corpus != nil {
+		file, line = r.Go().fileLine(res.pos)
+		if res.reason == ReasonUnknownImportName && r.Corpus.fixture {
+			if f, ok := r.Go().file(file); ok {
 				if err := f.importNameError(); err != nil {
 					panic(abort{err})
 				}
@@ -335,9 +338,9 @@ func (r *Run) recordUnresolved(res Resolution) {
 	r.addUnresolved(Finding{
 		File:    file,
 		Line:    line,
-		Message: r.sanitizeDetail(res.Detail),
-		Reason:  res.Reason,
-		pos:     res.Pos,
+		Message: r.sanitizeDetail(res.detail),
+		Reason:  res.reason,
+		pos:     res.pos,
 	})
 }
 

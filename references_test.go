@@ -100,7 +100,7 @@ func TestProbeShapesOnReferences(t *testing.T) {
 								report := func(ref snib.Reference) {
 									if ref.Object == osExit || ref.Object == yamlLoad {
 										gotUses = append(gotUses, ref.Use)
-										r.ReportKey(f.Site(ref.Pos), ref.Pos, "forbidden reference %s (%s)", ref.Object, ref.Use)
+										r.ReportAt(ref.Pos, f.Site(ref.Pos), "forbidden reference %s (%s)", ref.Object, ref.Use)
 									}
 								}
 								if mode == "RefsTo" {
@@ -110,7 +110,7 @@ func TestProbeShapesOnReferences(t *testing.T) {
 									}
 									r.RefsTo(f, f.Syntax(), report, target)
 								} else {
-									r.References(f, f.Syntax(), report)
+									r.ReferencesForTest(f, f.Syntax(), report)
 								}
 							}
 						},
@@ -274,7 +274,7 @@ func use() {
 			Check: func(r *snib.Run) {
 				f := r.GoFile("internal/cgoerr/c.go")
 				r.RefsTo(f, f.Syntax(), func(ref snib.Reference) {
-					r.ReportAt(ref.Pos, "os.Exit")
+					r.ReportAt(ref.Pos, f.Site(ref.Pos), "os.Exit")
 				}, snib.Identity{Pkg: "os", Name: "Exit"})
 			},
 		}
@@ -288,7 +288,7 @@ func use() {
 			Check: func(r *snib.Run) {
 				f := r.GoFile("internal/cgoerr/c.go")
 				r.RefsTo(f, f.Syntax(), func(ref snib.Reference) {
-					r.ReportAt(ref.Pos, "G")
+					r.ReportAt(ref.Pos, f.Site(ref.Pos), "G")
 				}, snib.Identity{Pkg: "example.com/fixture/internal/other", Recv: "T", Name: "G"})
 			},
 		}
@@ -335,7 +335,7 @@ func TestClean(t *testing.T) {
 			Check: func(r *snib.Run) {
 				f := r.GoFile("internal/a/a_test.go")
 				r.RefsTo(f, f.Syntax(), func(ref snib.Reference) {
-					r.ReportAt(ref.Pos, "os.Exit")
+					r.ReportAt(ref.Pos, f.Site(ref.Pos), "os.Exit")
 				}, snib.Identity{Pkg: "os", Name: "Exit"})
 			},
 		}
@@ -377,7 +377,7 @@ func TestShadowed(t *testing.T) {
 			Check: func(r *snib.Run) {
 				f := r.GoFile("internal/a/a_test.go")
 				r.RefsTo(f, f.Syntax(), func(ref snib.Reference) {
-					r.ReportAt(ref.Pos, "os.Exit")
+					r.ReportAt(ref.Pos, f.Site(ref.Pos), "os.Exit")
 				}, snib.Identity{Pkg: "os", Name: "Exit"})
 			},
 		}
@@ -414,7 +414,7 @@ func TestSync(t *testing.T) {
 			Check: func(r *snib.Run) {
 				f := r.GoFile("internal/a/a_test.go")
 				r.RefsTo(f, f.Syntax(), func(ref snib.Reference) {
-					r.ReportKey(f.Site(ref.Pos), ref.Pos, "file.Sync")
+					r.ReportAt(ref.Pos, f.Site(ref.Pos), "file.Sync")
 				}, fileSync)
 			},
 		}
@@ -456,7 +456,7 @@ func shadowed() {
 				f := r.GoFile("test/ex/ex.go")
 				_ = r.Exempt("test/ex/ex.go:shadowed")
 				r.RefsTo(f, f.Syntax(), func(ref snib.Reference) {
-					r.ReportKey(f.Site(ref.Pos), ref.Pos, "os.Exit")
+					r.ReportAt(ref.Pos, f.Site(ref.Pos), "os.Exit")
 				}, snib.Identity{Pkg: "os", Name: "Exit"})
 			},
 		}
@@ -548,7 +548,7 @@ func useCgo() {
 			Check: func(r *snib.Run) {
 				f := r.GoFile("internal/a/a_test.go")
 				r.PackageRefs(f, f.Syntax(), "os", func(ref snib.Reference) {
-					r.ReportAt(ref.Pos, "os ref %s", ref.Object)
+					r.ReportAt(ref.Pos, f.Site(ref.Pos), "os ref %s", ref.Object)
 				})
 			},
 		}
@@ -567,7 +567,7 @@ func useCgo() {
 				for _, f := range r.GoFiles(snib.Production, "internal/a") {
 					r.PackageRefs(f, f.Syntax(), "os", func(ref snib.Reference) {
 						got = append(got, ref.Object)
-						r.ReportKey(f.Site(ref.Pos), ref.Pos, "os ref %s", ref.Object)
+						r.ReportAt(ref.Pos, f.Site(ref.Pos), "os ref %s", ref.Object)
 					})
 				}
 			},
@@ -591,7 +591,7 @@ func useCgo() {
 			Check: func(r *snib.Run) {
 				f := r.GoFile("internal/cgo/c.go")
 				r.PackageRefs(f, f.Syntax(), "os", func(ref snib.Reference) {
-					r.ReportKey(f.Site(ref.Pos), ref.Pos, "os ref %s", ref.Object)
+					r.ReportAt(ref.Pos, f.Site(ref.Pos), "os ref %s", ref.Object)
 				})
 			},
 		}
@@ -667,10 +667,15 @@ func shadowed() {
 			Anchors: []snib.Anchor{snib.Func("internal/app", "use")},
 			Check: func(r *snib.Run) {
 				f := r.GoFile("internal/app/app.go")
-				r.Calls(f, f.Syntax(), func(_ *ast.CallExpr, id snib.Identity) {
+				snib.CallExprs(f.Syntax(), func(call *ast.CallExpr) {
+					result := r.ResolveCall(f, call)
+					if !result.IsResolved() {
+						return
+					}
+					id := result.Object
 					calls = append(calls, id)
 				})
-				r.Selectors(f, f.Syntax(), func(_ *ast.SelectorExpr, id snib.Identity) {
+				r.SelectorsForTest(f, f.Syntax(), func(_ *ast.SelectorExpr, id snib.Identity) {
 					sels = append(sels, id)
 				})
 				ast.Inspect(f.Syntax(), func(n ast.Node) bool {
@@ -795,7 +800,7 @@ func run(b B) {
 				if !ok || fn.Name.Name != "run" {
 					continue
 				}
-				r.References(f, fn.Body, func(ref snib.Reference) {
+				r.ReferencesForTest(f, fn.Body, func(ref snib.Reference) {
 					refs = append(refs, ref)
 				})
 			}
@@ -930,7 +935,7 @@ func run(f *os.File, err error) {
 			Check: func(r *snib.Run) {
 				f := r.GoFile("internal/a/a.go")
 				r.RefsTo(f, f.Syntax(), func(ref snib.Reference) {
-					r.ReportAt(ref.Pos, "unexpected %s", ref.Object)
+					r.ReportAt(ref.Pos, f.Site(ref.Pos), "unexpected %s", ref.Object)
 				}, snib.Identity{Pkg: "example.com/removed/pkg", Name: "Gone"})
 			},
 		}
@@ -976,7 +981,12 @@ func run(f *os.File, h holder, g func()) {
 			snib.CallExprs(f.Syntax(), func(call *ast.CallExpr) {
 				astCalls = append(astCalls, snib.CalleeName(call))
 			})
-			r.Calls(f, f.Syntax(), func(_ *ast.CallExpr, id snib.Identity) {
+			snib.CallExprs(f.Syntax(), func(call *ast.CallExpr) {
+				result := r.ResolveCall(f, call)
+				if !result.IsResolved() {
+					return
+				}
+				id := result.Object
 				resolvedCalls = append(resolvedCalls, id)
 			})
 		},
@@ -1039,7 +1049,7 @@ func TestBlank(t *testing.T) {
 			Anchors: []snib.Anchor{snib.Func("internal/a", "Target")},
 			Check: func(r *snib.Run) {
 				f := r.GoFile("internal/a/a_test.go")
-				r.References(f, f.Syntax(), func(ref snib.Reference) {
+				r.ReferencesForTest(f, f.Syntax(), func(ref snib.Reference) {
 					seen = append(seen, ref.Object)
 				})
 				var hits int
@@ -1106,10 +1116,10 @@ func TestLocalInit(t *testing.T) {
 			},
 		}
 		snibtest.Expect(t, snib.Evaluate(corpus, rule), snibtest.Passes, 0)
-		if prodRes.Kind != snib.NotAReference || prodRes.NotRef != snib.NotRefDynamicCall {
+		if !prodRes.IsNotReference() || !prodRes.IsDynamicCall() {
 			t.Fatalf("prod local init() = %+v, want NotAReference(NotRefDynamicCall)", prodRes)
 		}
-		if testRes.Kind != prodRes.Kind || testRes.NotRef != prodRes.NotRef {
+		if !testRes.IsNotReference() || !testRes.IsDynamicCall() {
 			t.Fatalf("test local init() = %+v, want same as prod %+v", testRes, prodRes)
 		}
 	})
@@ -1190,7 +1200,7 @@ func TestSize(t *testing.T) {
 		if typedHits != 1 || dotHits != 1 || untypedHits != 1 {
 			t.Fatalf("unsafe.Sizeof hits = (typed=%d, dot=%d, untyped=%d), want (1, 1, 1)", typedHits, dotHits, untypedHits)
 		}
-		if lenRes.Kind != snib.NotAReference || lenRes.NotRef != snib.NotRefBuiltin {
+		if name, ok := lenRes.Builtin(); !lenRes.IsNotReference() || !ok || name != "len" {
 			t.Fatalf("len(x) = %+v, want NotAReference(NotRefBuiltin)", lenRes)
 		}
 	})
