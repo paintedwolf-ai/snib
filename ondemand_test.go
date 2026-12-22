@@ -459,7 +459,7 @@ func TestBroken(t *testing.T) {
 		defer corpus.Close()
 
 		prodRule := Invariant{
-			Name:    "prod-only",
+			Claim: "Only references used by a rule may trigger checking so independent packages remain isolated.", Name: "prod-only",
 			Anchors: []Anchor{Func("internal/a", "Good")},
 			Check: func(r *Run) {
 				prog := r.Types()
@@ -477,7 +477,7 @@ func TestBroken(t *testing.T) {
 		}
 
 		testRule := Invariant{
-			Name:    "asks-broken-test",
+			Claim: "Only references used by a rule may trigger checking so independent packages remain isolated.", Name: "asks-broken-test",
 			Anchors: []Anchor{Func("internal/a", "Good")},
 			Check: func(r *Run) {
 				prog := r.Types()
@@ -559,7 +559,7 @@ func TestB(t *testing.T) {
 
 		checkTestFile := func(name, rel string) Invariant {
 			return Invariant{
-				Name:    name,
+				Claim: "Only references used by a rule may trigger checking so independent packages remain isolated.", Name: name,
 				Anchors: []Anchor{Func("internal/a", "A")},
 				Check: func(r *Run) {
 					prog := r.Types()
@@ -741,7 +741,7 @@ func TestBrokenImport(t *testing.T) {
 		// A rule asking about internal/a/a_test.go must succeed even though
 		// internal/b/b_test.go has a missing external import.
 		ruleA := Invariant{
-			Name:    "check-a",
+			Claim: "Only references used by a rule may trigger checking so independent packages remain isolated.", Name: "check-a",
 			Anchors: []Anchor{Func("internal/a", "Ok")},
 			Check: func(r *Run) {
 				af := r.GoFile("internal/a/a_test.go")
@@ -763,7 +763,7 @@ func TestBrokenImport(t *testing.T) {
 		// A rule asking about internal/b/b_test.go must fail with an error
 		// naming internal/b and the missing import.
 		ruleB := Invariant{
-			Name:    "check-b",
+			Claim: "Only references used by a rule may trigger checking so independent packages remain isolated.", Name: "check-b",
 			Anchors: []Anchor{Func("internal/b", "Ok")},
 			Check: func(r *Run) {
 				bf := r.GoFile("internal/b/b_test.go")
@@ -1033,7 +1033,7 @@ func TestCallsOS(t *testing.T) {
 		defer corpus.Close()
 
 		ruleB := Invariant{
-			Name:    "check-b",
+			Claim: "Only references used by a rule may trigger checking so independent packages remain isolated.", Name: "check-b",
 			Anchors: []Anchor{Func("internal/b", "Ok")},
 			Check: func(r *Run) {
 				bf := r.GoFile("internal/b/b_test.go")
@@ -1048,7 +1048,7 @@ func TestCallsOS(t *testing.T) {
 		}
 
 		ruleA := Invariant{
-			Name:    "check-a",
+			Claim: "Only references used by a rule may trigger checking so independent packages remain isolated.", Name: "check-a",
 			Anchors: []Anchor{Func("internal/a", "Ok")},
 			Check: func(r *Run) {
 				af := r.GoFile("internal/a/a_test.go")

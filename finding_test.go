@@ -18,7 +18,7 @@ func TestRecordUnresolvedSameLineAndDedup(t *testing.T) {
 	defer corpus.Close()
 
 	rule := Invariant{
-		Name:    "unresolved-same-line",
+		Claim: "Rules sharing a scan must observe the same failures so evaluation order cannot hide a finding.", Name: "unresolved-same-line",
 		Anchors: []Anchor{Func("internal/a", "f")},
 		Exempt:  []Exemption{{Key: "internal/a/a.go:f", Reason: "should not hide unresolved"}},
 		Check: func(r *Run) {
@@ -140,7 +140,7 @@ func TestRunPartPropagatesUnresolvedBothOrders(t *testing.T) {
 			}
 
 			ruleA := Invariant{
-				Name:    "rule-a",
+				Claim: "Rules sharing a scan must observe the same failures so evaluation order cannot hide a finding.", Name: "rule-a",
 				Anchors: []Anchor{Func("internal/a", "f")},
 				Check: func(r *Run) {
 					if got := shared(r); got != "built" {
@@ -149,7 +149,7 @@ func TestRunPartPropagatesUnresolvedBothOrders(t *testing.T) {
 				},
 			}
 			ruleB := Invariant{
-				Name:    "rule-b",
+				Claim: "Rules sharing a scan must observe the same failures so evaluation order cannot hide a finding.", Name: "rule-b",
 				Anchors: []Anchor{Func("internal/a", "f")},
 				Check: func(r *Run) {
 					if got := shared(r); got != "built" {
@@ -200,7 +200,7 @@ func TestRunPartPropagatesErrors(t *testing.T) {
 	var loads atomic.Int64
 	boom := errors.New("boom")
 	rule := Invariant{
-		Name:    "failing-part",
+		Claim: "Rules sharing a scan must observe the same failures so evaluation order cannot hide a finding.", Name: "failing-part",
 		Anchors: []Anchor{Func("internal/a", "f")},
 		Check: func(r *Run) {
 			RunPart(r, "bad-part", func(*Run) (int, error) {
@@ -264,7 +264,7 @@ func TestRunPartRejectsReportingAndExempt(t *testing.T) {
 
 			partName := "bad-" + tc.name
 			ruleA := Invariant{
-				Name:    "reader-a",
+				Claim: "Rules sharing a scan must observe the same failures so evaluation order cannot hide a finding.", Name: "reader-a",
 				Anchors: []Anchor{Func("internal/a", "f")},
 				Check: func(r *Run) {
 					RunPart(r, partName, func(rec *Run) (int, error) {
@@ -274,7 +274,7 @@ func TestRunPartRejectsReportingAndExempt(t *testing.T) {
 				},
 			}
 			ruleB := Invariant{
-				Name:    "reader-b",
+				Claim: "Rules sharing a scan must observe the same failures so evaluation order cannot hide a finding.", Name: "reader-b",
 				Anchors: []Anchor{Func("internal/a", "f")},
 				Check: func(r *Run) {
 					RunPart(r, partName, func(rec *Run) (int, error) {
@@ -306,7 +306,7 @@ func TestRunPartRejectsReportingAndExempt(t *testing.T) {
 		defer corpus.Close()
 
 		rule := Invariant{
-			Name:    "empty-name",
+			Claim: "Rules sharing a scan must observe the same failures so evaluation order cannot hide a finding.", Name: "empty-name",
 			Anchors: []Anchor{Func("internal/a", "f")},
 			Check: func(r *Run) {
 				RunPart(r, "", func(rec *Run) (int, error) {
