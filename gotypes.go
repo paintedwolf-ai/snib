@@ -484,6 +484,9 @@ func checkPackage(g *GoCorpus, imp types.Importer, pkg listedPackage) (*TypedPac
 	for _, name := range append(append([]string(nil), pkg.GoFiles...), pkg.CgoFiles...) {
 		f, ok := g.byPath[filepath.Join(dir, name)]
 		if !ok {
+			if !isPackageUnderRoots(g.Module, pkg.ImportPath, g.layout.goRoots()) {
+				return nil, fmt.Errorf("package %s (%s) is in the main module but outside GoRoots; add its directory to GoRoots", pkg.ImportPath, name)
+			}
 			return nil, fmt.Errorf("%s/%s is not in the Go corpus", pkg.ImportPath, name)
 		}
 		typed.Files = append(typed.Files, f)
@@ -779,7 +782,7 @@ func (p *Program) loadOnDemandListing() error {
 			if strings.Contains(dep, " ") {
 				return fmt.Errorf("test-variant package %q reached external export listing", dep)
 			}
-			if dep == g.Module || strings.HasPrefix(dep, g.Module+"/") {
+			if (dep == g.Module || strings.HasPrefix(dep, g.Module+"/")) && !isPackageUnderRoots(g.Module, dep, p.layout.goRoots()) {
 				extErrs[dep] = fmt.Errorf("package %s is in the main module but outside GoRoots; add its directory to GoRoots", dep)
 				continue
 			}
