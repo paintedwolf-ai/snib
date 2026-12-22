@@ -208,7 +208,7 @@ func NAME() {
 	probe(v)
 	probe(S("x"))
 }
-func PROBE(string) {}
+func PROBE(any) {}
 `
 	variant := func(suffix string) string {
 		b := strings.NewReplacer(
@@ -289,6 +289,9 @@ func PROBE(string) {}
 						})
 					},
 				})
+				if res.Err != nil {
+					t.Fatalf("probe %d unexpected error: %v", i+1, res.Err)
+				}
 				if !found {
 					t.Fatalf("probe %d not found", i+1)
 				}
@@ -414,17 +417,41 @@ func parentAssignRHS(file *ast.File, target *ast.Ident) (ast.Expr, bool) {
 }
 
 func TestConstStringCgoIncompleteType(t *testing.T) {
-	const body = `import "C"
+	files := map[string]string{
+		"internal/a/a.go": `package a
 
-func NAME() {
+/*
+#include <stdlib.h>
+*/
+import "C"
+
+func useCgo() {
 	v := "var"
 	_ = v
-	_ = C.missingConst
+	p := C.malloc(1)
+	_ = p.missingConst
 }
-`
-	files := map[string]string{
-		"internal/a/a.go":      "package a\n" + strings.Replace(body, "NAME", "useCgo", 1),
-		"internal/a/a_test.go": "package a\n" + strings.Replace(body, "NAME", "useCgoT", 1),
+`,
+		"internal/a/a_test.go": `package a
+
+import "testing"
+
+func TestUseCgo(t *testing.T) {
+	v := "var"
+	_ = v
+	p := cgoPtr()
+	_ = p.missingConst
+}
+`,
+		"internal/a/helper.go": `package a
+
+/*
+#include <stdlib.h>
+*/
+import "C"
+
+func cgoPtr() *C.char { return nil }
+`,
 	}
 	for _, tc := range []struct {
 		target string
@@ -458,6 +485,9 @@ func NAME() {
 					})
 				},
 			})
+			if resVar.Err != nil {
+				t.Fatalf("valid var unexpected error: %v", resVar.Err)
+			}
 			if vOK || vVal != "" || len(resVar.Unresolved) != 0 {
 				t.Errorf("valid var: got (%q, %v, unres=%v), want (\"\", false, none)", vVal, vOK, resVar.Unresolved)
 			}
@@ -478,6 +508,9 @@ func NAME() {
 					})
 				},
 			})
+			if resCgo.Err != nil {
+				t.Fatalf("missingConst unexpected error: %v", resCgo.Err)
+			}
 			if cOK || cVal != "" {
 				t.Errorf("missingConst: got (%q, %v), want (\"\", false)", cVal, cOK)
 			}
