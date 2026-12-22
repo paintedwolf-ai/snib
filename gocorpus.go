@@ -21,6 +21,11 @@ import (
 	"golang.org/x/mod/modfile"
 )
 
+type importSpec struct {
+	alias string
+	path  string
+}
+
 type funcSpan struct {
 	name    string
 	hasBody bool
@@ -34,9 +39,25 @@ const (
 	declOther declKind = iota
 	declFunc
 	declType
-	declValue
+	declVar
+	declConst
 	declMember
 )
+
+func (k declKind) objKind() ObjectKind {
+	switch k {
+	case declFunc:
+		return ObjFunc
+	case declType:
+		return ObjType
+	case declVar:
+		return ObjVar
+	case declConst:
+		return ObjConst
+	default:
+		return ObjUnknown
+	}
+}
 
 type declEntry struct {
 	file        *GoFile
@@ -65,12 +86,15 @@ type GoFile struct {
 	PkgName string
 	IsTest  bool
 
-	corpus     *GoCorpus
-	imports    map[string]string
-	allImports []string
-	dots       []string
-	funcs      []funcSpan
-	sha256     [sha256.Size]byte
+	corpus           *GoCorpus
+	rawImports       []importSpec
+	importsOnce      sync.Once
+	imports          map[string]string
+	hasUnknownImport bool
+	allImports       []string
+	dots             []string
+	funcs            []funcSpan
+	sha256           [sha256.Size]byte
 
 	mu             sync.Mutex
 	tokenFile      *token.File
@@ -81,13 +105,25 @@ type GoFile struct {
 // GoCorpus is every Go file below Layout.GoRoots, indexed once with comments
 // validated. Full syntax trees are parsed on demand per file.
 type GoCorpus struct {
-	Fset      *token.FileSet
-	Module    string
-	ModuleDir string
-	files     []*GoFile
-	byRel     map[string]*GoFile
-	byPath    map[string]*GoFile
-	decls     map[string]declEntry
+	Fset        *token.FileSet
+	Module      string
+	ModuleDir   string
+	layout      Layout
+	files       []*GoFile
+	byRel       map[string]*GoFile
+	byPath      map[string]*GoFile
+	decls       map[string]declEntry
+	modPkgNames map[string]string
+
+	listOnce       sync.Once
+	listed         []listedPackage
+	listErr        error
+	listDone       atomic.Bool
+	coverage       map[string]FileCoverage
+	listedPkgNames map[string]string
+
+	extListOnce sync.Once
+	extPkgNames map[string]string
 }
 
 // Declaration is one top-level declaration, a method, or a struct field.
@@ -101,7 +137,7 @@ type Declaration struct {
 func (c *Corpus) Go() *GoCorpus {
 	c.goOnce.Do(func() {
 		c.parses.Add(1)
-		c.goSrc, c.goErr = parseGo(c.ModuleDir(), c.layout.goRoots())
+		c.goSrc, c.goErr = parseGo(c.ModuleDir(), c.layout)
 	})
 	if c.goErr != nil {
 		panic(abort{fmt.Errorf("load Go corpus: %w", c.goErr)})
@@ -109,7 +145,8 @@ func (c *Corpus) Go() *GoCorpus {
 	return c.goSrc
 }
 
-func parseGo(moduleDir string, roots []string) (*GoCorpus, error) {
+func parseGo(moduleDir string, layout Layout) (*GoCorpus, error) {
+	roots := layout.goRoots()
 	moduleDir, err := filepath.EvalSymlinks(moduleDir)
 	if err != nil {
 		return nil, err
@@ -166,13 +203,15 @@ func parseGo(moduleDir string, roots []string) (*GoCorpus, error) {
 	sort.Strings(paths)
 
 	g := &GoCorpus{
-		Fset:      token.NewFileSet(),
-		Module:    module,
-		ModuleDir: moduleDir,
-		files:     make([]*GoFile, len(paths)),
-		byRel:     make(map[string]*GoFile, len(paths)),
-		byPath:    make(map[string]*GoFile, len(paths)),
-		decls:     map[string]declEntry{},
+		Fset:        token.NewFileSet(),
+		Module:      module,
+		ModuleDir:   moduleDir,
+		layout:      layout,
+		files:       make([]*GoFile, len(paths)),
+		byRel:       make(map[string]*GoFile, len(paths)),
+		byPath:      make(map[string]*GoFile, len(paths)),
+		decls:       map[string]declEntry{},
+		modPkgNames: map[string]string{},
 	}
 	fileDecls := make([][]indexedDecl, len(paths))
 	errs := make([]error, len(paths))
@@ -199,10 +238,18 @@ func parseGo(moduleDir string, roots []string) (*GoCorpus, error) {
 	if err := errors.Join(errs...); err != nil {
 		return nil, err
 	}
+	modPkgConflict := map[string]bool{}
 	for i, f := range g.files {
 		g.byRel[f.Rel] = f
 		g.byPath[f.Path] = f
 		if !f.IsTest {
+			if f.PkgName != "" && f.PkgName != "main" {
+				if prev, ok := g.modPkgNames[f.Pkg]; ok && prev != f.PkgName {
+					modPkgConflict[f.Pkg] = true
+				} else {
+					g.modPkgNames[f.Pkg] = f.PkgName
+				}
+			}
 			for _, d := range fileDecls[i] {
 				key := f.Pkg + "." + d.name
 				if _, dup := g.decls[key]; !dup {
@@ -216,6 +263,9 @@ func parseGo(moduleDir string, roots []string) (*GoCorpus, error) {
 				}
 			}
 		}
+	}
+	for pkg := range modPkgConflict {
+		delete(g.modPkgNames, pkg)
 	}
 	return g, nil
 }
@@ -248,11 +298,11 @@ func (g *GoCorpus) indexFile(abs string) (*GoFile, []indexedDecl, error) {
 		PkgName: file.Name.Name,
 		IsTest:  strings.HasSuffix(rel, "_test.go"),
 		corpus:  g,
-		imports: make(map[string]string, len(file.Imports)),
 		sha256:  sha256.Sum256(src),
 	}
 	if len(file.Imports) > 0 {
 		f.allImports = make([]string, 0, len(file.Imports))
+		f.rawImports = make([]importSpec, 0, len(file.Imports))
 	}
 	for _, spec := range file.Imports {
 		importPath, err := strconv.Unquote(spec.Path.Value)
@@ -262,18 +312,16 @@ func (g *GoCorpus) indexFile(abs string) (*GoFile, []indexedDecl, error) {
 		if !slices.Contains(f.allImports, importPath) {
 			f.allImports = append(f.allImports, importPath)
 		}
-		name := path.Base(importPath)
+		alias := ""
 		if spec.Name != nil {
-			name = spec.Name.Name
-		} else if base := path.Base(importPath); len(base) > 1 && base[0] == 'v' && isDigits(base[1:]) {
-			name = path.Base(path.Dir(importPath))
+			alias = spec.Name.Name
 		}
-		switch name {
+		switch alias {
 		case ".":
 			f.dots = append(f.dots, importPath)
 		case "_":
 		default:
-			f.imports[name] = importPath
+			f.rawImports = append(f.rawImports, importSpec{alias: alias, path: importPath})
 		}
 	}
 
@@ -315,6 +363,10 @@ func extractDecls(file *ast.File) []indexedDecl {
 						out = append(out, indexedDecl{name: s.Name.Name + "." + member, kind: declMember})
 					})
 				case *ast.ValueSpec:
+					vk := declVar
+					if d.Tok == token.CONST {
+						vk = declConst
+					}
 					for i, name := range s.Names {
 						var constStr string
 						var hasConstStr bool
@@ -323,7 +375,7 @@ func extractDecls(file *ast.File) []indexedDecl {
 						}
 						out = append(out, indexedDecl{
 							name:        name.Name,
-							kind:        declValue,
+							kind:        vk,
 							constStr:    constStr,
 							hasConstStr: hasConstStr,
 						})
@@ -454,15 +506,6 @@ func (f *GoFile) hasAnyFuncBody() bool {
 	return false
 }
 
-func isDigits(s string) bool {
-	for _, r := range s {
-		if r < '0' || r > '9' {
-			return false
-		}
-	}
-	return s != ""
-}
-
 // Pkg turns a module-relative directory into its import path. "." or "" returns
 // the module path itself.
 func (g *GoCorpus) Pkg(dir string) string {
@@ -566,9 +609,121 @@ func typeName(expr ast.Expr) string {
 	return ""
 }
 
-// ImportPath returns the path a local package name refers to in f.
+func (f *GoFile) resolvedImports() (map[string]string, bool) {
+	f.importsOnce.Do(func() {
+		f.imports = make(map[string]string, len(f.rawImports))
+		for _, spec := range f.rawImports {
+			if spec.alias != "" {
+				f.imports[spec.alias] = spec.path
+				continue
+			}
+			if spec.path == "C" {
+				f.imports["C"] = "C"
+				continue
+			}
+			if f.corpus == nil {
+				f.hasUnknownImport = true
+				continue
+			}
+			if name, ok := f.corpus.importPkgName(spec.path); ok {
+				f.imports[name] = spec.path
+			} else {
+				f.hasUnknownImport = true
+			}
+		}
+	})
+	return f.imports, f.hasUnknownImport
+}
+
+func (g *GoCorpus) importPkgName(importPath string) (string, bool) {
+	if importPath == "C" {
+		return "C", true
+	}
+	if name, ok := g.modPkgNames[importPath]; ok && name != "" {
+		return name, true
+	}
+	return g.externalPkgName(importPath)
+}
+
+func (g *GoCorpus) externalPkgName(importPath string) (string, bool) {
+	g.extListOnce.Do(func() {
+		g.extPkgNames = g.loadExternalPkgNames()
+	})
+	name, ok := g.extPkgNames[importPath]
+	return name, ok && name != ""
+}
+
+func (g *GoCorpus) loadExternalPkgNames() map[string]string {
+	need := map[string]bool{}
+	for _, f := range g.files {
+		for _, spec := range f.rawImports {
+			if spec.alias != "" || spec.path == "C" {
+				continue
+			}
+			if _, ok := g.modPkgNames[spec.path]; ok {
+				continue
+			}
+			need[spec.path] = true
+		}
+	}
+	if len(need) == 0 {
+		return nil
+	}
+	names := make(map[string]string, len(need))
+	if g.listDone.Load() {
+		for p := range need {
+			if name, ok := g.listedPkgNames[p]; ok && name != "" {
+				names[p] = name
+				delete(need, p)
+			}
+		}
+	}
+	if len(need) == 0 {
+		return names
+	}
+	listed, err := goListNames(g.ModuleDir, g.layout.GoEnv, sortedKeys(need))
+	if err != nil {
+		return names
+	}
+	for _, pkg := range listed {
+		if pkg.Error == nil && pkg.Name != "" {
+			names[pkg.ImportPath] = pkg.Name
+		}
+	}
+	return names
+}
+
+// FileCoverage states whether f is covered by the type checker and why if it is
+// not.
+func (g *GoCorpus) FileCoverage(f *GoFile) FileCoverage {
+	if f == nil {
+		return CoverageNotListed
+	}
+	if isExcludedByLayout(f.Dir, g.layout) {
+		return CoverageExcludedLayout
+	}
+	if _, err := g.listSourcePackages(); err != nil {
+		return CoverageNotListed
+	}
+	if cov, ok := g.coverage[f.Path]; ok {
+		return cov
+	}
+	return CoverageNotListed
+}
+
+// Coverage states whether f is covered by the type checker and why if it is not.
+func (f *GoFile) Coverage() FileCoverage {
+	if f == nil || f.corpus == nil {
+		return CoverageNotListed
+	}
+	return f.corpus.FileCoverage(f)
+}
+
+// ImportPath returns the path a local package name refers to in f, determined
+// from explicit aliases, indexed module package clauses, and toolchain listings.
 func (f *GoFile) ImportPath(name string) (string, bool) {
-	p, ok := f.imports[name]
+	imports, _ := f.resolvedImports()
+	p, ok := imports[name]
 	return p, ok
 }
 
@@ -593,7 +748,7 @@ func (f *GoFile) Qualified(expr ast.Expr) (pkg, name string, ok bool) {
 	if !isIdent {
 		return "", "", false
 	}
-	p, imported := f.imports[id.Name]
+	p, imported := f.ImportPath(id.Name)
 	if !imported {
 		return "", "", false
 	}
