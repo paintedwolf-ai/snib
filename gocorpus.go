@@ -118,6 +118,7 @@ type GoCorpus struct {
 	byPath       map[string]*GoFile
 	decls        map[string][]declEntry
 	testDecls    map[string][]declEntry
+	testPackages map[string]map[string]bool
 	outsideDecls map[string][]declEntry
 	libPkgs      map[string]bool
 	dirPkg       map[string]string
@@ -221,6 +222,7 @@ func parseGo(moduleDir string, layout Layout) (*GoCorpus, error) {
 		byPath:       make(map[string]*GoFile, len(paths)),
 		decls:        map[string][]declEntry{},
 		testDecls:    map[string][]declEntry{},
+		testPackages: map[string]map[string]bool{},
 		outsideDecls: map[string][]declEntry{},
 		libPkgs:      map[string]bool{},
 		dirPkg:       map[string]string{},
@@ -314,8 +316,14 @@ func parseGo(moduleDir string, layout Layout) (*GoCorpus, error) {
 				})
 			}
 		} else {
+			prefix := f.testDeclPrefix()
+			pkg := f.ownPkgPath()
+			if g.testPackages[pkg] == nil {
+				g.testPackages[pkg] = map[string]bool{}
+			}
+			g.testPackages[pkg][prefix] = true
 			for _, d := range fileDecls[i] {
-				key := f.Pkg + "\x00" + f.PkgName + "." + d.name
+				key := prefix + d.name
 				g.testDecls[key] = append(g.testDecls[key], declEntry{
 					file:        f,
 					kind:        d.kind,

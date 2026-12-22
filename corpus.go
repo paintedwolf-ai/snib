@@ -266,6 +266,7 @@ func Part[T any](c *Corpus, name string, load func() (T, error)) T {
 }
 
 type runPartResult struct {
+	targets    map[Identity]TargetFailure
 	value      any
 	unresolved []Finding
 }
@@ -289,10 +290,14 @@ func RunPart[T any](r *Run, name string, load func(*Run) (T, error)) T {
 		return runPartResult{
 			value:      val,
 			unresolved: rec.unresolved,
+			targets:    rec.targets,
 		}, nil
 	})
 	if err != nil {
 		panic(abort{fmt.Errorf("load %s: %w", name, err)})
+	}
+	for _, target := range entry.targets {
+		r.recordTarget(target)
 	}
 	for _, f := range entry.unresolved {
 		r.addUnresolved(f)
