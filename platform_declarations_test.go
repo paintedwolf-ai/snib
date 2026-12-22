@@ -211,6 +211,8 @@ func NAME() {
 	v := "var"
 	probe(v)
 	probe(S("x"))
+	const number = 3
+	probe(number)
 }
 func PROBE(any) {}
 `
@@ -234,30 +236,32 @@ func PROBE(any) {}
 
 	type want struct {
 		val   string
-		ok    bool
+		status snib.StringStatus
 		unres int
 	}
 	typedWant := []want{
-		{"L", true, 0},
-		{"ab", true, 0},
-		{"lib", true, 0},
-		{"lib/x", true, 0},
-		{"GET", true, 0},
-		{"conv", true, 0},
-		{"paren", true, 0},
-		{"", false, 0},
-		{"x", true, 0},
+		{"L", snib.StringConstant, 0},
+		{"ab", snib.StringConstant, 0},
+		{"lib", snib.StringConstant, 0},
+		{"lib/x", snib.StringConstant, 0},
+		{"GET", snib.StringConstant, 0},
+		{"conv", snib.StringConstant, 0},
+		{"paren", snib.StringConstant, 0},
+		{"", snib.NotConstant, 0},
+		{"x", snib.StringConstant, 0},
+		{"", snib.NotConstant, 0},
 	}
 	untypedWant := []want{
-		{"", false, 1},
-		{"ab", true, 0},
-		{"lib", true, 0},
-		{"", false, 1},
-		{"", false, 1},
-		{"conv", true, 0},
-		{"paren", true, 0},
-		{"", false, 0},
-		{"", false, 1},
+		{"", snib.StringUnresolved, 1},
+		{"ab", snib.StringConstant, 0},
+		{"lib", snib.StringConstant, 0},
+		{"", snib.StringUnresolved, 1},
+		{"", snib.StringUnresolved, 1},
+		{"conv", snib.StringConstant, 0},
+		{"paren", snib.StringConstant, 0},
+		{"", snib.NotConstant, 0},
+		{"", snib.StringUnresolved, 1},
+		{"", snib.StringUnresolved, 1},
 	}
 
 	for _, tc := range []struct {
@@ -273,7 +277,7 @@ func PROBE(any) {}
 			defer corpus.Close()
 			for i, w := range tc.want {
 				var gotVal string
-				var gotOK bool
+				var status snib.StringStatus
 				found := false
 				res := snib.Evaluate(corpus, snib.Invariant{
 					Name:    "probe",
@@ -286,9 +290,7 @@ func PROBE(any) {}
 								return
 							}
 							if n == i {
-								var status snib.StringStatus
-								gotVal, status = r.StringValue(f, c.Args[0], snib.AcceptUse("only constant values are collected"))
-								gotOK = status == snib.StringConstant
+								gotVal, status = r.StringValue(f, r.Argument(c, 0), snib.AcceptUse("only constant values are collected"))
 								found = true
 							}
 							n++
@@ -301,9 +303,9 @@ func PROBE(any) {}
 				if !found {
 					t.Fatalf("probe %d not found", i+1)
 				}
-				if gotVal != w.val || gotOK != w.ok || len(res.Unresolved) != w.unres {
+				if gotVal != w.val || status != w.status || len(res.Unresolved) != w.unres {
 					t.Errorf("probe %d: got (%q, %v, unres=%d %v), want (%q, %v, unres=%d)",
-						i+1, gotVal, gotOK, len(res.Unresolved), res.Unresolved, w.val, w.ok, w.unres)
+						i+1, gotVal, status, len(res.Unresolved), res.Unresolved, w.val, w.status, w.unres)
 				}
 			}
 		})

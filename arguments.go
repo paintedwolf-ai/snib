@@ -33,7 +33,9 @@ func (p UsePolicy) apply(r *Run, f *GoFile, pos token.Pos) {
 
 // CallsTo visits direct calls to targets. It applies values to every other
 // reference, including a function taken as a value. Resolution and target
-// validation are those of RefsTo.
+// validation are those of RefsTo. As with RefCall, in tests and untyped
+// files a call through another module's function variable or a conversion
+// to its type may reach visit even when values is AcceptUse.
 func (r *Run) CallsTo(f *GoFile, node ast.Node, values UsePolicy, visit func(*ast.CallExpr, Identity), targets ...Identity) {
 	values.validate(r)
 	if visit == nil {
@@ -77,7 +79,7 @@ func (r *Run) Argument(call *ast.CallExpr, index int) ast.Expr {
 // where it proves the value and the type checker answers otherwise. In an
 // untyped file, literals, parentheses, string concatenation, and names whose
 // declarations all agree on one string value are folded. An expression that
-// cannot be a constant uses the dynamic policy and returns NotConstant.
+// cannot be a constant string uses the dynamic policy and returns NotConstant.
 // An unsettled expression records an unresolved site and returns StringUnresolved.
 func (r *Run) StringValue(f *GoFile, expr ast.Expr, dynamic UsePolicy) (string, StringStatus) {
 	dynamic.validate(r)
