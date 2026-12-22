@@ -125,9 +125,13 @@ func NAME() {
 					}
 					switch sel.Sel.Name {
 					case "Sep":
-						sepVal, sepOK = r.ConstString(f, sel)
+						var status snib.StringStatus
+						sepVal, status = r.StringValue(f, sel, snib.AcceptUse("only constant values are collected"))
+						sepOK = status == snib.StringConstant
 					case "Joined":
-						joinedVal, joinedOK = r.ConstString(f, sel)
+						var status snib.StringStatus
+						joinedVal, status = r.StringValue(f, sel, snib.AcceptUse("only constant values are collected"))
+						joinedOK = status == snib.StringConstant
 					}
 					return true
 				})
@@ -154,14 +158,14 @@ func NAME() {
 				t.Errorf("value ObjKind = %v, want %v", valKind, tc.wantValKind)
 			}
 			if sepOK != tc.wantSepOK || sepVal != tc.wantSep {
-				t.Errorf("ConstString(Sep) = (%q, %v), want (%q, %v)", sepVal, sepOK, tc.wantSep, tc.wantSepOK)
+				t.Errorf("StringValue(Sep) = (%q, %v), want (%q, %v)", sepVal, sepOK, tc.wantSep, tc.wantSepOK)
 			}
 			if tc.wantSepOK {
 				if !joinedOK || joinedVal != "/x" {
-					t.Errorf("ConstString(Joined) = (%q, %v), want (\"/x\", true)", joinedVal, joinedOK)
+					t.Errorf("StringValue(Joined) = (%q, %v), want (\"/x\", true)", joinedVal, joinedOK)
 				}
 			} else if joinedOK {
-				t.Errorf("ConstString(Joined) = (%q, true), want false", joinedVal)
+				t.Errorf("StringValue(Joined) = (%q, true), want false", joinedVal)
 			}
 			if !sawInt || intKind != snib.ObjType {
 				t.Errorf("int reference = (seen=%v, kind=%v), want (true, ObjType)", sawInt, intKind)
@@ -187,7 +191,7 @@ func NAME() {
 	}
 }
 
-func TestConstStringByCoverage(t *testing.T) {
+func TestStringValueByCoverage(t *testing.T) {
 	const cbody = `
 import "net/http"
 
@@ -282,7 +286,9 @@ func PROBE(any) {}
 								return
 							}
 							if n == i {
-								gotVal, gotOK = r.ConstString(f, c.Args[0])
+								var status snib.StringStatus
+								gotVal, status = r.StringValue(f, c.Args[0], snib.AcceptUse("only constant values are collected"))
+								gotOK = status == snib.StringConstant
 								found = true
 							}
 							n++
@@ -304,7 +310,7 @@ func PROBE(any) {}
 	}
 }
 
-func TestConstStringTypedNeverFallsBack(t *testing.T) {
+func TestStringValueTypedNeverFallsBack(t *testing.T) {
 	files := map[string]string{
 		"internal/sys/a_win.go":  "//go:build windows\n\npackage sys\n\nconst Name = \"WIN\"\n",
 		"internal/sys/b_host.go": "//go:build !windows\n\npackage sys\n\nvar Name = \"host\"\n",
@@ -326,13 +332,15 @@ func TestConstStringTypedNeverFallsBack(t *testing.T) {
 			res, _ := evalOnFile(t, files, tc.target, func(r *snib.Run, f *snib.GoFile) {
 				ast.Inspect(f.Syntax(), func(n ast.Node) bool {
 					if s, ok := n.(*ast.SelectorExpr); ok && s.Sel.Name == "Name" {
-						gotVal, gotOK = r.ConstString(f, s)
+						var status snib.StringStatus
+						gotVal, status = r.StringValue(f, s, snib.AcceptUse("only constant values are collected"))
+						gotOK = status == snib.StringConstant
 					}
 					return true
 				})
 			})
 			if gotOK || gotVal != "" {
-				t.Errorf("ConstString(sys.Name) = (%q, %v), want (\"\", false)", gotVal, gotOK)
+				t.Errorf("StringValue(sys.Name) = (%q, %v), want (\"\", false)", gotVal, gotOK)
 			}
 			if (len(res.Unresolved) > 0) != tc.wantUnres {
 				t.Errorf("len(Unresolved) = %d (%v), wantUnres = %v", len(res.Unresolved), res.Unresolved, tc.wantUnres)
@@ -363,7 +371,9 @@ func TestIgnoredMainBesideLibrary(t *testing.T) {
 		}, exitID)
 		ast.Inspect(f.Syntax(), func(n ast.Node) bool {
 			if s, ok := n.(*ast.SelectorExpr); ok && s.Sel.Name == "Sep" {
-				gotSep, gotOK = r.ConstString(f, s)
+				var status snib.StringStatus
+				gotSep, status = r.StringValue(f, s, snib.AcceptUse("only constant values are collected"))
+				gotOK = status == snib.StringConstant
 			}
 			return true
 		})
@@ -375,7 +385,7 @@ func TestIgnoredMainBesideLibrary(t *testing.T) {
 		t.Errorf("RefsTo(sys.Exit) = (seen=%v, use=%v, kind=%v), want (true, call, func)", sawRef, gotRef.Use, gotRef.ObjKind)
 	}
 	if !gotOK || gotSep != "/" {
-		t.Errorf("ConstString(sys.Sep) = (%q, %v), want (\"/\", true)", gotSep, gotOK)
+		t.Errorf("StringValue(sys.Sep) = (%q, %v), want (\"/\", true)", gotSep, gotOK)
 	}
 
 	// Inside the ignored package main file, names declared there never match the library,
@@ -390,7 +400,9 @@ func TestIgnoredMainBesideLibrary(t *testing.T) {
 		ast.Inspect(f.Syntax(), func(n ast.Node) bool {
 			if id, ok := n.(*ast.Ident); ok && id.Name == "Sep" {
 				if assign, isAssign := parentAssignRHS(f.Syntax(), id); isAssign {
-					mainSep, mainSepOK = r.ConstString(f, assign)
+					var status snib.StringStatus
+					mainSep, status = r.StringValue(f, assign, snib.AcceptUse("only constant values are collected"))
+					mainSepOK = status == snib.StringConstant
 				}
 			}
 			return true
@@ -400,7 +412,7 @@ func TestIgnoredMainBesideLibrary(t *testing.T) {
 		t.Errorf("a_gen.go RefsTo(sys.Exit): refs=%d unresolved=%v, want 0 and none", mainRefs, resMain.Unresolved)
 	}
 	if !mainSepOK || mainSep != "GEN" {
-		t.Errorf("a_gen.go ConstString(Sep) = (%q, %v), want (\"GEN\", true)", mainSep, mainSepOK)
+		t.Errorf("a_gen.go StringValue(Sep) = (%q, %v), want (\"GEN\", true)", mainSep, mainSepOK)
 	}
 }
 
@@ -416,7 +428,7 @@ func parentAssignRHS(file *ast.File, target *ast.Ident) (ast.Expr, bool) {
 	return found, found != nil
 }
 
-func TestConstStringCgoIncompleteType(t *testing.T) {
+func TestStringValueCgoIncompleteType(t *testing.T) {
 	files := map[string]string{
 		"internal/a/a.go": `package a
 
@@ -478,7 +490,9 @@ func cgoPtr() *C.char { return nil }
 					ast.Inspect(f.Syntax(), func(n ast.Node) bool {
 						if as, ok := n.(*ast.AssignStmt); ok && len(as.Rhs) == 1 {
 							if id, ok := as.Rhs[0].(*ast.Ident); ok && id.Name == "v" {
-								vVal, vOK = r.ConstString(f, id)
+								var status snib.StringStatus
+								vVal, status = r.StringValue(f, id, snib.AcceptUse("only constant values are collected"))
+								vOK = status == snib.StringConstant
 							}
 						}
 						return true
@@ -502,7 +516,9 @@ func cgoPtr() *C.char { return nil }
 					f := r.GoFile(tc.target)
 					ast.Inspect(f.Syntax(), func(n ast.Node) bool {
 						if sel, ok := n.(*ast.SelectorExpr); ok && sel.Sel.Name == "missingConst" {
-							cVal, cOK = r.ConstString(f, sel)
+							var status snib.StringStatus
+							cVal, status = r.StringValue(f, sel, snib.AcceptUse("only constant values are collected"))
+							cOK = status == snib.StringConstant
 						}
 						return true
 					})
@@ -631,7 +647,9 @@ func TestOutsideDirPkgNeighbours(t *testing.T) {
 			})
 			ast.Inspect(f.Syntax(), func(n ast.Node) bool {
 				if sel, ok := n.(*ast.SelectorExpr); ok && sel.Sel.Name == "Sep" {
-					sepVal, sepOK = r.ConstString(f, sel)
+					var status snib.StringStatus
+					sepVal, status = r.StringValue(f, sel, snib.AcceptUse("only constant values are collected"))
+					sepOK = status == snib.StringConstant
 				}
 				return true
 			})
@@ -640,7 +658,7 @@ func TestOutsideDirPkgNeighbours(t *testing.T) {
 			t.Errorf("Calls missed %v", exitID)
 		}
 		if !sepOK || sepVal != "/" {
-			t.Errorf("ConstString(sys.Sep) = (%q, %v), want (\"/\", true)", sepVal, sepOK)
+			t.Errorf("StringValue(sys.Sep) = (%q, %v), want (\"/\", true)", sepVal, sepOK)
 		}
 		if len(res.Unresolved) != 0 {
 			t.Errorf("unexpected unresolved: %v", res.Unresolved)
