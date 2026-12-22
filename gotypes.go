@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"go/ast"
 	"go/importer"
+	"go/parser"
 	"go/token"
 	"go/types"
 	"io"
@@ -466,6 +467,59 @@ func typeCheck(g *GoCorpus, layout Layout, onDemandUnits, onDemandChecks *atomic
 	return prog, nil
 }
 
+func checkDepOnlyPackage(imp types.Importer, pkg listedPackage) (*types.Package, error) {
+	dir, err := filepath.EvalSymlinks(pkg.Dir)
+	if err != nil {
+		return nil, err
+	}
+	srcPath := sourceImportPath(pkg.ImportPath)
+	tmpFset := token.NewFileSet()
+	var files []*ast.File
+	for _, name := range append(append([]string(nil), pkg.GoFiles...), pkg.CgoFiles...) {
+		path := filepath.Join(dir, name)
+		parsed, err := parser.ParseFile(tmpFset, path, nil, parser.ParseComments)
+		if err != nil {
+			return nil, fmt.Errorf("parse %s/%s: %w", pkg.ImportPath, name, err)
+		}
+		files = append(files, parsed)
+	}
+	var typeErrs []string
+	conf := types.Config{
+		Importer:    imp,
+		FakeImportC: len(pkg.CgoFiles) > 0,
+		Error: func(err error) {
+			typeErrs = append(typeErrs, err.Error())
+		},
+	}
+	checked, _ := conf.Check(srcPath, tmpFset, files, nil)
+	if len(typeErrs) > 0 && len(pkg.CgoFiles) == 0 {
+		sort.Strings(typeErrs)
+		n := len(typeErrs)
+		if n > 5 {
+			n = 5
+		}
+		return nil, fmt.Errorf("type-check %s:\n  %s", pkg.ImportPath, strings.Join(typeErrs[:n], "\n  "))
+	}
+	return checked, nil
+}
+
+func isUnwalkedMainDir(moduleDir, dir string) bool {
+	rel, err := filepath.Rel(moduleDir, dir)
+	if err != nil {
+		return false
+	}
+	rel = filepath.ToSlash(filepath.Clean(rel))
+	if rel == "." || rel == ".." || strings.HasPrefix(rel, "../") {
+		return false
+	}
+	for _, seg := range strings.Split(rel, "/") {
+		if seg == "testdata" || strings.HasPrefix(seg, ".") || strings.HasPrefix(seg, "_") {
+			return true
+		}
+	}
+	return false
+}
+
 func checkPackage(g *GoCorpus, imp types.Importer, pkg listedPackage) (*TypedPackage, error) {
 	dir, err := filepath.EvalSymlinks(pkg.Dir)
 	if err != nil {
@@ -484,6 +538,9 @@ func checkPackage(g *GoCorpus, imp types.Importer, pkg listedPackage) (*TypedPac
 	for _, name := range append(append([]string(nil), pkg.GoFiles...), pkg.CgoFiles...) {
 		f, ok := g.byPath[filepath.Join(dir, name)]
 		if !ok {
+			if !isPackageUnderRoots(g.Module, pkg.ImportPath, g.layout.goRoots()) {
+				return nil, fmt.Errorf("package %s (%s) is in the main module but outside GoRoots; add its directory to GoRoots", pkg.ImportPath, name)
+			}
 			return nil, fmt.Errorf("%s/%s is not in the Go corpus", pkg.ImportPath, name)
 		}
 		typed.Files = append(typed.Files, f)
@@ -682,7 +739,11 @@ func (p *Program) loadOnDemandListing() error {
 	onDemandLocal := map[string]listedPackage{}
 	localFiles := map[string][]*GoFile{}
 	depOnlyLocal := map[string]bool{}
+	listedErrs := map[string]error{}
 	for _, pkg := range listed {
+		if pkg.Error != nil {
+			listedErrs[pkg.ImportPath] = fmt.Errorf("go list %s: %s", pkg.ImportPath, pkg.Error.Err)
+		}
 		if pkg.Module == nil || !pkg.Module.Main {
 			continue
 		}
@@ -734,6 +795,12 @@ func (p *Program) loadOnDemandListing() error {
 			gfiles = append(gfiles, gf)
 		}
 		if missing != "" {
+			if isUnwalkedMainDir(g.ModuleDir, dir) {
+				onDemandLocal[pkg.ImportPath] = pkg
+				localFiles[pkg.ImportPath] = nil
+				depOnlyLocal[pkg.ImportPath] = true
+				continue
+			}
 			if !excluded {
 				reason := fmt.Sprintf("package %s skipped: %s is not in the Go corpus", pkg.ImportPath, missing)
 				p.skipReasons[dir] = reason
@@ -780,8 +847,15 @@ func (p *Program) loadOnDemandListing() error {
 				return fmt.Errorf("test-variant package %q reached external export listing", dep)
 			}
 			if dep == g.Module || strings.HasPrefix(dep, g.Module+"/") {
-				extErrs[dep] = fmt.Errorf("package %s is in the main module but outside GoRoots; add its directory to GoRoots", dep)
-				continue
+				if !isPackageUnderRoots(g.Module, dep, p.layout.goRoots()) {
+					extErrs[dep] = fmt.Errorf("package %s is in the main module but outside GoRoots; add its directory to GoRoots", dep)
+					continue
+				}
+				if err, ok := listedErrs[dep]; ok {
+					extErrs[dep] = err
+					continue
+				}
+				return fmt.Errorf("main-module package %q reached external export listing", dep)
 			}
 			extKeys = append(extKeys, dep)
 		}
@@ -934,6 +1008,19 @@ func (u *onDemandUnit) check(p *Program) error {
 			}
 			if p.onDemandChecks != nil {
 				p.onDemandChecks.Add(1)
+			}
+			if len(u.pkgFiles[pkg.ImportPath]) == 0 {
+				checked, err := checkDepOnlyPackage(imp, pkg)
+				if err != nil {
+					u.err = err
+					return
+				}
+				unitPkgs[pkg.ImportPath] = checked
+				if u.isProd {
+					u.prod = checked
+					p.imp.add(pkg.ImportPath, checked)
+				}
+				continue
 			}
 			typed, err := checkPackage(p.corpus, imp, pkg)
 			if err != nil {
