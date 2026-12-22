@@ -381,12 +381,14 @@ func TestHelper(t *testing.T) {
 		t.Fatalf("t.Unix() general = %+v, want Unresolved/ReasonTypesRequired", unixRes)
 	}
 	// Package-level question knows t.Unix is definitely not a package-level reference.
-	unixPkgRes := appFile.resolvePackageRefSyntactic(calls[1].Fun)
+	unixPkgRes := appFile.resolvePackageRefSyntactic(calls[1].Fun, "os", "Exit")
 	if unixPkgRes.Kind != NotAReference || unixPkgRes.NotRef != NotRefOther {
 		t.Fatalf("t.Unix() packageRef = %+v, want NotAReference/NotRefOther", unixPkgRes)
 	}
 
-	// S{Name: 1}: composite-literal key must not resolve to package-level func Name.
+	// Target-aware package-level query returns NotAReference for unqualified
+	// identifiers (including composite-literal keys and predeclared names) when
+	// targetPkg differs from the file's own package and there is no dot import.
 	var keyIdent *ast.Ident
 	ast.Inspect(appFile.Syntax(), func(n ast.Node) bool {
 		if kv, ok := n.(*ast.KeyValueExpr); ok {
@@ -403,6 +405,18 @@ func TestHelper(t *testing.T) {
 	if keyRes.Kind != Unresolved || keyRes.Reason != ReasonTypesRequired {
 		t.Fatalf("S{Name: 1} key = %+v, want Unresolved/ReasonTypesRequired", keyRes)
 	}
+	keyOtherPkg := appFile.resolvePackageRefSyntactic(keyIdent, "os", "Exit")
+	if keyOtherPkg.Kind != NotAReference || keyOtherPkg.NotRef != NotRefOther {
+		t.Fatalf("S{Name: 1} for os.Exit = %+v, want NotAReference/NotRefOther", keyOtherPkg)
+	}
+	keySamePkgOtherName := appFile.resolvePackageRefSyntactic(keyIdent, "example.com/fixture/internal/app", "Other")
+	if keySamePkgOtherName.Kind != NotAReference || keySamePkgOtherName.NotRef != NotRefOther {
+		t.Fatalf("S{Name: 1} for app.Other = %+v, want NotAReference/NotRefOther", keySamePkgOtherName)
+	}
+	keySamePkgSameName := appFile.resolvePackageRefSyntactic(keyIdent, "example.com/fixture/internal/app", "Name")
+	if keySamePkgSameName.Kind != Unresolved || keySamePkgSameName.Reason != ReasonTypesRequired {
+		t.Fatalf("S{Name: 1} for app.Name = %+v, want Unresolved/ReasonTypesRequired", keySamePkgSameName)
+	}
 
 	// helper() declared in app_test.go must resolve (not NotAReference).
 	testFile, ok := g.File("internal/app/app_test.go")
@@ -417,6 +431,103 @@ func TestHelper(t *testing.T) {
 	wantHelper := Identity{Pkg: "example.com/fixture/internal/app", Name: "helper"}
 	if helperRes.Kind != Resolved || helperRes.Object != wantHelper || helperRes.ObjKind != ObjFunc {
 		t.Fatalf("helper() in test file = %+v, want Resolved %+v (ObjFunc)", helperRes, wantHelper)
+	}
+}
+
+func TestSyntacticAfterASTCacheEvictionAndMissingPos(t *testing.T) {
+	t.Parallel()
+	corpus := syntacticFixture(t, syntacticRootLayout, map[string]string{
+		"internal/app/app.go": `package app
+
+import "os"
+
+type S struct{ Name int }
+
+func Name() {}
+
+type fake struct{}
+
+func (fake) Exit(int) {}
+
+func run() {
+	_ = S{Name: 1}
+	os := fake{}
+	os.Exit(1)
+}
+`,
+	})
+	defer corpus.Close()
+
+	f, ok := corpus.Go().File("internal/app/app.go")
+	if !ok {
+		t.Fatal("missing internal/app/app.go")
+	}
+
+	var keyIdent *ast.Ident
+	ast.Inspect(f.Syntax(), func(n ast.Node) bool {
+		if kv, ok := n.(*ast.KeyValueExpr); ok {
+			if id, ok := kv.Key.(*ast.Ident); ok && id.Name == "Name" {
+				keyIdent = id
+			}
+		}
+		return true
+	})
+	calls := collectCalls(f)
+	if keyIdent == nil || len(calls) != 1 {
+		t.Fatalf("setup failed: keyIdent=%v calls=%d", keyIdent, len(calls))
+	}
+
+	// Simulate AST cache eviction; subsequent resolution re-parses with new node
+	// pointers but identical token.Pos values.
+	f.mu.Lock()
+	f.cachedAST = nil
+	f.mu.Unlock()
+
+	if res := f.resolveIdentSyntactic(keyIdent); res.Kind != Unresolved || res.Reason != ReasonTypesRequired {
+		t.Fatalf("after eviction S{Name: 1} = %+v, want Unresolved/ReasonTypesRequired", res)
+	}
+	if res := f.resolveCallSyntactic(calls[0]); res.Kind != Unresolved || res.Reason != ReasonShadowedQualifier {
+		t.Fatalf("after eviction shadowed os.Exit = %+v, want Unresolved/ReasonShadowedQualifier", res)
+	}
+
+	// A synthetic identifier whose Pos is not in f's index must fail closed.
+	foreign := &ast.Ident{NamePos: 0, Name: "Name"}
+	if res := f.resolveIdentSyntactic(foreign); res.Kind != Unresolved || res.Reason != ReasonTypesRequired {
+		t.Fatalf("missing pos ident = %+v, want Unresolved/ReasonTypesRequired", res)
+	}
+}
+
+func TestSyntacticStarExprCallUnresolved(t *testing.T) {
+	t.Parallel()
+	corpus := syntacticFixture(t, syntacticRootLayout, map[string]string{
+		"internal/app/star.go": `package app
+
+type T int
+
+func use(x *T, p *func(int)) {
+	_ = (*T)(x)
+	(*p)(1)
+}
+`,
+	})
+	defer corpus.Close()
+
+	f, ok := corpus.Go().File("internal/app/star.go")
+	if !ok {
+		t.Fatal("missing internal/app/star.go")
+	}
+	calls := collectCalls(f)
+	if len(calls) != 2 {
+		t.Fatalf("got %d calls, want 2", len(calls))
+	}
+	for i, call := range calls {
+		res := f.resolveCallSyntactic(call)
+		if res.Kind != Unresolved || res.Reason != ReasonTypesRequired {
+			t.Fatalf("call %d: got %+v, want Unresolved/ReasonTypesRequired", i, res)
+		}
+		if res.Pos != call.Lparen {
+			t.Fatalf("call %d: Pos = %d, want call.Lparen (%d)", i, res.Pos, call.Lparen)
+		}
 	}
 }
 
@@ -534,12 +645,14 @@ type S struct{ Name int }
 
 func Name() {}
 
-func realCalls(t time.Time) {
+func realCalls(t time.Time, x *S, p *func(int)) {
 	os.Exit(1)
 	quit.Exit(2)
 	_ = time.Duration(5)
 	_ = S{Name: 1}
 	_ = t.Unix()
+	_ = (*S)(x)
+	(*p)(1)
 }
 `,
 		"internal/agree/shadow.go": `package agree

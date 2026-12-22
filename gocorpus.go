@@ -99,6 +99,7 @@ type GoFile struct {
 	mu             sync.Mutex
 	tokenFile      *token.File
 	cachedAST      *ast.File
+	cachedSyn      *fileSynIndex
 	onDemandParses atomic.Int64
 }
 

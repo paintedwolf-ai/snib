@@ -3,8 +3,237 @@ package snib
 import (
 	"go/ast"
 	"go/token"
+	"sort"
 	"strings"
 )
+
+type identRoleKind uint8
+
+const (
+	roleUse identRoleKind = iota + 1
+	roleNonUse
+	roleCompositeKey
+	roleSelectorSel
+)
+
+type selEntry struct {
+	selPos  token.Pos
+	xPos    token.Pos
+	xIdent  string
+	selName string
+}
+
+type declBindings struct {
+	start token.Pos
+	end   token.Pos
+	names map[string]bool
+}
+
+type fileSynIndex struct {
+	roles map[token.Pos]identRoleKind
+	sels  map[token.Pos]selEntry
+	decls []declBindings
+}
+
+func (f *GoFile) synIndex() *fileSynIndex {
+	f.mu.Lock()
+	if f.cachedAST != nil && f.cachedSyn != nil {
+		idx := f.cachedSyn
+		f.mu.Unlock()
+		return idx
+	}
+	f.mu.Unlock()
+
+	file := f.Syntax()
+	idx := buildFileSynIndex(file)
+
+	f.mu.Lock()
+	if f.cachedAST == file {
+		f.cachedSyn = idx
+	}
+	f.mu.Unlock()
+	return idx
+}
+
+func buildFileSynIndex(file *ast.File) *fileSynIndex {
+	idx := &fileSynIndex{
+		roles: make(map[token.Pos]identRoleKind),
+		sels:  make(map[token.Pos]selEntry),
+		decls: make([]declBindings, 0, len(file.Decls)),
+	}
+	if file.Name != nil {
+		idx.roles[file.Name.Pos()] = roleNonUse
+	}
+	for _, decl := range file.Decls {
+		db := declBindings{
+			start: decl.Pos(),
+			end:   decl.End(),
+		}
+		addBind := func(name string) {
+			if name == "" || name == "_" {
+				return
+			}
+			if db.names == nil {
+				db.names = make(map[string]bool)
+			}
+			db.names[name] = true
+		}
+		ast.Inspect(decl, func(n ast.Node) bool {
+			if n == nil {
+				return false
+			}
+			switch x := n.(type) {
+			case *ast.ImportSpec:
+				if x.Name != nil {
+					idx.roles[x.Name.Pos()] = roleNonUse
+				}
+			case *ast.FuncDecl:
+				if x.Name != nil {
+					idx.roles[x.Name.Pos()] = roleNonUse
+				}
+				recordFieldListBindings(x.Recv, addBind)
+				recordRecvTypeParams(x.Recv, idx.roles, addBind)
+				recordFieldListBindings(x.Type.TypeParams, addBind)
+				recordFieldListBindings(x.Type.Params, addBind)
+				recordFieldListBindings(x.Type.Results, addBind)
+			case *ast.FuncLit:
+				recordFieldListBindings(x.Type.Params, addBind)
+				recordFieldListBindings(x.Type.Results, addBind)
+			case *ast.TypeSpec:
+				if x.Name != nil {
+					idx.roles[x.Name.Pos()] = roleNonUse
+					addBind(x.Name.Name)
+				}
+				recordFieldListBindings(x.TypeParams, addBind)
+			case *ast.ValueSpec:
+				for _, id := range x.Names {
+					if id != nil {
+						idx.roles[id.Pos()] = roleNonUse
+						addBind(id.Name)
+					}
+				}
+			case *ast.Field:
+				for _, id := range x.Names {
+					if id != nil {
+						idx.roles[id.Pos()] = roleNonUse
+					}
+				}
+			case *ast.LabeledStmt:
+				if x.Label != nil {
+					idx.roles[x.Label.Pos()] = roleNonUse
+				}
+			case *ast.BranchStmt:
+				if x.Label != nil {
+					idx.roles[x.Label.Pos()] = roleNonUse
+				}
+			case *ast.AssignStmt:
+				if x.Tok == token.DEFINE {
+					for _, lhs := range x.Lhs {
+						if id, ok := lhs.(*ast.Ident); ok {
+							idx.roles[id.Pos()] = roleNonUse
+							addBind(id.Name)
+						}
+					}
+				}
+			case *ast.RangeStmt:
+				if x.Tok == token.DEFINE {
+					if id, ok := x.Key.(*ast.Ident); ok {
+						idx.roles[id.Pos()] = roleNonUse
+						addBind(id.Name)
+					}
+					if id, ok := x.Value.(*ast.Ident); ok {
+						idx.roles[id.Pos()] = roleNonUse
+						addBind(id.Name)
+					}
+				}
+			case *ast.KeyValueExpr:
+				if id, ok := ast.Unparen(x.Key).(*ast.Ident); ok {
+					idx.roles[id.Pos()] = roleCompositeKey
+				}
+			case *ast.SelectorExpr:
+				if x.Sel != nil {
+					idx.roles[x.Sel.Pos()] = roleSelectorSel
+					xName := ""
+					if id, ok := ast.Unparen(x.X).(*ast.Ident); ok {
+						xName = id.Name
+					}
+					idx.sels[x.Sel.Pos()] = selEntry{
+						selPos:  x.Sel.Pos(),
+						xPos:    x.Pos(),
+						xIdent:  xName,
+						selName: x.Sel.Name,
+					}
+				}
+			case *ast.Ident:
+				if _, exists := idx.roles[x.Pos()]; !exists {
+					idx.roles[x.Pos()] = roleUse
+				}
+			}
+			return true
+		})
+		idx.decls = append(idx.decls, db)
+	}
+	return idx
+}
+
+func recordFieldListBindings(fl *ast.FieldList, add func(string)) {
+	if fl == nil {
+		return
+	}
+	for _, field := range fl.List {
+		for _, id := range field.Names {
+			if id != nil {
+				add(id.Name)
+			}
+		}
+	}
+}
+
+func recordRecvTypeParams(recv *ast.FieldList, roles map[token.Pos]identRoleKind, add func(string)) {
+	if recv == nil {
+		return
+	}
+	for _, field := range recv.List {
+		t := ast.Unparen(field.Type)
+		if star, ok := t.(*ast.StarExpr); ok {
+			t = ast.Unparen(star.X)
+		}
+		switch idx := t.(type) {
+		case *ast.IndexExpr:
+			if id, ok := ast.Unparen(idx.Index).(*ast.Ident); ok {
+				roles[id.Pos()] = roleNonUse
+				add(id.Name)
+			}
+		case *ast.IndexListExpr:
+			for _, elem := range idx.Indices {
+				if id, ok := ast.Unparen(elem).(*ast.Ident); ok {
+					roles[id.Pos()] = roleNonUse
+					add(id.Name)
+				}
+			}
+		}
+	}
+}
+
+func (idx *fileSynIndex) isShadowed(pos token.Pos, name string) (shadowed, found bool) {
+	i := sort.Search(len(idx.decls), func(i int) bool {
+		return idx.decls[i].end > pos
+	})
+	if i >= len(idx.decls) || pos < idx.decls[i].start {
+		return false, false
+	}
+	if name == "" || name == "_" {
+		return false, true
+	}
+	return idx.decls[i].names[name], true
+}
+
+func (f *GoFile) ownPkgPath() string {
+	if f.IsTest && strings.HasSuffix(f.PkgName, "_test") {
+		return f.Pkg + "_test"
+	}
+	return f.Pkg
+}
 
 // resolveSelectorSyntactic resolves a selector expression using syntactic
 // evidence alone. A selector whose base is not a known import name may still
@@ -13,7 +242,16 @@ func (f *GoFile) resolveSelectorSyntactic(sel *ast.SelectorExpr) Resolution {
 	if sel == nil {
 		return Resolution{Kind: NotAReference, NotRef: NotRefOther}
 	}
-	return f.resolveSelector(sel, false, false)
+	xName := ""
+	if id, ok := ast.Unparen(sel.X).(*ast.Ident); ok {
+		xName = id.Name
+	}
+	return f.resolveSelEntry(selEntry{
+		selPos:  sel.Sel.Pos(),
+		xPos:    sel.Pos(),
+		xIdent:  xName,
+		selName: sel.Sel.Name,
+	}, false)
 }
 
 // resolveCallSyntactic resolves a call expression using syntactic evidence
@@ -33,13 +271,25 @@ func (f *GoFile) resolveCallSyntactic(call *ast.CallExpr) Resolution {
 	pos := callPos(call, fun)
 	switch fn := fun.(type) {
 	case *ast.SelectorExpr:
-		return f.resolveSelector(fn, true, false)
+		xName := ""
+		if id, ok := ast.Unparen(fn.X).(*ast.Ident); ok {
+			xName = id.Name
+		}
+		return f.resolveSelEntry(selEntry{
+			selPos:  fn.Sel.Pos(),
+			xPos:    fn.Pos(),
+			xIdent:  xName,
+			selName: fn.Sel.Name,
+		}, true)
 	case *ast.Ident:
 		if len(f.dots) > 0 {
 			return Resolution{Kind: Unresolved, Reason: ReasonDotImport, Pos: pos}
 		}
 		return f.resolveUnqualifiedSyntactic(fn, true, pos)
-	case *ast.StarExpr, *ast.ArrayType, *ast.MapType, *ast.ChanType, *ast.StructType, *ast.InterfaceType, *ast.FuncType:
+	case *ast.StarExpr:
+		// (*T)(x) may be a pointer-type conversion or dereferencing a *func.
+		return Resolution{Kind: Unresolved, Reason: ReasonTypesRequired, Pos: pos}
+	case *ast.ArrayType, *ast.MapType, *ast.ChanType, *ast.StructType, *ast.InterfaceType, *ast.FuncType:
 		return Resolution{Kind: NotAReference, NotRef: NotRefConversion, Pos: pos}
 	default:
 		return Resolution{Kind: NotAReference, NotRef: NotRefDynamicCall, Pos: pos}
@@ -47,22 +297,28 @@ func (f *GoFile) resolveCallSyntactic(call *ast.CallExpr) Resolution {
 }
 
 // resolveIdentSyntactic resolves an identifier using syntactic evidence alone.
-// Identifiers in non-use positions return NotAReference; composite-literal keys
-// return Unresolved with ReasonTypesRequired; selector targets delegate to
-// selector resolution; unqualified uses in files with dot imports return
-// Unresolved with ReasonDotImport.
+// Lookups use token.Pos in the file's syntactic index so AST re-parses after
+// cache eviction remain exact; an unknown position fails closed as Unresolved.
 func (f *GoFile) resolveIdentSyntactic(id *ast.Ident) Resolution {
 	if id == nil {
 		return Resolution{Kind: NotAReference, NotRef: NotRefOther}
 	}
-	role, parentSel := f.identRole(id)
+	idx := f.synIndex()
+	role, ok := idx.roles[id.Pos()]
+	if !ok {
+		return Resolution{Kind: Unresolved, Reason: ReasonTypesRequired, Pos: id.Pos()}
+	}
 	switch role {
 	case roleNonUse:
 		return Resolution{Kind: NotAReference, NotRef: NotRefOther, Pos: id.Pos()}
 	case roleCompositeKey:
 		return Resolution{Kind: Unresolved, Reason: ReasonTypesRequired, Pos: id.Pos()}
 	case roleSelectorSel:
-		return f.resolveSelector(parentSel, false, false)
+		entry, ok := idx.sels[id.Pos()]
+		if !ok {
+			return Resolution{Kind: Unresolved, Reason: ReasonTypesRequired, Pos: id.Pos()}
+		}
+		return f.resolveSelEntry(entry, false)
 	}
 	if len(f.dots) > 0 {
 		return Resolution{Kind: Unresolved, Reason: ReasonDotImport, Pos: id.Pos()}
@@ -70,11 +326,11 @@ func (f *GoFile) resolveIdentSyntactic(id *ast.Ident) Resolution {
 	return f.resolveUnqualifiedSyntactic(id, false, id.Pos())
 }
 
-// resolvePackageRefSyntactic answers whether expr refers to a package-level
-// declaration. Unlike resolveSelectorSyntactic, a selector whose base is
-// definitely not an import name (and the file has no unknown import names)
-// returns NotAReference without requiring types.
-func (f *GoFile) resolvePackageRefSyntactic(expr ast.Expr) Resolution {
+// resolvePackageRefSyntactic answers whether expr refers to the package-level
+// declaration (targetPkg, targetName). When targetPkg/targetName are non-empty,
+// expressions that syntactically cannot name that target return NotAReference
+// without requiring types.
+func (f *GoFile) resolvePackageRefSyntactic(expr ast.Expr, targetPkg, targetName string) Resolution {
 	if expr == nil {
 		return Resolution{Kind: NotAReference, NotRef: NotRefOther}
 	}
@@ -87,40 +343,79 @@ func (f *GoFile) resolvePackageRefSyntactic(expr ast.Expr) Resolution {
 	}
 	switch x := e.(type) {
 	case *ast.SelectorExpr:
-		return f.resolveSelector(x, false, true)
+		pos := x.Sel.Pos()
+		if targetName != "" && x.Sel.Name != targetName {
+			return Resolution{Kind: NotAReference, NotRef: NotRefOther, Pos: pos}
+		}
+		id, ok := ast.Unparen(x.X).(*ast.Ident)
+		if !ok {
+			return Resolution{Kind: NotAReference, NotRef: NotRefOther, Pos: pos}
+		}
+		imports, hasUnknown := f.resolvedImports()
+		if importPath, isImport := imports[id.Name]; isImport {
+			if targetPkg != "" && importPath != targetPkg {
+				return Resolution{Kind: NotAReference, NotRef: NotRefOther, Pos: pos}
+			}
+			return f.resolveSelEntry(selEntry{
+				selPos:  pos,
+				xPos:    x.Pos(),
+				xIdent:  id.Name,
+				selName: x.Sel.Name,
+			}, false)
+		}
+		if hasUnknown {
+			if targetPkg != "" && !f.Imports(targetPkg) {
+				return Resolution{Kind: NotAReference, NotRef: NotRefOther, Pos: pos}
+			}
+			return Resolution{Kind: Unresolved, Reason: ReasonUnknownImportName, Pos: pos}
+		}
+		return Resolution{Kind: NotAReference, NotRef: NotRefOther, Pos: pos}
 	case *ast.Ident:
+		pos := x.Pos()
+		if targetName != "" && x.Name != targetName {
+			return Resolution{Kind: NotAReference, NotRef: NotRefOther, Pos: pos}
+		}
+		if len(f.dots) > 0 {
+			if targetPkg != "" && targetPkg != f.ownPkgPath() && !f.DotImports(targetPkg) {
+				return Resolution{Kind: NotAReference, NotRef: NotRefOther, Pos: pos}
+			}
+			return Resolution{Kind: Unresolved, Reason: ReasonDotImport, Pos: pos}
+		}
+		if targetPkg != "" && targetPkg != f.ownPkgPath() {
+			return Resolution{Kind: NotAReference, NotRef: NotRefOther, Pos: pos}
+		}
 		return f.resolveIdentSyntactic(x)
 	default:
 		return Resolution{Kind: NotAReference, NotRef: NotRefOther, Pos: e.Pos()}
 	}
 }
 
-func (f *GoFile) resolveSelector(sel *ast.SelectorExpr, inCall, packageOnly bool) Resolution {
-	pos := sel.Sel.Pos()
-	id, ok := ast.Unparen(sel.X).(*ast.Ident)
-	if !ok {
-		if packageOnly {
-			return Resolution{Kind: NotAReference, NotRef: NotRefOther, Pos: pos}
-		}
+func (f *GoFile) resolveSelEntry(se selEntry, inCall bool) Resolution {
+	pos := se.selPos
+	if se.xIdent == "" {
 		return Resolution{Kind: Unresolved, Reason: ReasonTypesRequired, Pos: pos}
 	}
 	imports, hasUnknown := f.resolvedImports()
-	importPath, isImport := imports[id.Name]
+	importPath, isImport := imports[se.xIdent]
 	if isImport {
-		if f.isShadowed(sel.Pos(), id.Name) {
+		shadowed, found := f.synIndex().isShadowed(se.xPos, se.xIdent)
+		if !found {
+			return Resolution{Kind: Unresolved, Reason: ReasonTypesRequired, Pos: pos}
+		}
+		if shadowed {
 			return Resolution{Kind: Unresolved, Reason: ReasonShadowedQualifier, Pos: pos}
 		}
 		if importPath == "C" {
 			return Resolution{
 				Kind:    Resolved,
-				Object:  Identity{Pkg: "C", Name: sel.Sel.Name},
+				Object:  Identity{Pkg: "C", Name: se.selName},
 				ObjKind: ObjUnknown,
 				Pos:     pos,
 			}
 		}
 		objKind := ObjUnknown
 		if f.corpus != nil {
-			if entry, hasDecl := f.corpus.decls[importPath+"."+sel.Sel.Name]; hasDecl {
+			if entry, hasDecl := f.corpus.decls[importPath+"."+se.selName]; hasDecl {
 				if inCall {
 					switch entry.kind {
 					case declType:
@@ -137,7 +432,7 @@ func (f *GoFile) resolveSelector(sel *ast.SelectorExpr, inCall, packageOnly bool
 		}
 		return Resolution{
 			Kind:    Resolved,
-			Object:  Identity{Pkg: importPath, Name: sel.Sel.Name},
+			Object:  Identity{Pkg: importPath, Name: se.selName},
 			ObjKind: objKind,
 			Pos:     pos,
 		}
@@ -145,16 +440,18 @@ func (f *GoFile) resolveSelector(sel *ast.SelectorExpr, inCall, packageOnly bool
 	if hasUnknown {
 		return Resolution{Kind: Unresolved, Reason: ReasonUnknownImportName, Pos: pos}
 	}
-	if packageOnly {
-		return Resolution{Kind: NotAReference, NotRef: NotRefOther, Pos: pos}
-	}
 	return Resolution{Kind: Unresolved, Reason: ReasonTypesRequired, Pos: pos}
 }
 
 func (f *GoFile) resolveUnqualifiedSyntactic(id *ast.Ident, inCall bool, pos token.Pos) Resolution {
+	shadowed, found := f.synIndex().isShadowed(pos, id.Name)
+	if !found {
+		return Resolution{Kind: Unresolved, Reason: ReasonTypesRequired, Pos: pos}
+	}
+
 	imports, _ := f.resolvedImports()
 	if _, isImport := imports[id.Name]; isImport {
-		if !f.isShadowed(pos, id.Name) {
+		if !shadowed {
 			return Resolution{Kind: NotAReference, NotRef: NotRefOther, Pos: pos}
 		}
 		if inCall {
@@ -164,7 +461,7 @@ func (f *GoFile) resolveUnqualifiedSyntactic(id *ast.Ident, inCall bool, pos tok
 	}
 
 	if entry, pkgPath, ok := f.lookupPackageDecl(id.Name); ok {
-		if f.isShadowed(pos, id.Name) {
+		if shadowed {
 			return Resolution{Kind: Unresolved, Reason: ReasonShadowedQualifier, Pos: pos}
 		}
 		if inCall {
@@ -183,7 +480,7 @@ func (f *GoFile) resolveUnqualifiedSyntactic(id *ast.Ident, inCall bool, pos tok
 		}
 	}
 
-	if f.isShadowed(pos, id.Name) {
+	if shadowed {
 		if inCall {
 			return Resolution{Kind: NotAReference, NotRef: NotRefDynamicCall, Pos: pos}
 		}
@@ -208,11 +505,7 @@ func (f *GoFile) lookupPackageDecl(name string) (declEntry, string, bool) {
 	}
 	if f.IsTest {
 		if entry, ok := f.corpus.testDecls[f.Pkg+"\x00"+f.PkgName+"."+name]; ok {
-			pkgPath := f.Pkg
-			if strings.HasSuffix(f.PkgName, "_test") {
-				pkgPath = f.Pkg + "_test"
-			}
-			return entry, pkgPath, true
+			return entry, f.ownPkgPath(), true
 		}
 		if strings.HasSuffix(f.PkgName, "_test") {
 			return declEntry{}, "", false
@@ -222,271 +515,6 @@ func (f *GoFile) lookupPackageDecl(name string) (declEntry, string, bool) {
 		return entry, f.Pkg, true
 	}
 	return declEntry{}, "", false
-}
-
-type identRoleKind uint8
-
-const (
-	roleUse identRoleKind = iota
-	roleNonUse
-	roleCompositeKey
-	roleSelectorSel
-)
-
-func (f *GoFile) identRole(target *ast.Ident) (identRoleKind, *ast.SelectorExpr) {
-	file := f.Syntax()
-	if file.Name == target {
-		return roleNonUse, nil
-	}
-	role := roleUse
-	var parentSel *ast.SelectorExpr
-	found := false
-	ast.Inspect(file, func(n ast.Node) bool {
-		if found || n == nil {
-			return false
-		}
-		switch x := n.(type) {
-		case *ast.ImportSpec:
-			if x.Name == target {
-				role = roleNonUse
-				found = true
-				return false
-			}
-		case *ast.FuncDecl:
-			if x.Name == target || recvTypeParamIsTarget(x.Recv, target) {
-				role = roleNonUse
-				found = true
-				return false
-			}
-		case *ast.TypeSpec:
-			if x.Name == target {
-				role = roleNonUse
-				found = true
-				return false
-			}
-		case *ast.ValueSpec:
-			for _, id := range x.Names {
-				if id == target {
-					role = roleNonUse
-					found = true
-					return false
-				}
-			}
-		case *ast.Field:
-			for _, id := range x.Names {
-				if id == target {
-					role = roleNonUse
-					found = true
-					return false
-				}
-			}
-		case *ast.LabeledStmt:
-			if x.Label == target {
-				role = roleNonUse
-				found = true
-				return false
-			}
-		case *ast.BranchStmt:
-			if x.Label == target {
-				role = roleNonUse
-				found = true
-				return false
-			}
-		case *ast.AssignStmt:
-			if x.Tok == token.DEFINE {
-				for _, lhs := range x.Lhs {
-					if lhs == target {
-						role = roleNonUse
-						found = true
-						return false
-					}
-				}
-			}
-		case *ast.RangeStmt:
-			if x.Tok == token.DEFINE && (x.Key == target || x.Value == target) {
-				role = roleNonUse
-				found = true
-				return false
-			}
-		case *ast.KeyValueExpr:
-			if ast.Unparen(x.Key) == target {
-				role = roleCompositeKey
-				found = true
-				return false
-			}
-		case *ast.SelectorExpr:
-			if x.Sel == target {
-				role = roleSelectorSel
-				parentSel = x
-				found = true
-				return false
-			}
-		}
-		return true
-	})
-	return role, parentSel
-}
-
-func (f *GoFile) enclosingTopDecl(pos token.Pos) ast.Decl {
-	file := f.Syntax()
-	if f.corpus != nil {
-		if tfPos := f.corpus.Fset.File(pos); tfPos != nil {
-			if tfFile := f.corpus.Fset.File(file.Pos()); tfFile != nil {
-				off := tfPos.Offset(pos)
-				for _, decl := range file.Decls {
-					if tfFile.Offset(decl.Pos()) <= off && off < tfFile.Offset(decl.End()) {
-						return decl
-					}
-				}
-				return nil
-			}
-		}
-	}
-	for _, decl := range file.Decls {
-		if decl.Pos() <= pos && pos < decl.End() {
-			return decl
-		}
-	}
-	return nil
-}
-
-func (f *GoFile) isShadowed(pos token.Pos, name string) bool {
-	decl := f.enclosingTopDecl(pos)
-	if decl == nil {
-		return false
-	}
-	return declBindsName(decl, name)
-}
-
-func declBindsName(decl ast.Decl, name string) bool {
-	if name == "" || name == "_" {
-		return false
-	}
-	found := false
-	ast.Inspect(decl, func(n ast.Node) bool {
-		if found || n == nil {
-			return false
-		}
-		switch x := n.(type) {
-		case *ast.FuncDecl:
-			if fieldListBindsName(x.Recv, name) ||
-				recvTypeParamsBindName(x.Recv, name) ||
-				fieldListBindsName(x.Type.TypeParams, name) ||
-				fieldListBindsName(x.Type.Params, name) ||
-				fieldListBindsName(x.Type.Results, name) {
-				found = true
-				return false
-			}
-		case *ast.FuncLit:
-			if fieldListBindsName(x.Type.Params, name) ||
-				fieldListBindsName(x.Type.Results, name) {
-				found = true
-				return false
-			}
-		case *ast.ValueSpec:
-			for _, id := range x.Names {
-				if id != nil && id.Name == name {
-					found = true
-					return false
-				}
-			}
-		case *ast.TypeSpec:
-			if x.Name != nil && x.Name.Name == name {
-				found = true
-				return false
-			}
-			if fieldListBindsName(x.TypeParams, name) {
-				found = true
-				return false
-			}
-		case *ast.AssignStmt:
-			if x.Tok == token.DEFINE {
-				for _, lhs := range x.Lhs {
-					if id, ok := lhs.(*ast.Ident); ok && id.Name == name {
-						found = true
-						return false
-					}
-				}
-			}
-		case *ast.RangeStmt:
-			if x.Tok == token.DEFINE {
-				if id, ok := x.Key.(*ast.Ident); ok && id.Name == name {
-					found = true
-					return false
-				}
-				if id, ok := x.Value.(*ast.Ident); ok && id.Name == name {
-					found = true
-					return false
-				}
-			}
-		}
-		return true
-	})
-	return found
-}
-
-func fieldListBindsName(fl *ast.FieldList, name string) bool {
-	if fl == nil {
-		return false
-	}
-	for _, field := range fl.List {
-		for _, id := range field.Names {
-			if id != nil && id.Name == name {
-				return true
-			}
-		}
-	}
-	return false
-}
-
-func recvTypeParamsBindName(recv *ast.FieldList, name string) bool {
-	if recv == nil {
-		return false
-	}
-	for _, field := range recv.List {
-		t := ast.Unparen(field.Type)
-		if star, ok := t.(*ast.StarExpr); ok {
-			t = ast.Unparen(star.X)
-		}
-		switch idx := t.(type) {
-		case *ast.IndexExpr:
-			if id, ok := ast.Unparen(idx.Index).(*ast.Ident); ok && id.Name == name {
-				return true
-			}
-		case *ast.IndexListExpr:
-			for _, elem := range idx.Indices {
-				if id, ok := ast.Unparen(elem).(*ast.Ident); ok && id.Name == name {
-					return true
-				}
-			}
-		}
-	}
-	return false
-}
-
-func recvTypeParamIsTarget(recv *ast.FieldList, target *ast.Ident) bool {
-	if recv == nil {
-		return false
-	}
-	for _, field := range recv.List {
-		t := ast.Unparen(field.Type)
-		if star, ok := t.(*ast.StarExpr); ok {
-			t = ast.Unparen(star.X)
-		}
-		switch idx := t.(type) {
-		case *ast.IndexExpr:
-			if ast.Unparen(idx.Index) == target {
-				return true
-			}
-		case *ast.IndexListExpr:
-			for _, elem := range idx.Indices {
-				if ast.Unparen(elem) == target {
-					return true
-				}
-			}
-		}
-	}
-	return false
 }
 
 func isPredeclaredBuiltin(name string) bool {

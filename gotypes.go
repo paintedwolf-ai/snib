@@ -129,6 +129,7 @@ func goListRaw(moduleDir string, env []string, fields string, args ...string) ([
 	return pkgs, nil
 }
 
+const listMetaFields = "ImportPath,Name,Dir,GoFiles,CgoFiles,TestGoFiles,XTestGoFiles,IgnoredGoFiles,Imports,Module,Error"
 const fullListFields = "ImportPath,Name,Dir,GoFiles,CgoFiles,TestGoFiles,XTestGoFiles,IgnoredGoFiles,Imports,Export,Module,Error"
 
 func goList(moduleDir string, env []string, args ...string) ([]listedPackage, error) {
@@ -216,7 +217,7 @@ func (g *GoCorpus) listPackages() ([]listedPackage, error) {
 			g.listErr = errors.New("no Go roots found for listing")
 			return
 		}
-		g.listed, g.listErr = goListRaw(g.ModuleDir, g.layout.GoEnv, fullListFields, append([]string{"-deps"}, patterns...)...)
+		g.listed, g.listErr = goListRaw(g.ModuleDir, g.layout.GoEnv, listMetaFields, append([]string{"-deps"}, patterns...)...)
 		if g.listErr == nil {
 			g.buildCoverageIndex()
 			g.listDone.Store(true)
