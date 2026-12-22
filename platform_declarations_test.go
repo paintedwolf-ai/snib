@@ -235,9 +235,9 @@ func PROBE(any) {}
 	}
 
 	type want struct {
-		val   string
+		val    string
 		status snib.StringStatus
-		unres int
+		unres  int
 	}
 	typedWant := []want{
 		{"L", snib.StringConstant, 0},
