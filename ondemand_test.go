@@ -344,7 +344,9 @@ func TestSecond(t *testing.T) {
 }
 `,
 		}
-		corpus := snibtest.Fixture(t, rootLayout, "", files)
+		offlineLayout := rootLayout
+		offlineLayout.GoEnv = append(append([]string(nil), rootLayout.GoEnv...), "GOPROXY=off")
+		corpus := snibtest.Fixture(t, offlineLayout, "", files)
 		defer corpus.Close()
 
 		prog := corpus.Types()
@@ -415,7 +417,9 @@ import "os"
 func excluded() { os.Exit(1) }
 `,
 		}
-		corpus := snibtest.Fixture(t, rootLayout, "", files)
+		offlineLayout := rootLayout
+		offlineLayout.GoEnv = append(append([]string(nil), rootLayout.GoEnv...), "GOPROXY=off")
+		corpus := snibtest.Fixture(t, offlineLayout, "", files)
 		defer corpus.Close()
 
 		prog := corpus.Types()
@@ -457,7 +461,9 @@ func TestBroken(t *testing.T) {
 }
 `,
 		}
-		corpus := snibtest.Fixture(t, rootLayout, "", files)
+		offlineLayout := rootLayout
+		offlineLayout.GoEnv = append(append([]string(nil), rootLayout.GoEnv...), "GOPROXY=off")
+		corpus := snibtest.Fixture(t, offlineLayout, "", files)
 		defer corpus.Close()
 
 		prodRule := snib.Invariant{
@@ -658,7 +664,9 @@ func TestCgoErr(t *testing.T) {
 }
 `,
 		}
-		corpus := snibtest.Fixture(t, rootLayout, "", files)
+		offlineLayout := rootLayout
+		offlineLayout.GoEnv = append(append([]string(nil), rootLayout.GoEnv...), "GOPROXY=off")
+		corpus := snibtest.Fixture(t, offlineLayout, "", files)
 		defer corpus.Close()
 
 		prog := corpus.Types()
@@ -727,7 +735,9 @@ func TestBrokenImport(t *testing.T) {
 }
 `,
 		}
-		corpus := snibtest.Fixture(t, rootLayout, "", files)
+		offlineLayout := rootLayout
+		offlineLayout.GoEnv = append(append([]string(nil), rootLayout.GoEnv...), "GOPROXY=off")
+		corpus := snibtest.Fixture(t, offlineLayout, "", files)
 		defer corpus.Close()
 
 		// A rule asking about internal/a/a_test.go must succeed even though
