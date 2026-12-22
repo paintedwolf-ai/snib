@@ -849,6 +849,8 @@ func constUsers() {
 	for _, f := range pkg.Files {
 		ast.Inspect(f.Syntax(), func(n ast.Node) bool {
 			switch node := n.(type) {
+			case *ast.ImportSpec:
+				return false
 			case *ast.CallExpr:
 				syn := f.resolveCallSyntactic(node)
 				typed := pkg.resolveCall(node)

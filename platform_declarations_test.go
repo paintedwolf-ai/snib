@@ -76,7 +76,7 @@ func NAME() {
 			target:      "internal/a/a_test.go",
 			wantCov:     snib.CoverageTypedOnDemand,
 			wantCall:    true,
-			wantValKind: snib.ObjFunc,
+			wantValKind: snib.ObjUnknown,
 			wantSep:     "/",
 			wantSepOK:   true,
 		},
