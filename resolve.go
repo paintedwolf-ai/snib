@@ -345,6 +345,34 @@ func (p *TypedPackage) ResolveIdent(id *ast.Ident) Resolution {
 			Pos:    id.Pos(),
 		}
 	}
+	// Check Uses before Defs so embedded struct fields (present in both) resolve
+	// to the embedded type.
+	if obj, ok := p.Info.Uses[id]; ok {
+		if obj == nil {
+			return p.unresolvedFor(id.Pos(), id.Pos(), id.End())
+		}
+		switch o := obj.(type) {
+		case *types.Builtin:
+			return Resolution{Kind: NotAReference, NotRef: NotRefBuiltin, Pos: id.Pos()}
+		case *types.PkgName:
+			return Resolution{Kind: NotAReference, NotRef: NotRefOther, Pos: id.Pos()}
+		case *types.Var:
+			if o.IsField() {
+				return Resolution{Kind: NotAReference, NotRef: NotRefOther, Pos: id.Pos()}
+			}
+			if ident, okind, ok := IdentityOf(o); ok {
+				return Resolution{Kind: Resolved, Object: ident, ObjKind: okind, Pos: id.Pos()}
+			}
+			return Resolution{Kind: NotAReference, NotRef: NotRefLocal, Pos: id.Pos()}
+		case *types.Func, *types.Const, *types.TypeName:
+			if ident, okind, ok := IdentityOf(o); ok {
+				return Resolution{Kind: Resolved, Object: ident, ObjKind: okind, Pos: id.Pos()}
+			}
+			return Resolution{Kind: NotAReference, NotRef: NotRefLocal, Pos: id.Pos()}
+		default:
+			return Resolution{Kind: NotAReference, NotRef: NotRefOther, Pos: id.Pos()}
+		}
+	}
 	if _, inDefs := p.Info.Defs[id]; inDefs {
 		return Resolution{Kind: NotAReference, NotRef: NotRefOther, Pos: id.Pos()}
 	}
@@ -353,31 +381,7 @@ func (p *TypedPackage) ResolveIdent(id *ast.Ident) Resolution {
 			return Resolution{Kind: NotAReference, NotRef: NotRefOther, Pos: id.Pos()}
 		}
 	}
-	obj, ok := p.Info.Uses[id]
-	if !ok || obj == nil {
-		return p.unresolvedFor(id.Pos())
-	}
-	switch o := obj.(type) {
-	case *types.Builtin:
-		return Resolution{Kind: NotAReference, NotRef: NotRefBuiltin, Pos: id.Pos()}
-	case *types.PkgName:
-		return Resolution{Kind: NotAReference, NotRef: NotRefOther, Pos: id.Pos()}
-	case *types.Var:
-		if o.IsField() {
-			return Resolution{Kind: NotAReference, NotRef: NotRefOther, Pos: id.Pos()}
-		}
-		if ident, okind, ok := IdentityOf(o); ok {
-			return Resolution{Kind: Resolved, Object: ident, ObjKind: okind, Pos: id.Pos()}
-		}
-		return Resolution{Kind: NotAReference, NotRef: NotRefLocal, Pos: id.Pos()}
-	case *types.Func, *types.Const, *types.TypeName:
-		if ident, okind, ok := IdentityOf(o); ok {
-			return Resolution{Kind: Resolved, Object: ident, ObjKind: okind, Pos: id.Pos()}
-		}
-		return Resolution{Kind: NotAReference, NotRef: NotRefLocal, Pos: id.Pos()}
-	default:
-		return Resolution{Kind: NotAReference, NotRef: NotRefOther, Pos: id.Pos()}
-	}
+	return p.unresolvedFor(id.Pos(), id.Pos(), id.End())
 }
 
 // ResolveSelector resolves a selector expression through the package's type information.
@@ -414,7 +418,7 @@ func (p *TypedPackage) ResolveSelector(sel *ast.SelectorExpr) Resolution {
 		}
 		return Resolution{Kind: NotAReference, NotRef: NotRefOther, Pos: pos}
 	}
-	return p.unresolvedFor(pos)
+	return p.unresolvedFor(pos, sel.Pos(), sel.End())
 }
 
 // ResolveCall resolves the callee of a call expression through the package's type information.
@@ -446,7 +450,7 @@ func (p *TypedPackage) ResolveCall(call *ast.CallExpr) Resolution {
 	case *ast.Ident:
 		obj, ok := p.Info.Uses[f]
 		if !ok || obj == nil {
-			return p.unresolvedFor(pos)
+			return p.unresolvedFor(pos, call.Pos(), call.End())
 		}
 		switch o := obj.(type) {
 		case *types.Builtin:
@@ -460,7 +464,7 @@ func (p *TypedPackage) ResolveCall(call *ast.CallExpr) Resolution {
 			return Resolution{Kind: NotAReference, NotRef: NotRefDynamicCall, Pos: pos}
 		case *types.Var:
 			if p.hasInvalidType(o.Type()) {
-				return p.unresolvedFor(pos)
+				return p.unresolvedFor(pos, call.Pos(), call.End())
 			}
 			return Resolution{Kind: NotAReference, NotRef: NotRefDynamicCall, Pos: pos}
 		default:
@@ -483,7 +487,7 @@ func (p *TypedPackage) ResolveCall(call *ast.CallExpr) Resolution {
 				return Resolution{Kind: NotAReference, NotRef: NotRefDynamicCall, Pos: pos}
 			case types.FieldVal:
 				if p.hasInvalidType(s.Obj().Type()) {
-					return p.unresolvedFor(pos)
+					return p.unresolvedFor(pos, call.Pos(), call.End())
 				}
 				return Resolution{Kind: NotAReference, NotRef: NotRefDynamicCall, Pos: pos}
 			}
@@ -499,15 +503,15 @@ func (p *TypedPackage) ResolveCall(call *ast.CallExpr) Resolution {
 				return Resolution{Kind: NotAReference, NotRef: NotRefConversion, Pos: pos}
 			case *types.Var:
 				if p.hasInvalidType(o.Type()) {
-					return p.unresolvedFor(pos)
+					return p.unresolvedFor(pos, call.Pos(), call.End())
 				}
 				return Resolution{Kind: NotAReference, NotRef: NotRefDynamicCall, Pos: pos}
 			}
 		}
-		return p.unresolvedFor(pos)
+		return p.unresolvedFor(pos, call.Pos(), call.End())
 	default:
 		if tv, ok := p.Info.Types[fun]; ok && p.hasInvalidType(tv.Type) {
-			return p.unresolvedFor(pos)
+			return p.unresolvedFor(pos, call.Pos(), call.End())
 		}
 		return Resolution{Kind: NotAReference, NotRef: NotRefDynamicCall, Pos: pos}
 	}
@@ -562,43 +566,31 @@ func (p *TypedPackage) hasInvalidType(t types.Type) bool {
 	return t == nil || t == types.Typ[types.Invalid]
 }
 
-func (p *TypedPackage) unresolvedFor(pos token.Pos) Resolution {
+func (p *TypedPackage) unresolvedFor(pos, start, end token.Pos) Resolution {
 	if p.hasCgo {
 		return Resolution{
 			Kind:   Unresolved,
 			Reason: ReasonCgoTypeError,
-			Detail: p.cgoErrorNear(pos),
+			Detail: p.cgoErrorFor(start, end),
 			Pos:    pos,
 		}
 	}
 	return Resolution{Kind: Unresolved, Reason: ReasonMissingTypeInfo, Pos: pos}
 }
 
-func (p *TypedPackage) cgoErrorNear(pos token.Pos) string {
+func (p *TypedPackage) cgoErrorFor(start, end token.Pos) string {
 	if len(p.cgoErrs) == 0 {
 		return ""
 	}
-	if len(p.Files) > 0 && p.Files[0].corpus != nil && pos.IsValid() {
-		fset := p.Files[0].corpus.Fset
-		want := fset.Position(pos)
-		var sameFile string
+	if start.IsValid() && end.IsValid() {
 		for _, e := range p.cgoErrs {
-			if !e.pos.IsValid() {
-				continue
+			if e.pos.IsValid() && start <= e.pos && e.pos < end {
+				return e.msg
 			}
-			ep := fset.Position(e.pos)
-			if ep.Filename == want.Filename {
-				if ep.Line == want.Line {
-					return e.msg
-				}
-				if sameFile == "" {
-					sameFile = e.msg
-				}
-			}
-		}
-		if sameFile != "" {
-			return sameFile
 		}
 	}
-	return p.cgoErrs[0].msg
+	if len(p.cgoErrs) == 1 {
+		return "1 type error in cgo package (see TypeErrors)"
+	}
+	return fmt.Sprintf("%d type errors in cgo package (see TypeErrors)", len(p.cgoErrs))
 }

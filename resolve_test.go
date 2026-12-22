@@ -2,6 +2,7 @@ package snib_test
 
 import (
 	"go/ast"
+	"strings"
 	"testing"
 
 	"github.com/paintedwolf-ai/snib"
@@ -319,6 +320,20 @@ func badCgo() {
 	var n int = "not an int"
 	_ = n
 	missing()
+	v := C.malloc(1)
+	v.G()
+}
+`,
+		"internal/embed/embed.go": `package embed
+
+import "io"
+
+type Base struct{}
+
+type H struct {
+	Base
+	io.Closer
+	named Base
 }
 `,
 	}
@@ -427,22 +442,82 @@ func badCgo() {
 		}
 	})
 
-	t.Run("type error in cgo package is visible via TypeErrors and unresolved Detail", func(t *testing.T) {
+	t.Run("type error in cgo package is visible via TypeErrors and only cited when in span", func(t *testing.T) {
 		pkg := prog.Packages["example.com/fixture/internal/cgoerr"]
 		if errs := pkg.TypeErrors(); len(errs) == 0 {
 			t.Fatal("expected TypeErrors on cgo package with type errors, got none")
 		}
-		var missingRes snib.Resolution
+		var missingRes, gRes snib.Resolution
 		for _, sf := range pkg.Syntax() {
 			ast.Inspect(sf, func(n ast.Node) bool {
-				if call, ok := n.(*ast.CallExpr); ok {
-					missingRes = pkg.ResolveCall(call)
+				call, ok := n.(*ast.CallExpr)
+				if !ok {
+					return true
+				}
+				switch f := call.Fun.(type) {
+				case *ast.Ident:
+					if f.Name == "missing" {
+						missingRes = pkg.ResolveCall(call)
+					}
+				case *ast.SelectorExpr:
+					if f.Sel.Name == "G" {
+						gRes = pkg.ResolveCall(call)
+					}
 				}
 				return true
 			})
 		}
-		if !missingRes.IsUnresolved() || missingRes.Reason != snib.ReasonCgoTypeError || missingRes.Detail == "" {
-			t.Fatalf("missing() = %+v, want unresolved ReasonCgoTypeError with non-empty Detail", missingRes)
+		if !missingRes.IsUnresolved() || missingRes.Reason != snib.ReasonCgoTypeError || !strings.Contains(missingRes.Detail, "undefined: missing") {
+			t.Fatalf("missing() = %+v, want unresolved ReasonCgoTypeError citing undefined: missing", missingRes)
+		}
+		if !gRes.IsUnresolved() || gRes.Reason != snib.ReasonCgoTypeError {
+			t.Fatalf("v.G() = %+v, want unresolved ReasonCgoTypeError", gRes)
+		}
+		if strings.Contains(gRes.Detail, "not an int") || !strings.Contains(gRes.Detail, "TypeErrors") {
+			t.Fatalf("v.G() Detail = %q, must not cite unrelated assignment error and must point to TypeErrors", gRes.Detail)
+		}
+	})
+
+	t.Run("embedded fields resolve to their types while named field type also resolves", func(t *testing.T) {
+		pkg := prog.Packages["example.com/fixture/internal/embed"]
+		var got []snib.Identity
+		for _, sf := range pkg.Syntax() {
+			for _, decl := range sf.Decls {
+				gd, ok := decl.(*ast.GenDecl)
+				if !ok {
+					continue
+				}
+				for _, spec := range gd.Specs {
+					ts, ok := spec.(*ast.TypeSpec)
+					if !ok || ts.Name.Name != "H" {
+						continue
+					}
+					st := ts.Type.(*ast.StructType)
+					for _, field := range st.Fields.List {
+						ast.Inspect(field.Type, func(n ast.Node) bool {
+							if id, ok := n.(*ast.Ident); ok {
+								if res := pkg.ResolveIdent(id); res.IsResolved() {
+									got = append(got, res.Object)
+								}
+							}
+							return true
+						})
+					}
+				}
+			}
+		}
+		want := []snib.Identity{
+			{Pkg: "example.com/fixture/internal/embed", Name: "Base"},
+			{Pkg: "io", Name: "Closer"},
+			{Pkg: "example.com/fixture/internal/embed", Name: "Base"},
+		}
+		if len(got) != len(want) {
+			t.Fatalf("embedded/named field types = %+v, want %+v", got, want)
+		}
+		for i := range want {
+			if got[i] != want[i] {
+				t.Errorf("field[%d] = %+v, want %+v", i, got[i], want[i])
+			}
 		}
 	})
 }
