@@ -1,5 +1,13 @@
 # Changelog
 
+## v0.3.0
+
+`LoadFixture` and `snibtest.Fixture` now load offline with an empty module
+cache and the local toolchain, overriding proxy settings in `Layout.GoEnv`.
+For dependencies outside the standard library and fixture module, provide
+a local module and add `require` and `replace` directives to the fixture's
+`go.mod`. `Load` retains the repository's environment.
+
 ## v0.2.0
 
 `v0.2.0` replaces spelling-based call/selector matching with evidence-backed identity resolution, adds on-demand per-unit type-checking for test files and non-`SourceRoots` packages, fails closed on unresolved references, and represents violations and unresolved sites as structured `Finding` values.

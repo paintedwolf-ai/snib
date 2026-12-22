@@ -146,7 +146,17 @@ type Declaration struct {
 func (c *Corpus) Go() *GoCorpus {
 	c.goOnce.Do(func() {
 		c.parses.Add(1)
-		c.goSrc, c.goErr = parseGo(c.ModuleDir(), c.layout)
+		layout := c.layout
+		if c.fixture {
+			dir, err := c.scratchDir()
+			if err != nil {
+				c.goErr = err
+				return
+			}
+			// Even with the proxy off, Go can resolve a cached dependency.
+			layout.GoEnv = append(layout.GoEnv, "GOMODCACHE="+filepath.Join(dir, "modcache"))
+		}
+		c.goSrc, c.goErr = parseGo(c.ModuleDir(), layout)
 	})
 	if c.goErr != nil {
 		panic(abort{fmt.Errorf("load Go corpus: %w", c.goErr)})

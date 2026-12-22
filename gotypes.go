@@ -96,7 +96,7 @@ func (c *Corpus) Types() *Program {
 	g := c.Go()
 	prog, err := c.typed.get(func() (*Program, error) {
 		c.typings.Add(1)
-		return typeCheck(g, c.layout, &c.onDemandUnits, &c.onDemandChecks)
+		return typeCheck(g, c.fixture, &c.onDemandUnits, &c.onDemandChecks)
 	})
 	if err != nil {
 		panic(abort{fmt.Errorf("type-check Go corpus: %w", err)})
@@ -351,7 +351,8 @@ func sourceImportPath(importPath string) string {
 	return src
 }
 
-func typeCheck(g *GoCorpus, layout Layout, onDemandUnits, onDemandChecks *atomic.Int64) (*Program, error) {
+func typeCheck(g *GoCorpus, fixture bool, onDemandUnits, onDemandChecks *atomic.Int64) (*Program, error) {
+	layout := g.layout
 	listed, err := g.listPackages()
 	if err != nil {
 		return nil, err
@@ -395,6 +396,9 @@ func typeCheck(g *GoCorpus, layout Layout, onDemandUnits, onDemandChecks *atomic
 	if len(external) > 0 {
 		deps, err := goList(g.ModuleDir, layout.GoEnv, append([]string{"-deps", "-export"}, sortedKeys(external)...)...)
 		if err != nil {
+			if fixture {
+				return nil, fmt.Errorf("%w (declare external imports with require and replace pointing to a local module in the fixture go.mod)", err)
+			}
 			return nil, err
 		}
 		for _, pkg := range deps {
