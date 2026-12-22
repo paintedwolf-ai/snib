@@ -60,12 +60,11 @@ func TestClean(t *testing.T) {
 		if !ok {
 			t.Fatal("missing internal/a/a_test.go")
 		}
-		var callRes, selRes, refRes Resolution
+		var callRes, selRes Resolution
 		ast.Inspect(tf.Syntax(), func(n ast.Node) bool {
 			switch node := n.(type) {
 			case *ast.CallExpr:
 				callRes = corpus.resolveCall(tf, node)
-				refRes = corpus.resolvePackageRef(tf, node.Fun, "os", "Exit")
 			case *ast.SelectorExpr:
 				if node.Sel.Name == "Exit" {
 					selRes = corpus.resolveSelector(tf, node)
@@ -79,8 +78,22 @@ func TestClean(t *testing.T) {
 		if !selRes.IsResolved() || !selRes.Object.Is("os", "Exit") {
 			t.Fatalf("resolveSelector = %+v, want resolved os.Exit", selRes)
 		}
-		if !refRes.IsResolved() || !refRes.Object.Is("os", "Exit") {
-			t.Fatalf("resolvePackageRef = %+v, want resolved os.Exit", refRes)
+		var gotRefs []Reference
+		res := Evaluate(corpus, Invariant{
+			Name:    "refs-to-clean-test",
+			Anchors: []Anchor{Func("internal/a", "Ok")},
+			Check: func(r *Run) {
+				f := r.GoFile("internal/a/a_test.go")
+				r.RefsTo(f, f.Syntax(), func(ref Reference) {
+					gotRefs = append(gotRefs, ref)
+				}, Identity{Pkg: "os", Name: "Exit"})
+			},
+		})
+		if res.Failed() {
+			t.Fatalf("RefsTo failed:\n%s", res)
+		}
+		if len(gotRefs) != 1 || !gotRefs[0].Object.Is("os", "Exit") || gotRefs[0].Use != RefCall {
+			t.Fatalf("RefsTo = %+v, want [RefCall os.Exit]", gotRefs)
 		}
 		if stats := corpus.Stats(); stats.TypeChecks != 0 || stats.OnDemandUnits != 0 || stats.OnDemandChecks != 0 {
 			t.Fatalf("clean syntactic call should not trigger type-checking: stats = %+v", stats)

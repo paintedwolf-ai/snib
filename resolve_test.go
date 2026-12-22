@@ -135,7 +135,7 @@ func useCgo() {
 						}
 						ast.Inspect(fn.Body, func(n ast.Node) bool {
 							if call, ok := n.(*ast.CallExpr); ok {
-								out = append(out, r.Callee(f, call))
+								out = append(out, r.ResolveCall(f, call))
 							}
 							return true
 						})

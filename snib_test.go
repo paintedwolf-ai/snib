@@ -157,7 +157,7 @@ func TestTypedProgramAndRootPackage(t *testing.T) {
 					if !ok {
 						return true
 					}
-					if res := r.Callee(f, call); res.IsResolved() && res.Object.Is("example.com/fixture/internal/door", "Exit") {
+					if res := r.ResolveCall(f, call); res.IsResolved() && res.Object.Is("example.com/fixture/internal/door", "Exit") {
 						found++
 					}
 					return true

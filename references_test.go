@@ -2,6 +2,7 @@ package snib_test
 
 import (
 	"go/ast"
+	"strings"
 	"testing"
 
 	"github.com/paintedwolf-ai/snib"
@@ -809,6 +810,180 @@ func run(b B) {
 	for i := range want {
 		if refs[i].Object != want[i].obj || refs[i].Use != want[i].use {
 			t.Errorf("refs[%d] = (%v, %v), want (%v, %v)", i, refs[i].Object, refs[i].Use, want[i].obj, want[i].use)
+		}
+	}
+}
+
+func TestRefsToTargetValidation(t *testing.T) {
+	t.Parallel()
+
+	files := map[string]string{
+		"internal/a/a.go": `package a
+
+import "os"
+
+func run(f *os.File, err error) {
+	_ = f.Sync()
+	_ = err.Error()
+	panic("boom")
+}
+`,
+	}
+
+	corpus := snibtest.Fixture(t, rootLayout, "", files)
+	defer corpus.Close()
+
+	invalidCases := map[string]struct {
+		target      snib.Identity
+		wantContain string
+	}{
+		"pointer receiver": {
+			target:      snib.Identity{Pkg: "os", Recv: "*File", Name: "Sync"},
+			wantContain: "Recv",
+		},
+		"dotted name": {
+			target:      snib.Identity{Pkg: "os", Name: "File.Sync"},
+			wantContain: "Name",
+		},
+		"builtin panic": {
+			target:      snib.Identity{Name: "panic"},
+			wantContain: "builtins have no identity",
+		},
+		"bare package function": {
+			target:      snib.Identity{Name: "Exit"},
+			wantContain: "builtins have no identity",
+		},
+		"keyword name": {
+			target:      snib.Identity{Pkg: "os", Name: "func"},
+			wantContain: "Name",
+		},
+		"keyword receiver": {
+			target:      snib.Identity{Pkg: "os", Recv: "type", Name: "Sync"},
+			wantContain: "Recv",
+		},
+	}
+
+	for name, tc := range invalidCases {
+		tc := tc
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			rule := snib.Invariant{
+				Name:    "invalid-target-" + name,
+				Anchors: []snib.Anchor{snib.Func("internal/a", "run")},
+				Check: func(r *snib.Run) {
+					f := r.GoFile("internal/a/a.go")
+					r.RefsTo(f, f.Syntax(), func(snib.Reference) {}, tc.target)
+				},
+			}
+			res := snib.Evaluate(corpus, rule)
+			snibtest.Expect(t, res, snibtest.Fails, 0)
+			if !strings.Contains(res.Err.Error(), tc.wantContain) {
+				t.Fatalf("Err = %q, want substring %q", res.Err.Error(), tc.wantContain)
+			}
+		})
+	}
+
+	t.Run("universe error.Error target is valid and matches", func(t *testing.T) {
+		t.Parallel()
+		errError := snib.Identity{Recv: "error", Name: "Error"}
+		var got []snib.Reference
+		rule := snib.Invariant{
+			Name:    "valid-error-Error",
+			Anchors: []snib.Anchor{snib.Func("internal/a", "run")},
+			Check: func(r *snib.Run) {
+				f := r.GoFile("internal/a/a.go")
+				r.RefsTo(f, f.Syntax(), func(ref snib.Reference) {
+					got = append(got, ref)
+				}, errError)
+			},
+		}
+		snibtest.Expect(t, snib.Evaluate(corpus, rule), snibtest.Passes, 0)
+		if len(got) != 1 || got[0].Object != errError || got[0].Use != snib.RefCall {
+			t.Fatalf("RefsTo(error.Error) = %+v, want [RefCall (error).Error]", got)
+		}
+	})
+
+	t.Run("well-formed absent target passes without error", func(t *testing.T) {
+		t.Parallel()
+		rule := snib.Invariant{
+			Name:    "absent-target",
+			Anchors: []snib.Anchor{snib.Func("internal/a", "run")},
+			Check: func(r *snib.Run) {
+				f := r.GoFile("internal/a/a.go")
+				r.RefsTo(f, f.Syntax(), func(ref snib.Reference) {
+					r.ReportAt(ref.Pos, "unexpected %s", ref.Object)
+				}, snib.Identity{Pkg: "example.com/removed/pkg", Name: "Gone"})
+			},
+		}
+		snibtest.Expect(t, snib.Evaluate(corpus, rule), snibtest.Passes, 0)
+	})
+}
+
+func TestCallExprsVsCalls(t *testing.T) {
+	t.Parallel()
+
+	files := map[string]string{
+		"internal/a/a.go": `package a
+
+import "os"
+
+type holder struct {
+	hook func()
+}
+
+func run(f *os.File, h holder, g func()) {
+	_ = f.Sync()
+	panic("boom")
+	h.hook()
+	g()
+	_ = int64(1)
+	func() {}()
+	os.Exit(1)
+}
+`,
+	}
+
+	corpus := snibtest.Fixture(t, rootLayout, "", files)
+	defer corpus.Close()
+
+	var astCalls []string
+	var resolvedCalls []snib.Identity
+
+	rule := snib.Invariant{
+		Name:    "call-exprs-vs-calls",
+		Anchors: []snib.Anchor{snib.Func("internal/a", "run")},
+		Check: func(r *snib.Run) {
+			f := r.GoFile("internal/a/a.go")
+			snib.CallExprs(f.Syntax(), func(call *ast.CallExpr) {
+				astCalls = append(astCalls, snib.CalleeName(call))
+			})
+			r.Calls(f, f.Syntax(), func(_ *ast.CallExpr, id snib.Identity) {
+				resolvedCalls = append(resolvedCalls, id)
+			})
+		},
+	}
+	snibtest.Expect(t, snib.Evaluate(corpus, rule), snibtest.Passes, 0)
+
+	wantAST := []string{"Sync", "panic", "hook", "g", "int64", "", "Exit"}
+	if len(astCalls) != len(wantAST) {
+		t.Fatalf("CallExprs = %q (%d), want %q (%d)", astCalls, len(astCalls), wantAST, len(wantAST))
+	}
+	for i := range wantAST {
+		if astCalls[i] != wantAST[i] {
+			t.Errorf("CallExprs[%d] = %q, want %q", i, astCalls[i], wantAST[i])
+		}
+	}
+
+	wantResolved := []snib.Identity{
+		{Pkg: "os", Recv: "File", Name: "Sync"},
+		{Pkg: "os", Name: "Exit"},
+	}
+	if len(resolvedCalls) != len(wantResolved) {
+		t.Fatalf("Calls = %+v, want %+v", resolvedCalls, wantResolved)
+	}
+	for i := range wantResolved {
+		if resolvedCalls[i] != wantResolved[i] {
+			t.Errorf("Calls[%d] = %v, want %v", i, resolvedCalls[i], wantResolved[i])
 		}
 	}
 }

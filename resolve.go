@@ -696,12 +696,6 @@ func (r *Run) ResolveCall(f *GoFile, call *ast.CallExpr) Resolution {
 	return res
 }
 
-// Callee resolves the callee of call in f and records any unresolved
-// resolution on r.
-func (r *Run) Callee(f *GoFile, call *ast.CallExpr) Resolution {
-	return r.ResolveCall(f, call)
-}
-
 func (c *Corpus) resolveIdent(f *GoFile, id *ast.Ident) Resolution {
 	if id == nil {
 		return Resolution{Kind: NotAReference, NotRef: NotRefOther}
@@ -752,41 +746,6 @@ func (c *Corpus) resolveCall(f *GoFile, call *ast.CallExpr) Resolution {
 	res := f.resolveCallSyntactic(call)
 	if res.IsUnresolved() && cov == CoverageTypedOnDemand {
 		return c.Types().resolveCall(f, call)
-	}
-	return res
-}
-
-func (c *Corpus) resolvePackageRef(f *GoFile, expr ast.Expr, targetPkg, targetName string) Resolution {
-	if expr == nil {
-		return Resolution{Kind: NotAReference, NotRef: NotRefOther}
-	}
-	if c == nil || f == nil {
-		return Resolution{Kind: Unresolved, Reason: ReasonMissingTypeInfo, Pos: expr.Pos()}
-	}
-	resolveTyped := func() Resolution {
-		e := ast.Unparen(expr)
-		switch idx := e.(type) {
-		case *ast.IndexExpr:
-			e = ast.Unparen(idx.X)
-		case *ast.IndexListExpr:
-			e = ast.Unparen(idx.X)
-		}
-		switch x := e.(type) {
-		case *ast.SelectorExpr:
-			return c.Types().resolveSelector(f, x)
-		case *ast.Ident:
-			return c.Types().resolveIdent(f, x)
-		default:
-			return Resolution{Kind: NotAReference, NotRef: NotRefOther, Pos: e.Pos()}
-		}
-	}
-	cov := c.Go().FileCoverage(f)
-	if cov == CoverageTypedUpFront {
-		return resolveTyped()
-	}
-	res := f.resolvePackageRefSyntactic(expr, targetPkg, targetName)
-	if res.IsUnresolved() && cov == CoverageTypedOnDemand {
-		return resolveTyped()
 	}
 	return res
 }

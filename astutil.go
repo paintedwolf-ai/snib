@@ -141,3 +141,18 @@ func CalleeName(call *ast.CallExpr) string {
 	}
 	return ""
 }
+
+// CallExprs visits every call expression below node, including builtins,
+// conversions, and calls through function variables, struct fields, or
+// closures. It is a plain AST walk and makes no identity claim.
+func CallExprs(node ast.Node, visit func(*ast.CallExpr)) {
+	if node == nil || visit == nil {
+		return
+	}
+	ast.Inspect(node, func(n ast.Node) bool {
+		if call, ok := n.(*ast.CallExpr); ok {
+			visit(call)
+		}
+		return true
+	})
+}

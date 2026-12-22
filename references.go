@@ -117,8 +117,14 @@ func (r *Run) References(f *GoFile, node ast.Node, visit func(Reference)) {
 
 // RefsTo visits every reference below node targeting any of targets, tagged
 // RefCall or RefValue. Expressions whose name matches none of targets are
-// skipped without resolving and without recording unresolved sites. An empty
-// target list ends the check.
+// skipped without resolving and without recording unresolved sites.
+//
+// An empty target list, a target whose Name or non-empty Recv is not a plain
+// Go identifier, or a target with neither Pkg nor Recv (builtins have no
+// identity) ends the check. Well-formed targets that do not exist in the
+// corpus are allowed; a rule guarding a declaration in the module should also
+// anchor it. A call through an interface has the identity of the interface's
+// method, not of the concrete type behind it.
 func (r *Run) RefsTo(f *GoFile, node ast.Node, visit func(Reference), targets ...Identity) {
 	if len(targets) == 0 {
 		r.Fatalf("RefsTo: empty target list")
@@ -128,8 +134,14 @@ func (r *Run) RefsTo(f *GoFile, node ast.Node, visit func(Reference), targets ..
 	hasMethod := make(map[string]bool, len(targets))
 	pkgTargets := make(map[string]map[string]bool, len(targets))
 	for _, t := range targets {
-		if t.Name == "" {
-			r.Fatalf("RefsTo: target %v has empty name", t)
+		if t.Name == "" || !token.IsIdentifier(t.Name) || token.IsKeyword(t.Name) {
+			r.Fatalf("RefsTo: target %v has invalid Name %q (must be a plain Go identifier)", t, t.Name)
+		}
+		if t.Recv != "" && (!token.IsIdentifier(t.Recv) || token.IsKeyword(t.Recv)) {
+			r.Fatalf("RefsTo: target %v has invalid Recv %q (must be a plain Go identifier)", t, t.Recv)
+		}
+		if t.Pkg == "" && t.Recv == "" {
+			r.Fatalf("RefsTo: target %v has neither Pkg nor Recv (builtins have no identity)", t)
 		}
 		targetSet[t] = true
 		wantName[t.Name] = true
@@ -372,8 +384,10 @@ func (r *Run) PackageRefs(f *GoFile, node ast.Node, pkg string, visit func(Refer
 	})
 }
 
-// Calls visits every resolved call to a package-level function or method below
-// node and records any unresolved call on r.
+// Calls visits every call below node that resolves to a package-level function
+// or method, recording any unresolved call on r. It leaves out builtins,
+// conversions, and calls through function variables, struct fields, or
+// closures; use CallExprs for a plain AST walk over every call expression.
 func (r *Run) Calls(f *GoFile, node ast.Node, visit func(call *ast.CallExpr, id Identity)) {
 	if node == nil || f == nil {
 		return

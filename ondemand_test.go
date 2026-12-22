@@ -1066,7 +1066,7 @@ func TestCallsOS(t *testing.T) {
 	})
 
 	t.Run("testdata helper is source-typed as dependency only in direct and rebuilt test units", func(t *testing.T) {
-		layout := snib.Layout{
+		layout := Layout{
 			GoRoots:     []string{"internal"},
 			SourceRoots: []string{"internal"},
 			GoEnv:       []string{"GOPROXY=off"},
@@ -1115,7 +1115,7 @@ func TestDirectTestdataHelper(t *testing.T) {
 }
 `,
 		}
-		corpus := snibtest.Fixture(t, layout, "", files)
+		corpus := syntacticFixture(t, layout, files)
 		defer corpus.Close()
 
 		g := corpus.Go()
@@ -1132,8 +1132,8 @@ func TestDirectTestdataHelper(t *testing.T) {
 		}
 		aCalls := findFileCallsInFunc(prog, af, "TestDirectTestdataHelper")
 		if len(aCalls) != 2 ||
-			!aCalls[0].IsResolved() || aCalls[0].Object != (snib.Identity{Pkg: "example.com/fixture/internal/b", Name: "Use"}) ||
-			!aCalls[1].IsResolved() || aCalls[1].Object != (snib.Identity{Pkg: "example.com/fixture/internal/a/testdata/h", Name: "Mk"}) {
+			!aCalls[0].IsResolved() || aCalls[0].Object != (Identity{Pkg: "example.com/fixture/internal/b", Name: "Use"}) ||
+			!aCalls[1].IsResolved() || aCalls[1].Object != (Identity{Pkg: "example.com/fixture/internal/a/testdata/h", Name: "Mk"}) {
 			t.Fatalf("a_test.go calls = %+v, want [b.Use, h.Mk]", aCalls)
 		}
 
@@ -1143,8 +1143,8 @@ func TestDirectTestdataHelper(t *testing.T) {
 		}
 		xCalls := findFileCallsInFunc(prog, xf, "TestRebuiltTestdataHelper")
 		if len(xCalls) != 2 ||
-			!xCalls[0].IsResolved() || xCalls[0].Object != (snib.Identity{Pkg: "example.com/fixture/internal/b", Name: "Use"}) ||
-			!xCalls[1].IsResolved() || xCalls[1].Object != (snib.Identity{Pkg: "example.com/fixture/internal/a/testdata/h", Name: "Mk"}) {
+			!xCalls[0].IsResolved() || xCalls[0].Object != (Identity{Pkg: "example.com/fixture/internal/b", Name: "Use"}) ||
+			!xCalls[1].IsResolved() || xCalls[1].Object != (Identity{Pkg: "example.com/fixture/internal/a/testdata/h", Name: "Mk"}) {
 			t.Fatalf("x_test.go calls = %+v, want [b.Use, h.Mk]", xCalls)
 		}
 	})

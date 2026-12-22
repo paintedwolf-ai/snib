@@ -355,6 +355,20 @@ func TestHelper(t *testing.T) {
 	helper()
 }
 `,
+		"test/app/app.go": `package app
+
+import "time"
+
+type S struct{ Name int }
+
+func Name() {}
+
+func use(t time.Time) {
+	_ = time.Duration(5)
+	_ = S{Name: 1}
+	_ = t.Unix()
+}
+`,
 	})
 	defer corpus.Close()
 
@@ -380,15 +394,7 @@ func TestHelper(t *testing.T) {
 	if unixRes.Kind != Unresolved || unixRes.Reason != ReasonTypesRequired {
 		t.Fatalf("t.Unix() general = %+v, want Unresolved/ReasonTypesRequired", unixRes)
 	}
-	// Package-level question knows t.Unix is definitely not a package-level reference.
-	unixPkgRes := appFile.resolvePackageRefSyntactic(calls[1].Fun, "os", "Exit")
-	if unixPkgRes.Kind != NotAReference || unixPkgRes.NotRef != NotRefOther {
-		t.Fatalf("t.Unix() packageRef = %+v, want NotAReference/NotRefOther", unixPkgRes)
-	}
 
-	// Target-aware package-level query returns NotAReference for unqualified
-	// identifiers (including composite-literal keys and predeclared names) when
-	// targetPkg differs from the file's own package and there is no dot import.
 	var keyIdent *ast.Ident
 	ast.Inspect(appFile.Syntax(), func(n ast.Node) bool {
 		if kv, ok := n.(*ast.KeyValueExpr); ok {
@@ -405,17 +411,36 @@ func TestHelper(t *testing.T) {
 	if keyRes.Kind != Unresolved || keyRes.Reason != ReasonTypesRequired {
 		t.Fatalf("S{Name: 1} key = %+v, want Unresolved/ReasonTypesRequired", keyRes)
 	}
-	keyOtherPkg := appFile.resolvePackageRefSyntactic(keyIdent, "os", "Exit")
-	if keyOtherPkg.Kind != NotAReference || keyOtherPkg.NotRef != NotRefOther {
-		t.Fatalf("S{Name: 1} for os.Exit = %+v, want NotAReference/NotRefOther", keyOtherPkg)
+
+	// Targeted RefsTo on an untyped file rules out t.Unix() and S{Name: 1}
+	// syntactically when targeting another package or another name, and reports
+	// ReasonTypesRequired only when targeting the file's own package and name.
+	runRefsTo := func(target Identity) Result {
+		return Evaluate(corpus, Invariant{
+			Name:    "refs-to-" + target.String(),
+			Anchors: []Anchor{Package("internal/app")},
+			Check: func(r *Run) {
+				f := r.GoFile("test/app/app.go")
+				r.RefsTo(f, f.Syntax(), func(Reference) {}, target)
+			},
+		})
 	}
-	keySamePkgOtherName := appFile.resolvePackageRefSyntactic(keyIdent, "example.com/fixture/internal/app", "Other")
-	if keySamePkgOtherName.Kind != NotAReference || keySamePkgOtherName.NotRef != NotRefOther {
-		t.Fatalf("S{Name: 1} for app.Other = %+v, want NotAReference/NotRefOther", keySamePkgOtherName)
+	for _, target := range []Identity{
+		{Pkg: "os", Name: "Exit"},
+		{Pkg: "os", Name: "Unix"},
+		{Pkg: "os", Name: "Name"},
+		{Pkg: "example.com/fixture/test/app", Name: "Other"},
+	} {
+		if res := runRefsTo(target); res.Failed() {
+			t.Fatalf("RefsTo(%v) on test/app/app.go unexpectedly failed:\n%s", target, res)
+		}
 	}
-	keySamePkgSameName := appFile.resolvePackageRefSyntactic(keyIdent, "example.com/fixture/internal/app", "Name")
-	if keySamePkgSameName.Kind != Unresolved || keySamePkgSameName.Reason != ReasonTypesRequired {
-		t.Fatalf("S{Name: 1} for app.Name = %+v, want Unresolved/ReasonTypesRequired", keySamePkgSameName)
+	sameNameRes := runRefsTo(Identity{Pkg: "example.com/fixture/test/app", Name: "Name"})
+	if len(sameNameRes.Unresolved) != 1 || sameNameRes.Unresolved[0].Reason != ReasonTypesRequired {
+		t.Fatalf("RefsTo(test/app.Name) = %+v, want 1 Unresolved(ReasonTypesRequired)", sameNameRes)
+	}
+	if stats := corpus.Stats(); stats.TypeChecks != 0 || stats.OnDemandUnits != 0 {
+		t.Fatalf("excluded file must not escalate to type-checking: stats = %+v", stats)
 	}
 
 	// helper() declared in app_test.go must resolve (not NotAReference).
