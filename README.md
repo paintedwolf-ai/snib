@@ -10,10 +10,56 @@
 4. **Stale exemption.** A declared `Exemption` is never consumed by `r.Exempt(key)` during evaluation.
 5. **Load error or empty selection.** Reading a file, parsing or type-checking the Go corpus, loading a memoized `Part` or `RunPart`, or selecting files/packages/declarations fails or matches nothing.
 
+## Resolving references
+
+Every public identity query lives on `*Run`, resolves by evidence (up-front types for production packages, syntactic evidence first with on-demand unit type-checking for tests and other Go roots), and records any unresolved reference on the run's `Result.Unresolved`.
+
+### Targeted references (`RefsTo`)
+
+Use `r.RefsTo` to find calls and value references (function values, method values, variables, constants, types) to specific canonical `Identity` targets:
+
+```go
+targets := []snib.Identity{
+	{Pkg: "os", Name: "Exit"},
+	{Pkg: "os", Recv: "File", Name: "Write"},
+}
+for _, f := range r.GoFiles(snib.AnyGo, "internal") {
+	r.RefsTo(f, f.Syntax(), func(ref snib.Reference) {
+		r.ReportKey(f.Site(ref.Pos), ref.Pos, "forbidden %s (%s)", ref.Object, ref.Use)
+	}, targets...)
+}
+```
+
+`RefsTo` filters by target name before resolving on both typed and untyped files, so unrelated expressions in cgo packages or test files do not trigger on-demand type-checking or record unresolved sites. A call through an interface has the identity of the interface's method, not of the concrete type behind it. When guarding a declaration in the same module, pair `RefsTo` with an anchor (`Func`, `Decl`, or `Named`).
+
+### Whole-package and general queries
+
+- `r.PackageRefs(f, node, pkg, visit)` visits every reference to a package-level declaration in `pkg`, skipping files that neither belong to nor import `pkg`.
+- `r.References(f, node, visit)` visits every resolved reference to a package-level declaration or method below `node`, tagged `snib.RefCall` or `snib.RefValue`.
+- `r.ResolveCall(f, call)`, `r.ResolveSelector(f, sel)`, and `r.ResolveIdent(f, id)` return a three-state `Resolution` (`Resolved`, `NotAReference`, or `Unresolved`).
+- `r.Calls(f, node, visit)`, `r.Selectors(f, node, visit)`, `r.Qualified(f, expr)`, and `r.ConstString(f, expr)` provide resolved convenience walks and constant-string evaluation.
+- `snib.CallExprs(node, visit)`, `snib.CalleeName(call)`, and `snib.SelectorName(sel)` inspect AST spelling only (including builtins, conversions, and calls through function variables, struct fields, or closures) and make no identity claim.
+
+### Shared derived inputs (`RunPart`)
+
+When multiple invariants share a memoized scan that resolves references, load it with `snib.RunPart` instead of `snib.Part` so any unresolved sites recorded during loading are replayed into every invariant that reads the part:
+
+```go
+index := snib.RunPart(r, "call-index", func(r *snib.Run) (*myIndex, error) {
+	return buildIndex(r)
+})
+```
+
+A `RunPart` loader has no rule of its own and may not call `Report`, `ReportAt`, `ReportKey`, or `Exempt`.
+
 ## Packages
 
-- `github.com/paintedwolf-ai/snib`: `Family`, `Invariant`, `Anchor`, `Exemption`, `Finding`, `Result`, `Evaluate`, `Corpus` with memoized `Part`/`RunPart` and fail-closed accessors, and the typed Go corpus (`GoCorpus`, `Program`, AST and selector helpers).
+- `github.com/paintedwolf-ai/snib`: `Family`, `Invariant`, `Anchor`, `Exemption`, `Finding`, `Result`, `Evaluate`, `Corpus` with memoized `Part`/`RunPart` and fail-closed accessors, evidence-backed reference resolution (`Identity`, `Resolution`, `Reference`, `RefsTo`, `PackageRefs`, `References`), and the typed Go corpus (`GoCorpus`, `Program`, AST and selector helpers).
 - `github.com/paintedwolf-ai/snib/snibtest`: fixture builder (`Fixture`, `With`, `Rule`, `Bare`) and outcome and site assertions (`Passes`, `Violates`, `Unresolved`, `MissesAnchor`, `StaleExemption`, `Fails`, `Expect`, `ExpectSite`, `ExpectSites`).
+
+## Upgrading from v0.1.0
+
+See [CHANGES.md](CHANGES.md) for the full list of added, changed, and removed names with replacements.
 
 ## License
 
