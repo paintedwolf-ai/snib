@@ -493,6 +493,19 @@ func (f *GoFile) Syntax() *ast.File {
 	return file
 }
 
+func (f *GoFile) hasCachedAST() bool {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return f.cachedAST != nil
+}
+
+func (f *GoFile) evictAST() {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.cachedAST = nil
+	f.cachedSyn = nil
+}
+
 // Bytes reads f's raw source bytes on demand without retaining them in the corpus.
 func (f *GoFile) Bytes() []byte {
 	src, err := f.readVerifiedSource()

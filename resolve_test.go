@@ -2,6 +2,7 @@ package snib_test
 
 import (
 	"go/ast"
+	"go/types"
 	"strings"
 	"testing"
 
@@ -518,6 +519,87 @@ type H struct {
 			if got[i] != want[i] {
 				t.Errorf("field[%d] = %+v, want %+v", i, got[i], want[i])
 			}
+		}
+	})
+}
+
+func TestIdentityOfSpecialDeclsAndTypedNil(t *testing.T) {
+	t.Parallel()
+
+	t.Run("typed nil pointers return false without panicking", func(t *testing.T) {
+		for _, obj := range []types.Object{
+			nil,
+			(*types.Func)(nil),
+			(*types.Var)(nil),
+			(*types.Const)(nil),
+			(*types.TypeName)(nil),
+		} {
+			if id, kind, ok := snib.IdentityOf(obj); ok || kind != snib.ObjUnknown || id != (snib.Identity{}) {
+				t.Errorf("IdentityOf(%T(nil)) = (%+v, %v, %v), want zero/false", obj, id, kind, ok)
+			}
+		}
+	})
+
+	t.Run("init functions and blank declarations have no identity while normal func does", func(t *testing.T) {
+		files := map[string]string{
+			"internal/special/s.go": `package special
+
+type T struct{}
+
+func init() {}
+func init() {}
+func (T) _() {}
+func _() {}
+func Normal() {}
+`,
+		}
+		corpus := snibtest.Fixture(t, rootLayout, "", files)
+		defer corpus.Close()
+
+		prog := corpus.Types()
+		pkg := prog.Packages["example.com/fixture/internal/special"]
+		if pkg == nil {
+			t.Fatal("internal/special not in typed program")
+		}
+		var initCount, blankMethodCount, blankFuncCount, normalCount int
+		for _, sf := range pkg.Syntax() {
+			for _, decl := range sf.Decls {
+				fn, ok := decl.(*ast.FuncDecl)
+				if !ok {
+					continue
+				}
+				obj := pkg.Info.Defs[fn.Name]
+				if obj == nil {
+					t.Fatalf("missing Defs entry for %s", fn.Name.Name)
+				}
+				id, kind, hasID := snib.IdentityOf(obj)
+				switch {
+				case fn.Name.Name == "init" && fn.Recv == nil:
+					initCount++
+					if hasID || kind != snib.ObjUnknown || id != (snib.Identity{}) {
+						t.Errorf("init() IdentityOf = (%+v, %v, %v), want no identity", id, kind, hasID)
+					}
+				case fn.Name.Name == "_" && fn.Recv != nil:
+					blankMethodCount++
+					if hasID || kind != snib.ObjUnknown || id != (snib.Identity{}) {
+						t.Errorf("(T)._() IdentityOf = (%+v, %v, %v), want no identity", id, kind, hasID)
+					}
+				case fn.Name.Name == "_" && fn.Recv == nil:
+					blankFuncCount++
+					if hasID || kind != snib.ObjUnknown || id != (snib.Identity{}) {
+						t.Errorf("_() IdentityOf = (%+v, %v, %v), want no identity", id, kind, hasID)
+					}
+				case fn.Name.Name == "Normal":
+					normalCount++
+					if !hasID || kind != snib.ObjFunc || !id.Is("example.com/fixture/internal/special", "Normal") {
+						t.Errorf("Normal() IdentityOf = (%+v, %v, %v), want special.Normal", id, kind, hasID)
+					}
+				}
+			}
+		}
+		if initCount != 2 || blankMethodCount != 1 || blankFuncCount != 1 || normalCount != 1 {
+			t.Fatalf("counts: init=%d blankMethod=%d blankFunc=%d normal=%d, want 2/1/1/1",
+				initCount, blankMethodCount, blankFuncCount, normalCount)
 		}
 	})
 }
