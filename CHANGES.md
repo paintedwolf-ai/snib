@@ -5,6 +5,27 @@
 - Add a claim to each invariant, including test rules. For example, write
   `Claim: "Only the entry point may exit the process so callers can finish cleanup.",`
   beside `Name`. Evaluation rejects blank claims. Failures print `Result.Claim`.
+- Replace `r.Diff(label, want, got)` with
+  `r.Agree(snib.Side{Name: "wanted", Items: want}, snib.Side{Name: "actual", Items: got})`.
+  Supply a `snib.GoItem(key, pos)` or `snib.InputItem(site)` for each entry.
+  An empty side requires an explicit `AllowEmptyReason`. Duplicate keys fail.
+
+### Reference targets
+
+`RefsTo` and `PackageRefs` fail for missing targets under the main module’s Go roots. Declare each target in fixtures and use the declaring receiver for promoted methods. Inspect `Result.TargetFailures` for the rule, identity and reason. Tests can assert `snibtest.UndeclaredTarget`, `snibtest.UnknownTarget` or `snibtest.PromotedTarget`.
+
+### Offline fixtures
+
+`LoadFixture` and `snibtest.Fixture` now load offline with an empty module
+cache and the local toolchain, overriding proxy settings in `Layout.GoEnv`.
+For dependencies outside the standard library and fixture module, provide
+a local module and add `require` and `replace` directives to the fixture's
+`go.mod`. `Load` retains the repository's environment.
+Use `errors.As` with `*snib.FixtureImportError` to read the missing import's
+`ImportPath`. A fixture that requires a newer Go version fails with the
+toolchain error. Run it with a sufficiently recent Go installation.
+
+### Fixture coverage
 
 - `ReportKey` rejects blank keys. Use `r.ReportAt(pos, format, args...)`
   for an unkeyed finding.
@@ -16,6 +37,7 @@
 - Add `snibtest.ExpectSite(t, res.Violations, file, line, key)` or
   `ExpectSites` to count-only fixtures. For data violations, use
   `r.ReportInput(snib.InputSite{File: file, Line: line, Key: key}, format, args...)`.
+
 ### Argument rules
 
 - Replace `value, ok := r.ConstString(f, expr)` with `value, status := r.StringValue(f, expr, snib.ReportUse("use a constant string"))`. Replace `ok` with `status == snib.StringConstant`. A `snib.StringUnresolved` result fails the rule. For `snib.NotConstant`, choose `snib.AcceptUse(reason)` if the rule permits dynamic values.

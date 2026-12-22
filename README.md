@@ -10,7 +10,7 @@ A rule states a general fact about how a repository is built. Write that fact an
 2. For a general Go mistake, use a linter.
 3. For a function's behavior or a product outcome, write a unit or behavior test.
 4. If only specific places may use a target, report each reference by site and name the allowed sites in `Exempt` with reasons. An unused permission fails the rule.
-5. If two sources must match, compare their entries by key and report differences at the source.
+5. If two sources must match, use `r.Agree` to compare keyed entries and report differences at the source.
 6. For another repository property, write a custom `Check` and explain in review why the other approaches do not fit.
 
 ```go
@@ -63,7 +63,13 @@ for _, f := range r.GoFiles(snib.AnyGo, "internal") {
 }
 ```
 
-`RefsTo` filters by target name before resolving on both typed and untyped files, so unrelated expressions in cgo packages or test files do not trigger on-demand type-checking or record unresolved sites. A call through an interface has the identity of the interface's method, not of the concrete type behind it. A well-formed target that does not exist in the corpus matches nothing silently, so pair a target guarding a declaration in the same module with an anchor (`Func`, `Decl`, or `Named`).
+`RefsTo` filters by target name before resolving on both typed and untyped files, so unrelated expressions in cgo packages or test files do not trigger on-demand type-checking or record unresolved sites. A call through an interface has the identity of the interface's method, not of the concrete type behind it.
+
+On real and fixture corpora, `RefsTo` and `PackageRefs` check declarations in the main module under `Layout.GoRoots` before walking, even with a nil node. Main-module paths outside those roots, other modules and the standard library receive shape validation only. A misspelled external target cannot trigger a violation on its own, so require a failing fixture for the rule.
+
+Generated, build-constrained and test declarations count. An external test package uses the import path with `_test` appended. A file outside the directory’s package and a struct field cannot supply an identity. Use the interface name for an explicit interface method and the declaring receiver for a promoted method.
+
+`Result.TargetFailures` identifies the rule and target. Assert `snibtest.UndeclaredTarget` for missing declarations, `snibtest.UnknownTarget` when the available types cannot settle a target, and `snibtest.PromotedTarget` for a promotion. In the last case `TargetFailure.Declaring` gives the identity to write instead.
 
 ### Checking arguments
 
@@ -130,8 +136,20 @@ Supply a clean slash-separated repository-relative path and a nonempty key.
 The key consumes an exemption just as in `ReportKey`. Use a one-based line
 where the input has lines. Zero asserts that the input has no lines, including
 a missing file. The caller supplies this fact because reporting need not read
-the input. Use `Report` and `Diff` for summaries beside specific findings.
+the input. Use `Report` for summaries beside specific findings.
 A rule reporting only summaries remains uncovered.
+
+## Comparing declared sets
+
+Use `r.Agree(snib.Side{Name: "constants", Items: constants}, snib.Side{Name: "schema", Items: schema})`.
+Build items with `snib.GoItem(key, pos)` or `snib.InputItem(site)`.
+Each side needs a distinct name, unique nonblank keys and valid sites, even
+for keys that agree. An empty side fails unless it states an
+`AllowEmptyReason`. Two empty sides with reasons agree.
+
+Each difference names the missing side and is reported where the item exists.
+The item key is the exemption key. A single exemption for that key covers
+either direction.
 
 ## Packages
 

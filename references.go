@@ -127,9 +127,8 @@ func (r *Run) References(f *GoFile, node ast.Node, visit func(Reference)) {
 //
 // An empty target list, a target whose Name or non-empty Recv is not a plain
 // Go identifier, or a target with neither Pkg nor Recv (builtins have no
-// identity) ends the check. Well-formed targets that do not exist in the
-// corpus are allowed; a rule guarding a declaration in the module should also
-// anchor it. A call through an interface has the identity of the interface's
+// identity) ends the check. Targets under the main module’s Go roots must have
+// a matching declaration, including in fixtures. A call through an interface has the identity of the interface's
 // method, not of the concrete type behind it.
 func (r *Run) RefsTo(f *GoFile, node ast.Node, visit func(Reference), targets ...Identity) {
 	if len(targets) == 0 {
@@ -155,6 +154,7 @@ func (r *Run) RefsTo(f *GoFile, node ast.Node, visit func(Reference), targets ..
 		if t.Recv == "" && t.Name == "init" {
 			r.Fatalf("RefsTo: target %v names a package-level init function (init has no identity)", t)
 		}
+		r.checkTarget(t)
 		targetSet[t] = true
 		wantName[t.Name] = true
 		if t.Recv != "" {
@@ -271,11 +271,13 @@ func (r *Run) RefsTo(f *GoFile, node ast.Node, visit func(Reference), targets ..
 // PackageRefs visits every reference below node targeting a package-level
 // declaration in pkg, tagged RefCall or RefValue. Files that neither belong to
 // nor import pkg are skipped without escalating to on-demand type-checking.
-// An empty pkg ends the check.
+// An empty pkg ends the check. Within the main module’s Go roots the
+// package must exist even when the walk selects no files.
 func (r *Run) PackageRefs(f *GoFile, node ast.Node, pkg string, visit func(Reference)) {
 	if pkg == "" {
 		r.Fatalf("PackageRefs: empty package path")
 	}
+	r.checkTarget(Identity{Pkg: pkg})
 	if node == nil || f == nil {
 		return
 	}

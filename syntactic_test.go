@@ -356,6 +356,7 @@ func TestHelper(t *testing.T) {
 	helper()
 }
 `,
+		"test/app/other.go": "package app\nfunc Other() {}\n",
 		"test/app/app.go": `package app
 
 import "time"

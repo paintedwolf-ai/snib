@@ -105,7 +105,11 @@ func TestProbeShapesOnReferences(t *testing.T) {
 									}
 								}
 								if mode == "RefsTo" {
-									r.RefsTo(f, f.Syntax(), report, osExit, yamlLoad)
+									target := osExit
+									if _, ok := tc.files["internal/yaml.v3/y.go"]; ok {
+										target = yamlLoad
+									}
+									r.RefsTo(f, f.Syntax(), report, target)
 								} else {
 									r.References(f, f.Syntax(), report)
 								}
@@ -246,6 +250,7 @@ func TestRefsToNameFilterOnCgoTypedFile(t *testing.T) {
 	t.Parallel()
 
 	files := map[string]string{
+		"internal/other/t.go": "package other\n\ntype T struct{}\nfunc (T) G() {}\n",
 		"internal/cgoerr/c.go": `package cgoerr
 
 /*
@@ -936,7 +941,7 @@ func run(f *os.File, err error) {
 		}
 	})
 
-	t.Run("well-formed absent target passes without error", func(t *testing.T) {
+	t.Run("external package receives shape validation only", func(t *testing.T) {
 		t.Parallel()
 		rule := snib.Invariant{
 			Name:    "absent-target",

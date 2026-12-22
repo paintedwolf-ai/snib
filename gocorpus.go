@@ -113,11 +113,13 @@ type GoCorpus struct {
 	Module       string
 	ModuleDir    string
 	layout       Layout
+	fixture      bool
 	files        []*GoFile
 	byRel        map[string]*GoFile
 	byPath       map[string]*GoFile
 	decls        map[string][]declEntry
 	testDecls    map[string][]declEntry
+	testPackages map[string]map[string]bool
 	outsideDecls map[string][]declEntry
 	libPkgs      map[string]bool
 	dirPkg       map[string]string
@@ -133,6 +135,7 @@ type GoCorpus struct {
 	extListOnce sync.Once
 	extPkgNames map[string]string
 	extListErr  error
+	extNameErrs map[string]error
 }
 
 // Declaration is one top-level declaration, a method, or a struct field.
@@ -146,7 +149,12 @@ type Declaration struct {
 func (c *Corpus) Go() *GoCorpus {
 	c.goOnce.Do(func() {
 		c.parses.Add(1)
-		c.goSrc, c.goErr = parseGo(c.ModuleDir(), c.layout)
+		layout, err := c.goLayout()
+		if err != nil {
+			c.goErr = err
+			return
+		}
+		c.goSrc, c.goErr = parseGo(c.ModuleDir(), layout, c.fixture)
 	})
 	if c.goErr != nil {
 		panic(abort{fmt.Errorf("load Go corpus: %w", c.goErr)})
@@ -154,7 +162,7 @@ func (c *Corpus) Go() *GoCorpus {
 	return c.goSrc
 }
 
-func parseGo(moduleDir string, layout Layout) (*GoCorpus, error) {
+func parseGo(moduleDir string, layout Layout, fixture bool) (*GoCorpus, error) {
 	roots := layout.goRoots()
 	moduleDir, err := filepath.EvalSymlinks(moduleDir)
 	if err != nil {
@@ -216,11 +224,13 @@ func parseGo(moduleDir string, layout Layout) (*GoCorpus, error) {
 		Module:       module,
 		ModuleDir:    moduleDir,
 		layout:       layout,
+		fixture:      fixture,
 		files:        make([]*GoFile, len(paths)),
 		byRel:        make(map[string]*GoFile, len(paths)),
 		byPath:       make(map[string]*GoFile, len(paths)),
 		decls:        map[string][]declEntry{},
 		testDecls:    map[string][]declEntry{},
+		testPackages: map[string]map[string]bool{},
 		outsideDecls: map[string][]declEntry{},
 		libPkgs:      map[string]bool{},
 		dirPkg:       map[string]string{},
@@ -314,8 +324,14 @@ func parseGo(moduleDir string, layout Layout) (*GoCorpus, error) {
 				})
 			}
 		} else {
+			prefix := f.testDeclPrefix()
+			pkg := f.ownPkgPath()
+			if g.testPackages[pkg] == nil {
+				g.testPackages[pkg] = map[string]bool{}
+			}
+			g.testPackages[pkg][prefix] = true
 			for _, d := range fileDecls[i] {
-				key := f.Pkg + "\x00" + f.PkgName + "." + d.name
+				key := prefix + d.name
 				g.testDecls[key] = append(g.testDecls[key], declEntry{
 					file:        f,
 					kind:        d.kind,
@@ -837,6 +853,20 @@ func (f *GoFile) resolvedImports() (map[string]string, bool) {
 	return f.imports, f.hasUnknownImport
 }
 
+// The listing is shared. Only surface a missing import when a reference
+// cannot be resolved in the file that needs its package name.
+func (f *GoFile) importNameError() error {
+	f.resolvedImports()
+	for _, spec := range f.rawImports {
+		if f.unknownImports[spec.path] {
+			if err := f.corpus.extNameErrs[spec.path]; err != nil {
+				return err
+			}
+		}
+	}
+	return nil
+}
+
 func (f *GoFile) isUnknownImport(importPath string) bool {
 	f.resolvedImports()
 	return f.unknownImports[importPath]
@@ -895,7 +925,11 @@ func (g *GoCorpus) loadExternalPkgNames() (map[string]string, error) {
 	if err != nil {
 		return nil, err
 	}
+	g.extNameErrs = make(map[string]error)
 	for _, pkg := range listed {
+		if pkg.Error != nil && g.fixture {
+			g.extNameErrs[pkg.ImportPath] = g.listError(pkg)
+		}
 		if pkg.Error == nil && pkg.Name != "" {
 			names[pkg.ImportPath] = pkg.Name
 		}

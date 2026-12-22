@@ -28,7 +28,7 @@ var packages = snib.Family{Name: "packages", Invariants: []snib.Invariant{
 }}
 
 func TestMain(m *testing.M) {
-	os.Exit(Run(m, packages))
+	os.Exit(Run(m, packages, enums))
 }
 
 func TestPackageNames(t *testing.T) {
@@ -50,6 +50,8 @@ func TestPackageNames(t *testing.T) {
 	}
 }
 
+var _ map[snib.Finding]struct{}
+
 func TestCoverage(t *testing.T) {
 	other := snib.Family{Name: "other", Invariants: []snib.Invariant{forbid("m")}}
 	rules, err := index([]snib.Family{packages, other})
@@ -70,6 +72,10 @@ func TestCoverage(t *testing.T) {
 	Expect(t, res, Violates, 1)
 	if res.Family != packages.Name || res.Rule != "m" {
 		t.Fatalf("unexpected rule %s/%s", res.Family, res.Rule)
+	}
+	again := snib.Evaluate(bad, Bare(rule))
+	if !slices.Equal(res.Violations, again.Violations) {
+		t.Fatalf("repeated evaluation changed findings: %+v vs %+v", res.Violations, again.Violations)
 	}
 	changed := res.Violations[0]
 	changed.Key = "z"
