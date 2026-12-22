@@ -60,7 +60,7 @@ type Finding struct {
 	Message string
 	Reason  UnresolvedReason
 	pos     token.Pos
-	origin  *violationSite
+	origin  violationSite
 }
 
 type violationSite struct {
@@ -72,7 +72,7 @@ type violationSite struct {
 // Unresolved findings and rules evaluated outside a family carry no identity.
 func (f Finding) ViolationRule() (family, rule string, ok bool) {
 	v := f.origin
-	if v == nil || v.file != f.File || v.line != f.Line || v.key != f.Key {
+	if v.family == "" || v.rule == "" || v.file != f.File || v.line != f.Line || v.key != f.Key {
 		return "", "", false
 	}
 	return v.family, v.rule, true
@@ -102,6 +102,7 @@ func (f Finding) String() string {
 
 // Result is what one evaluation found.
 type Result struct {
+	TargetFailures []TargetFailure
 	// Family is empty for a rule selected without Family.Rule.
 	Family          string
 	Rule            string
@@ -115,7 +116,7 @@ type Result struct {
 
 // Failed reports whether the invariant failed for any reason.
 func (r Result) Failed() bool {
-	return r.Err != nil || len(r.Violations)+len(r.Unresolved)+len(r.MissingAnchors)+len(r.StaleExemptions) > 0
+	return r.Err != nil || len(r.TargetFailures)+len(r.Violations)+len(r.Unresolved)+len(r.MissingAnchors)+len(r.StaleExemptions) > 0
 }
 
 // String renders the result for a test failure.
@@ -145,6 +146,11 @@ func (r Result) String() string {
 		}
 		section(title, strs)
 	}
+	var targets []string
+	for _, failure := range r.TargetFailures {
+		targets = append(targets, failure.String())
+	}
+	section("invalid targets", targets)
 	findings("violations", r.Violations)
 	findings("unresolved references", r.Unresolved)
 	section("anchors not found", r.MissingAnchors)
@@ -159,6 +165,8 @@ type unresolvedKey struct {
 
 // Run is the state of one invariant evaluation.
 type Run struct {
+	targets        map[Identity]TargetFailure
+	targetFailures []TargetFailure
 	*Corpus
 	rule           *Invariant
 	partName       string
@@ -180,7 +188,7 @@ func Evaluate(c *Corpus, rule Invariant) (res Result) {
 		if rule.family != "" {
 			for i := range res.Violations {
 				f := &res.Violations[i]
-				f.origin = &violationSite{rule.family, rule.Name, f.File, f.Key, f.Line}
+				f.origin = violationSite{rule.family, rule.Name, f.File, f.Key, f.Line}
 			}
 		}
 	}()
@@ -213,6 +221,7 @@ func Evaluate(c *Corpus, rule Invariant) (res Result) {
 		return res
 	}
 	defer func() {
+		res.TargetFailures = run.targetFailures
 		if p := recover(); p != nil {
 			failure, ok := p.(abort)
 			if !ok {
@@ -315,6 +324,13 @@ func (r *Run) recordUnresolved(res Resolution) {
 	var line int
 	if res.Pos.IsValid() && r.Corpus != nil {
 		file, line = r.Go().fileLine(res.Pos)
+		if res.Reason == ReasonUnknownImportName && r.Corpus.fixture {
+			if f, ok := r.Go().File(file); ok {
+				if err := f.importNameError(); err != nil {
+					panic(abort{err})
+				}
+			}
+		}
 	}
 	r.addUnresolved(Finding{
 		File:    file,

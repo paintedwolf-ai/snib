@@ -92,8 +92,9 @@ func (f TreeFile) Text() string { return string(f.data) }
 // Corpus is everything invariants read. Each part loads on first use, once.
 // Accessors end the running check on a load error or an empty selection.
 type Corpus struct {
-	root   string
-	layout Layout
+	root    string
+	layout  Layout
+	fixture bool
 
 	goOnce         sync.Once
 	goSrc          *GoCorpus
@@ -134,11 +135,30 @@ func Load(root string, layout Layout) *Corpus {
 	return &Corpus{root: root, layout: layout}
 }
 
-// LoadFixture returns a corpus over a fixture tree whose module resolves
-// without the host repository's workspace or vendor settings.
+// LoadFixture resolves a fixture offline. Its settings take precedence over
+// Layout.GoEnv, including any proxy or private module configuration.
 func LoadFixture(root string, layout Layout) *Corpus {
-	layout.GoEnv = append(append([]string(nil), layout.GoEnv...), "GOFLAGS=-mod=mod", "GOWORK=off")
-	return Load(root, layout)
+	c := Load(root, layout)
+	c.fixture = true
+	return c
+}
+
+func (c *Corpus) goLayout() (Layout, error) {
+	layout := c.layout
+	if !c.fixture {
+		return layout, nil
+	}
+	dir, err := c.scratchDir()
+	if err != nil {
+		return Layout{}, err
+	}
+	// Isolate the cache too. Go can resolve cached dependencies offline.
+	// GONOPROXY can bypass GOPROXY even when the proxy is off.
+	layout.GoEnv = append(append([]string(nil), layout.GoEnv...),
+		"GOFLAGS=-mod=mod", "GOWORK=off", "GOTOOLCHAIN=local",
+		"GOPROXY=off", "GONOPROXY=none", "GOSUMDB=off",
+		"GOMODCACHE="+filepath.Join(dir, "modcache"))
+	return layout, nil
 }
 
 // FindRoot walks upward from the current working directory until it finds a
@@ -197,9 +217,13 @@ func (c *Corpus) OnClose(fn func() error) {
 	c.closers = append(c.closers, fn)
 }
 
+func (c *Corpus) scratchDir() (string, error) {
+	return c.scratch.get(func() (string, error) { return os.MkdirTemp("", "snib-") })
+}
+
 // Scratch returns a directory loaders may write to. Close removes it.
 func (c *Corpus) Scratch() string {
-	dir, err := c.scratch.get(func() (string, error) { return os.MkdirTemp("", "snib-") })
+	dir, err := c.scratchDir()
 	if err != nil {
 		panic(abort{fmt.Errorf("create scratch directory: %w", err)})
 	}
@@ -266,6 +290,7 @@ func Part[T any](c *Corpus, name string, load func() (T, error)) T {
 }
 
 type runPartResult struct {
+	targets    map[Identity]TargetFailure
 	value      any
 	unresolved []Finding
 }
@@ -289,10 +314,14 @@ func RunPart[T any](r *Run, name string, load func(*Run) (T, error)) T {
 		return runPartResult{
 			value:      val,
 			unresolved: rec.unresolved,
+			targets:    rec.targets,
 		}, nil
 	})
 	if err != nil {
 		panic(abort{fmt.Errorf("load %s: %w", name, err)})
+	}
+	for _, target := range entry.targets {
+		r.recordTarget(target)
 	}
 	for _, f := range entry.unresolved {
 		r.addUnresolved(f)
