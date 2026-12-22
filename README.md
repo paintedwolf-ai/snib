@@ -103,8 +103,20 @@ Supply a clean slash-separated repository-relative path and a nonempty key.
 The key consumes an exemption just as in `ReportKey`. Use a one-based line
 where the input has lines. Zero asserts that the input has no lines, including
 a missing file. The caller supplies this fact because reporting need not read
-the input. Use `Report` and `Diff` for summaries beside specific findings.
+the input. Use `Report` for summaries beside specific findings.
 A rule reporting only summaries remains uncovered.
+
+## Comparing declared sets
+
+Use `r.Agree(snib.Side{Name: "constants", Items: constants}, snib.Side{Name: "schema", Items: schema})`.
+Build items with `snib.GoItem(key, pos)` or `snib.InputItem(site)`.
+Each side needs a distinct name, unique nonblank keys and valid sites, even
+for keys that agree. An empty side fails unless it states an
+`AllowEmptyReason`. Two empty sides with reasons agree.
+
+Each difference names the missing side and is reported where the item exists.
+The item key is the exemption key. A single exemption for that key covers
+either direction.
 
 ## Packages
 
