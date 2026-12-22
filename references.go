@@ -467,7 +467,7 @@ func (r *Run) Qualified(f *GoFile, expr ast.Expr) (Identity, bool) {
 }
 
 func (r *Run) constantString(f *GoFile, expr ast.Expr) (string, StringStatus) {
-	if value, ok := StringLit(expr); ok {
+	if value, ok := LiteralString(expr); ok {
 		return value, StringConstant
 	}
 
@@ -525,7 +525,7 @@ func (f *GoFile) foldConstString(expr ast.Expr) (string, bool, Resolution) {
 	}
 	switch e := ast.Unparen(expr).(type) {
 	case *ast.BasicLit:
-		if v, ok := StringLit(e); ok {
+		if v, ok := LiteralString(e); ok {
 			return v, true, Resolution{}
 		}
 		return "", false, Resolution{}

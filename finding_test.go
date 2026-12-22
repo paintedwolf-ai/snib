@@ -236,14 +236,7 @@ func TestRunPartRejectsReportingAndExempt(t *testing.T) {
 			name: "ReportAt",
 			call: func(r *Run) {
 				f := r.GoFile("internal/a/a.go")
-				r.ReportAt(f.Syntax().Package, "bad thing")
-			},
-		},
-		{
-			name: "ReportKey",
-			call: func(r *Run) {
-				f := r.GoFile("internal/a/a.go")
-				r.ReportKey("internal/a/a.go:f", f.Syntax().Package, "bad thing")
+				r.ReportAt(f.Syntax().Package, "internal/a/a.go:f", "bad thing")
 			},
 		},
 		{

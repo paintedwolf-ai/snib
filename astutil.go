@@ -83,8 +83,9 @@ func (f *GoFile) Site(pos token.Pos) string {
 	return f.Rel + ":<package>"
 }
 
-// StringLit returns the value of a string literal expression.
-func StringLit(expr ast.Expr) (string, bool) {
+// LiteralString returns the value of a string literal expression.
+// Use Run.StringValue to evaluate constant expressions.
+func LiteralString(expr ast.Expr) (string, bool) {
 	lit, ok := ast.Unparen(expr).(*ast.BasicLit)
 	if !ok || lit.Kind != token.STRING {
 		return "", false

@@ -2,13 +2,14 @@
 
 `snib` is a small Go library for cross-tree repository invariants: table rows evaluated over one fail-closed corpus per test binary.
 
-## Five ways an invariant fails
+## Six ways an invariant fails
 
-1. **Violation.** The check reports one or more violations (`r.Report`, `r.ReportAt`, or `r.ReportKey`) that are not exempted.
+1. **Violation.** The check reports one or more violations (`r.Report`, `r.ReportAt`, or `r.ReportInput`) that are not exempted.
 2. **Unresolved reference.** Resolution cannot establish what a reference refers to from evidence. `Exempt` never hides an unresolved site. A check that reads `TypedPackage.Info` directly gets no such protection.
 3. **Missing anchor.** An anchor declared on the invariant (`File`, `Dir`, `GoPath`, `Package`, `Decl`, `Func`, `Named`, or `AnchorFunc`) cannot be found in the corpus, so renaming what an invariant guards cannot silence it.
 4. **Stale exemption.** A declared `Exemption` is never consumed by `r.Exempt(key)` during evaluation.
 5. **Load error or empty selection.** Reading a file, parsing or type-checking the Go corpus, loading a memoized `Part` or `RunPart`, or selecting files/packages/declarations fails or matches nothing.
+6. **Invalid target.** A query names a missing, indeterminate or promoted target under a main-module Go root. See `Result.TargetFailures`.
 
 ## Resolving references
 
@@ -25,7 +26,7 @@ targets := []snib.Identity{
 }
 for _, f := range r.GoFiles(snib.AnyGo, "internal") {
 	r.RefsTo(f, f.Syntax(), func(ref snib.Reference) {
-		r.ReportKey(f.Site(ref.Pos), ref.Pos, "forbidden %s (%s)", ref.Object, ref.Use)
+		r.ReportAt(ref.Pos, f.Site(ref.Pos), "forbidden %s (%s)", ref.Object, ref.Use)
 	}, targets...)
 }
 ```
@@ -48,7 +49,7 @@ for _, f := range r.GoFiles(snib.AnyGo, "internal") {
 	r.CallsTo(f, f.Syntax(), snib.AcceptUse("only direct reads name a key here"), func(c *ast.CallExpr, id snib.Identity) {
 		key, status := r.StringValue(f, r.Argument(c, 0), snib.AcceptUse("dynamic keys are selected by the caller"))
 		if status == snib.StringConstant && key == "PATH" {
-			r.ReportKey(f.Site(c.Pos()), c.Pos(), "use the resolved path")
+			r.ReportAt(c.Pos(), f.Site(c.Pos()), "use the resolved path")
 		}
 	}, getenv)
 }
@@ -76,7 +77,7 @@ index := snib.RunPart(r, "call-index", func(r *snib.Run) (*myIndex, error) {
 })
 ```
 
-A `RunPart` loader has no rule of its own and may not call `Report`, `ReportAt`, `ReportKey`, or `Exempt`.
+A `RunPart` loader has no rule of its own and may not call `Report`, `ReportAt`, or `Exempt`.
 
 ## Proving a family can fail
 
@@ -88,11 +89,13 @@ package run in a separate process and cannot contribute. A nonempty `-run`,
 `-skip`, `-list` or `-fuzz` filter reports coverage unchecked and preserves
 the test exit status. Run the package without filters in CI.
 
+Use `snibtest.Check(t, corpus, families...)` for the real tree. It validates the family tables and runs each rule as a subtest on the supplied corpus.
+
 In each fixture or matrix row, use `rule := snibtest.Rule(t, family, name)`.
 Evaluate that rule as declared or use `snibtest.Bare(rule)` to remove repository
 exemptions. Pair a passing control with a fixture that asserts `Violates` and
 checks the actual violations with `ExpectSite` or `ExpectSites`. Match file,
-line and key exactly, including an empty key for `ReportAt`. Only a matched
+line and key exactly. Go positions require a nonblank key. Only a matched
 violation site credits the named rule. An outcome count, an unresolved site
 or an invariant taken directly from a slice cannot supply that evidence.
 A misspelled external target can pass shape validation but leaves its rule
@@ -100,7 +103,7 @@ uncovered when no fixture can make it match.
 
 For data, use `r.ReportInput(snib.InputSite{File: "config/list", Line: 2, Key: "beta"}, "invalid entry")`.
 Supply a clean slash-separated repository-relative path and a nonempty key.
-The key consumes an exemption just as in `ReportKey`. Use a one-based line
+The key consumes an exemption just as in `ReportAt`. Use a one-based line
 where the input has lines. Zero asserts that the input has no lines, including
 a missing file. The caller supplies this fact because reporting need not read
 the input. Use `Report` for summaries beside specific findings.

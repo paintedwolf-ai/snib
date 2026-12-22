@@ -10,24 +10,23 @@ func TestInputSites(t *testing.T) {
 	const path = "config/list"
 	c := Fixture(t, snib.Layout{}, "", map[string]string{path: "alpha\nbeta\n", "p.go": "package p"})
 	for _, tc := range []struct {
-		key   string
-		keyed bool
-		want  Outcome
+		key     string
+		outside bool
+		want    Outcome
 	}{
-		{"beta", true, Violates},
-		{"", true, Fails},
-		{"", false, Violates},
+		{"beta", false, Violates},
+		{" ", false, Fails},
+		{"beta", true, Fails},
 	} {
 		res := snib.Evaluate(c, snib.Invariant{
 			Name:    "package",
 			Anchors: []snib.Anchor{snib.GoPath("p.go")},
 			Check: func(r *snib.Run) {
 				pos := r.GoFile("p.go").Syntax().Name.Pos()
-				if tc.keyed {
-					r.ReportKey(tc.key, pos, "invalid package")
-				} else {
-					r.ReportAt(pos, "invalid package")
+				if tc.outside {
+					pos += 1000000
 				}
+				r.ReportAt(pos, tc.key, "invalid package")
 			},
 		})
 		Expect(t, res, tc.want, 1)

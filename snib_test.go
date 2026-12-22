@@ -25,8 +25,8 @@ var probeRule = snib.Invariant{
 	Check: func(r *snib.Run) {
 		for _, f := range r.GoFiles(snib.Production, "internal") {
 			r.Calls(f, f.Syntax(), func(call *ast.CallExpr, id snib.Identity) {
-				if id.Is("os", "Exit") && !snib.Under(f, "internal/door") && !r.Exempt(f.Site(call.Pos())) {
-					r.ReportAt(call.Pos(), "os.Exit outside internal/door")
+				if id.Is("os", "Exit") && !snib.Under(f, "internal/door") {
+					r.ReportAt(call.Pos(), f.Site(call.Pos()), "os.Exit outside internal/door")
 				}
 			})
 		}
@@ -208,7 +208,7 @@ func TestNestedLayoutAndOnClose(t *testing.T) {
 	}
 }
 
-func TestFindingsReportAndReportKey(t *testing.T) {
+func TestFindingsReportAndReportAt(t *testing.T) {
 	t.Parallel()
 
 	corpus := snibtest.Fixture(t, rootLayout, "", probeTree)
@@ -228,28 +228,7 @@ func TestFindingsReportAndReportKey(t *testing.T) {
 		snibtest.ExpectSites(t, res.Violations, []snib.Finding{{File: "", Line: 0, Key: ""}})
 	})
 
-	t.Run("ReportAt records file and line with empty key", func(t *testing.T) {
-		t.Parallel()
-		rule := snib.Invariant{
-			Name:    "report-at",
-			Anchors: []snib.Anchor{snib.Func("internal/app", "main")},
-			Check: func(r *snib.Run) {
-				f := r.GoFile("internal/app/main.go")
-				r.Calls(f, f.Syntax(), func(call *ast.CallExpr, id snib.Identity) {
-					if id.Is("os", "Exit") {
-						r.ReportAt(call.Pos(), "os.Exit call")
-					}
-				})
-			},
-		}
-		res := snib.Evaluate(corpus, rule)
-		snibtest.Expect(t, res, snibtest.Violates, 1)
-		snibtest.ExpectSites(t, res.Violations, []snib.Finding{
-			{File: "internal/app/main.go", Line: 5, Key: ""},
-		})
-	})
-
-	t.Run("ReportKey records key and displays it in Result.String", func(t *testing.T) {
+	t.Run("ReportAt records key and displays it in Result.String", func(t *testing.T) {
 		t.Parallel()
 		rule := snib.Invariant{
 			Name:    "report-key-unexempt",
@@ -258,7 +237,7 @@ func TestFindingsReportAndReportKey(t *testing.T) {
 				f := r.GoFile("internal/app/main.go")
 				r.Calls(f, f.Syntax(), func(call *ast.CallExpr, id snib.Identity) {
 					if id.Is("os", "Exit") {
-						r.ReportKey(f.Site(call.Pos()), call.Pos(), "os.Exit call")
+						r.ReportAt(call.Pos(), f.Site(call.Pos()), "os.Exit call")
 					}
 				})
 			},
@@ -271,7 +250,7 @@ func TestFindingsReportAndReportKey(t *testing.T) {
 		}
 	})
 
-	t.Run("ReportKey with exempted key passes and consumes exemption", func(t *testing.T) {
+	t.Run("ReportAt with exempted key passes and consumes exemption", func(t *testing.T) {
 		t.Parallel()
 		rule := snib.Invariant{
 			Name:    "report-key-exempt",
@@ -281,7 +260,7 @@ func TestFindingsReportAndReportKey(t *testing.T) {
 				f := r.GoFile("internal/app/main.go")
 				r.Calls(f, f.Syntax(), func(call *ast.CallExpr, id snib.Identity) {
 					if id.Is("os", "Exit") {
-						r.ReportKey(f.Site(call.Pos()), call.Pos(), "os.Exit call")
+						r.ReportAt(call.Pos(), f.Site(call.Pos()), "os.Exit call")
 					}
 				})
 			},
@@ -289,7 +268,7 @@ func TestFindingsReportAndReportKey(t *testing.T) {
 		snibtest.Expect(t, snib.Evaluate(corpus, rule), snibtest.Passes, 0)
 	})
 
-	t.Run("ReportKey with unused exemption fails StaleExemption", func(t *testing.T) {
+	t.Run("ReportAt with unused exemption fails StaleExemption", func(t *testing.T) {
 		t.Parallel()
 		rule := snib.Invariant{
 			Name:    "report-key-stale",
@@ -298,27 +277,24 @@ func TestFindingsReportAndReportKey(t *testing.T) {
 			Check: func(r *snib.Run) {
 				f := r.GoFile("internal/app/clean.go")
 				r.Calls(f, f.Syntax(), func(call *ast.CallExpr, id snib.Identity) {
-					r.ReportKey(f.Site(call.Pos()), call.Pos(), "unexpected call")
+					r.ReportAt(call.Pos(), f.Site(call.Pos()), "unexpected call")
 				})
 			},
 		}
 		snibtest.Expect(t, snib.Evaluate(corpus, rule), snibtest.StaleExemption, 0)
 	})
 
-	t.Run("ReportKey with NoPos records key without file or line", func(t *testing.T) {
+	t.Run("ReportAt rejects NoPos", func(t *testing.T) {
 		t.Parallel()
 		rule := snib.Invariant{
 			Name:    "report-key-nopos",
 			Anchors: []snib.Anchor{snib.Package("internal/app")},
 			Check: func(r *snib.Run) {
-				r.ReportKey("custom-key", token.NoPos, "missing item")
+				r.ReportAt(token.NoPos, "custom-key", "missing item")
 			},
 		}
 		res := snib.Evaluate(corpus, rule)
-		snibtest.Expect(t, res, snibtest.Violates, 1)
-		snibtest.ExpectSites(t, res.Violations, []snib.Finding{
-			{File: "", Line: 0, Key: "custom-key"},
-		})
+		snibtest.Expect(t, res, snibtest.Fails, 1)
 	})
 }
 
@@ -332,7 +308,7 @@ func TestReformatMovesLineOnly(t *testing.T) {
 			f := r.GoFile("internal/app/main.go")
 			r.Calls(f, f.Syntax(), func(call *ast.CallExpr, id snib.Identity) {
 				if id.Is("os", "Exit") {
-					r.ReportKey(f.Site(call.Pos()), call.Pos(), "os.Exit call")
+					r.ReportAt(call.Pos(), f.Site(call.Pos()), "os.Exit call")
 				}
 			})
 		},

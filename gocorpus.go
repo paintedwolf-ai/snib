@@ -447,7 +447,7 @@ func extractDecls(file *ast.File) []indexedDecl {
 						var constStr string
 						var hasConstStr bool
 						if i < len(s.Values) {
-							constStr, hasConstStr = StringLit(s.Values[i])
+							constStr, hasConstStr = LiteralString(s.Values[i])
 						}
 						out = append(out, indexedDecl{
 							name:        name.Name,

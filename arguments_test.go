@@ -68,7 +68,7 @@ func check(runtime string) {
 								key, status := r.StringValue(f, r.Argument(c, 0), dynamic)
 								got = append(got, answer{key, status})
 								if status == snib.StringConstant && (key == "PATH" || strict && key != "HOME") {
-									r.ReportKey(f.Site(c.Pos()), c.Pos(), "forbidden key")
+									r.ReportAt(c.Pos(), f.Site(c.Pos()), "forbidden key")
 								}
 							}, snib.Identity{Pkg: "os", Name: "Getenv"})
 						}

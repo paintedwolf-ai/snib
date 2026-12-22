@@ -27,7 +27,7 @@ func (p UsePolicy) validate(r *Run) {
 
 func (p UsePolicy) apply(r *Run, f *GoFile, pos token.Pos) {
 	if p.report {
-		r.ReportKey(f.Site(pos), pos, "%s", p.text)
+		r.ReportAt(pos, f.Site(pos), "%s", p.text)
 	}
 }
 
