@@ -1,0 +1,14 @@
+{
+  "findings": [
+    {
+      "kind": "violation",
+      "rule": "yaml-surrogate-adjacent-site",
+      "call": "vals",
+      "finding": "only_in_declared",
+      "key": "next",
+      "file": "data.yaml",
+      "line": 1,
+      "column": 24
+    }
+  ]
+}

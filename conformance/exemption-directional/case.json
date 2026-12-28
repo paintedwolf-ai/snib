@@ -1,0 +1,38 @@
+{
+  "name": "exemption-directional",
+  "claim": "An exemption for only_in_declared does not hide only_in_registered and goes stale.",
+  "anchors": [
+    "declared.yaml",
+    "registered.json"
+  ],
+  "exempt": [
+    {
+      "call": "menu",
+      "finding": "only_in_declared",
+      "key": "legacy",
+      "reason": "wrong direction"
+    }
+  ],
+  "check": {
+    "kind": "exact_coverage",
+    "call": "menu",
+    "sides": [
+      {
+        "name": "declared",
+        "query": {
+          "kind": "data_values",
+          "file": "declared.yaml",
+          "path": "vals[*]"
+        }
+      },
+      {
+        "name": "registered",
+        "query": {
+          "kind": "data_values",
+          "file": "registered.json",
+          "path": "vals[*]"
+        }
+      }
+    ]
+  }
+}

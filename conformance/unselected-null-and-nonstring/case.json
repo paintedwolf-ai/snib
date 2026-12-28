@@ -1,0 +1,30 @@
+{
+  "name": "unselected-null-and-nonstring",
+  "claim": "Null and non-string values in unselected branches do not fail.",
+  "anchors": [
+    "data.yaml",
+    "data.json"
+  ],
+  "check": {
+    "kind": "exact_coverage",
+    "call": "vals",
+    "sides": [
+      {
+        "name": "yaml",
+        "query": {
+          "kind": "data_values",
+          "file": "data.yaml",
+          "path": "vals[*]"
+        }
+      },
+      {
+        "name": "json",
+        "query": {
+          "kind": "data_values",
+          "file": "data.json",
+          "path": "vals[*]"
+        }
+      }
+    ]
+  }
+}

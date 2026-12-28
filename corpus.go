@@ -421,20 +421,33 @@ func RunPart[T any](r *Run, name string, load func(*Run) (T, error)) T {
 	return entry.value.(T)
 }
 
-// readFile returns a repository file's bytes, once per process.
-func (c *Corpus) readFile(rel string) ([]byte, error) {
+// ReadFile returns the cached raw bytes of a repository-relative file.
+// Missing, empty, and unreadable files are cached distinctly so anchors,
+// Corpus.Bytes/Text, and subpackages such as snib/data always observe a single
+// consistent snapshot per Corpus.
+func (c *Corpus) ReadFile(rel string) ([]byte, error) {
 	rel = cleanRel(rel)
 	raw, _ := c.texts.LoadOrStore(rel, &onceValue[[]byte]{})
-	return raw.(*onceValue[[]byte]).get(func() ([]byte, error) {
-		data, err := os.ReadFile(c.Path(rel))
-		if err != nil {
-			return nil, err
-		}
-		if len(bytes.TrimSpace(data)) == 0 {
-			return nil, fmt.Errorf("%s is empty", rel)
-		}
-		return data, nil
+	data, err := raw.(*onceValue[[]byte]).get(func() ([]byte, error) {
+		return os.ReadFile(c.Path(rel))
 	})
+	if err != nil {
+		return nil, err
+	}
+	return append([]byte(nil), data...), nil
+}
+
+// readFile returns a non-empty repository file's bytes from the corpus snapshot.
+func (c *Corpus) readFile(rel string) ([]byte, error) {
+	rel = cleanRel(rel)
+	data, err := c.ReadFile(rel)
+	if err != nil {
+		return nil, err
+	}
+	if len(bytes.TrimSpace(data)) == 0 {
+		return nil, fmt.Errorf("%s is empty", rel)
+	}
+	return data, nil
 }
 
 // Bytes returns a repository file; a missing or empty file ends the check.

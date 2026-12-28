@@ -1,0 +1,30 @@
+{
+  "name": "check-equivalent-sets",
+  "claim": "EquivalentSets ignores repetition and reports only_in_left and only_in_right at first occurrence.",
+  "anchors": [
+    "left.yaml",
+    "right.json"
+  ],
+  "check": {
+    "kind": "equivalent_sets",
+    "call": "eq",
+    "sides": [
+      {
+        "name": "left",
+        "query": {
+          "kind": "data_values",
+          "file": "left.yaml",
+          "path": "vals[*]"
+        }
+      },
+      {
+        "name": "right",
+        "query": {
+          "kind": "data_values",
+          "file": "right.json",
+          "path": "vals[*]"
+        }
+      }
+    ]
+  }
+}

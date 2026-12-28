@@ -1,0 +1,14 @@
+{
+  "findings": [
+    {
+      "kind": "error",
+      "rule": "wrong-type-wildcard-on-scalar",
+      "call": "",
+      "finding": "",
+      "key": "",
+      "file": "data.json",
+      "line": 2,
+      "column": 10
+    }
+  ]
+}

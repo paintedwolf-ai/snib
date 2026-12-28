@@ -1,0 +1,14 @@
+{
+  "findings": [
+    {
+      "kind": "error",
+      "rule": "json-strict-trailing",
+      "call": "",
+      "finding": "",
+      "key": "",
+      "file": "data.json",
+      "line": 4,
+      "column": 1
+    }
+  ]
+}

@@ -1,0 +1,21 @@
+{
+  "findings": [
+    {
+      "kind": "violation",
+      "rule": "tabs-repeated",
+      "call": "menu",
+      "finding": "duplicate_in_registered",
+      "key": "editor",
+      "file": "menu.json",
+      "line": 5,
+      "column": 5,
+      "evidence": [
+        {
+          "file": "menu.json",
+          "line": 4,
+          "column": 5
+        }
+      ]
+    }
+  ]
+}

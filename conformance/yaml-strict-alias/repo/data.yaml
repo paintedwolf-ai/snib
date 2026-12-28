@@ -1,0 +1,5 @@
+vals:
+  - a
+other:
+  a: &ref hello
+  b: *ref

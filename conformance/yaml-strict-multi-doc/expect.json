@@ -1,0 +1,14 @@
+{
+  "findings": [
+    {
+      "kind": "error",
+      "rule": "yaml-strict-multi-doc",
+      "call": "",
+      "finding": "",
+      "key": "",
+      "file": "data.yaml",
+      "line": 0,
+      "column": 0
+    }
+  ]
+}

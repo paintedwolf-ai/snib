@@ -1,0 +1,30 @@
+{
+  "name": "order-multiple-violations",
+  "claim": "Multiple violations sort deterministically by file, line, column, finding, and key.",
+  "anchors": [
+    "declared.yaml",
+    "registered.json"
+  ],
+  "check": {
+    "kind": "exact_coverage",
+    "call": "menu",
+    "sides": [
+      {
+        "name": "tabs",
+        "query": {
+          "kind": "data_values",
+          "file": "declared.yaml",
+          "path": "tabs[*]"
+        }
+      },
+      {
+        "name": "menu",
+        "query": {
+          "kind": "data_values",
+          "file": "registered.json",
+          "path": "ids[*]"
+        }
+      }
+    ]
+  }
+}

@@ -1,0 +1,30 @@
+{
+  "name": "yaml-single-quoted-distinct-from-placeholder",
+  "claim": "Single-quoted '\\uD800' and '\\u005F' remain distinct keys.",
+  "anchors": [
+    "data.yaml",
+    "ref.json"
+  ],
+  "check": {
+    "kind": "exact_coverage",
+    "call": "vals",
+    "sides": [
+      {
+        "name": "yaml",
+        "query": {
+          "kind": "data_values",
+          "file": "data.yaml",
+          "path": "vals[*]"
+        }
+      },
+      {
+        "name": "json",
+        "query": {
+          "kind": "data_values",
+          "file": "ref.json",
+          "path": "vals[*]"
+        }
+      }
+    ]
+  }
+}

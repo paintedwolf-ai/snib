@@ -1,0 +1,4 @@
+{
+  "vals": ["ok"],
+  "ignored": { "port": 8080, "flag": false, "empty": null }
+}

@@ -1,0 +1,34 @@
+{
+  "findings": [
+    {
+      "kind": "violation",
+      "rule": "sites-multibyte-utf8",
+      "call": "vals",
+      "finding": "only_in_registered",
+      "key": "😀",
+      "file": "data.json",
+      "line": 2,
+      "column": 14
+    },
+    {
+      "kind": "violation",
+      "rule": "sites-multibyte-utf8",
+      "call": "vals",
+      "finding": "only_in_registered",
+      "key": "中",
+      "file": "data.json",
+      "line": 2,
+      "column": 28
+    },
+    {
+      "kind": "violation",
+      "rule": "sites-multibyte-utf8",
+      "call": "vals",
+      "finding": "only_in_declared",
+      "key": "alpha",
+      "file": "data.yaml",
+      "line": 2,
+      "column": 10
+    }
+  ]
+}

@@ -1,0 +1,14 @@
+{
+  "findings": [
+    {
+      "kind": "error",
+      "rule": "text-unpaired-surrogate-json",
+      "call": "",
+      "finding": "",
+      "key": "",
+      "file": "data.json",
+      "line": 2,
+      "column": 12
+    }
+  ]
+}

@@ -1,0 +1,30 @@
+{
+  "name": "wrong-type-seq-on-map",
+  "claim": "Path segment applied to wrong node type is an error at that node.",
+  "anchors": [
+    "data.json",
+    "ref.json"
+  ],
+  "check": {
+    "kind": "exact_coverage",
+    "call": "check",
+    "sides": [
+      {
+        "name": "data",
+        "query": {
+          "kind": "data_values",
+          "file": "data.json",
+          "path": "obj[*]"
+        }
+      },
+      {
+        "name": "ref",
+        "query": {
+          "kind": "data_values",
+          "file": "ref.json",
+          "path": "ids[*]"
+        }
+      }
+    ]
+  }
+}

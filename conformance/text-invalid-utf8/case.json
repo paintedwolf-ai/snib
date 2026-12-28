@@ -1,0 +1,30 @@
+{
+  "name": "text-invalid-utf8",
+  "claim": "An invalid UTF-8 byte is an error and never equals U+FFFD.",
+  "anchors": [
+    "data.yaml",
+    "ref.yaml"
+  ],
+  "check": {
+    "kind": "exact_coverage",
+    "call": "vals",
+    "sides": [
+      {
+        "name": "data",
+        "query": {
+          "kind": "data_values",
+          "file": "data.yaml",
+          "path": "vals[*]"
+        }
+      },
+      {
+        "name": "ref",
+        "query": {
+          "kind": "data_values",
+          "file": "ref.yaml",
+          "path": "vals[*]"
+        }
+      }
+    ]
+  }
+}

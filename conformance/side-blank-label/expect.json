@@ -1,0 +1,14 @@
+{
+  "findings": [
+    {
+      "kind": "error",
+      "rule": "side-blank-label",
+      "call": "vals",
+      "finding": "",
+      "key": "",
+      "file": "",
+      "line": 0,
+      "column": 0
+    }
+  ]
+}

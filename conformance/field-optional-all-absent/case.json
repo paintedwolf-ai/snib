@@ -1,0 +1,30 @@
+{
+  "name": "field-optional-all-absent",
+  "claim": "Optional field absent on every branch is an error.",
+  "anchors": [
+    "data.yaml",
+    "ref.json"
+  ],
+  "check": {
+    "kind": "exact_coverage",
+    "call": "tags",
+    "sides": [
+      {
+        "name": "data",
+        "query": {
+          "kind": "data_values",
+          "file": "data.yaml",
+          "path": "items[*].tag?"
+        }
+      },
+      {
+        "name": "ref",
+        "query": {
+          "kind": "data_values",
+          "file": "ref.json",
+          "path": "tags[*]"
+        }
+      }
+    ]
+  }
+}

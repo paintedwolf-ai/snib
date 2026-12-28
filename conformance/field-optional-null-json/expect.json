@@ -1,0 +1,14 @@
+{
+  "findings": [
+    {
+      "kind": "error",
+      "rule": "field-optional-null-json",
+      "call": "",
+      "finding": "",
+      "key": "",
+      "file": "data.json",
+      "line": 3,
+      "column": 25
+    }
+  ]
+}

@@ -1,0 +1,24 @@
+{
+  "findings": [
+    {
+      "kind": "stale_exemption",
+      "rule": "exemption-directional",
+      "call": "menu",
+      "finding": "only_in_declared",
+      "key": "legacy",
+      "file": "",
+      "line": 0,
+      "column": 0
+    },
+    {
+      "kind": "violation",
+      "rule": "exemption-directional",
+      "call": "menu",
+      "finding": "only_in_registered",
+      "key": "legacy",
+      "file": "registered.json",
+      "line": 4,
+      "column": 5
+    }
+  ]
+}

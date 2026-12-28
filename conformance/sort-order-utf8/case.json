@@ -1,0 +1,44 @@
+{
+  "name": "sort-order-utf8",
+  "claim": "Findings sort keys in UTF-8 byte order (U+E000 before U+1F600).",
+  "anchors": [
+    "a.json",
+    "b.json"
+  ],
+  "exempt": [
+    {
+      "call": "vals",
+      "finding": "only_in_declared",
+      "key": "😀",
+      "reason": "unused high codepoint"
+    },
+    {
+      "call": "vals",
+      "finding": "only_in_declared",
+      "key": "",
+      "reason": "unused bmp private use"
+    }
+  ],
+  "check": {
+    "kind": "exact_coverage",
+    "call": "vals",
+    "sides": [
+      {
+        "name": "a",
+        "query": {
+          "kind": "data_values",
+          "file": "a.json",
+          "path": "vals[*]"
+        }
+      },
+      {
+        "name": "b",
+        "query": {
+          "kind": "data_values",
+          "file": "b.json",
+          "path": "vals[*]"
+        }
+      }
+    ]
+  }
+}

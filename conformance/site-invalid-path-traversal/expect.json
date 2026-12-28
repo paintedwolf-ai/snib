@@ -1,0 +1,14 @@
+{
+  "findings": [
+    {
+      "kind": "error",
+      "rule": "site-invalid-path-traversal",
+      "call": "items",
+      "finding": "",
+      "key": "",
+      "file": "",
+      "line": 0,
+      "column": 0
+    }
+  ]
+}

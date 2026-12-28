@@ -2,6 +2,7 @@ export { expectViolation, enrolled, fixture } from "./fixtures.js";
 export { formatFinding, formatResult, SnibAssertionError, sortFindings } from "./findings.js";
 export { invariant, open } from "./session.js";
 export type {
+  DataEvidence,
   Exemption,
   ExpectViolationSpec,
   Finding,

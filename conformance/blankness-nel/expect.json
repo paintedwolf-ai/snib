@@ -1,0 +1,14 @@
+{
+  "findings": [
+    {
+      "kind": "error",
+      "rule": "blankness-nel",
+      "call": "vals",
+      "finding": "",
+      "key": "",
+      "file": "data.json",
+      "line": 2,
+      "column": 12
+    }
+  ]
+}

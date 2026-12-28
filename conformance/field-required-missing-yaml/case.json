@@ -1,0 +1,30 @@
+{
+  "name": "field-required-missing-yaml",
+  "claim": "Missing required field reports missing_anchor at parent mapping.",
+  "anchors": [
+    "data.yaml",
+    "ref.json"
+  ],
+  "check": {
+    "kind": "exact_coverage",
+    "call": "names",
+    "sides": [
+      {
+        "name": "data",
+        "query": {
+          "kind": "data_values",
+          "file": "data.yaml",
+          "path": "items[*].name"
+        }
+      },
+      {
+        "name": "ref",
+        "query": {
+          "kind": "data_values",
+          "file": "ref.json",
+          "path": "names[*]"
+        }
+      }
+    ]
+  }
+}

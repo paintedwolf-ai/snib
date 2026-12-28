@@ -70,8 +70,14 @@ export interface TsEvidence {
   objectKeys(file: string, symbol: string): readonly Item[];
 }
 
+export interface DataEvidence {
+  values(file: string, path: string | readonly string[]): PromiseLike<readonly Item[]>;
+  keys(file: string, path: string | readonly string[]): PromiseLike<readonly Item[]>;
+}
+
 export interface Run {
   readonly ts: TsEvidence;
+  readonly data: DataEvidence;
   readonly program: ts.Program;
   readonly checker: ts.TypeChecker;
   path(file: string): string;

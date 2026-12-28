@@ -1,0 +1,21 @@
+{
+  "findings": [
+    {
+      "kind": "violation",
+      "rule": "check-unique",
+      "call": "uniq",
+      "finding": "duplicate",
+      "key": "a",
+      "file": "members.yaml",
+      "line": 4,
+      "column": 5,
+      "evidence": [
+        {
+          "file": "members.yaml",
+          "line": 2,
+          "column": 5
+        }
+      ]
+    }
+  ]
+}

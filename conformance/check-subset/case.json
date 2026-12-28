@@ -1,0 +1,30 @@
+{
+  "name": "check-subset",
+  "claim": "Subset reports not_allowed for members outside allowed.",
+  "anchors": [
+    "members.yaml",
+    "allowed.json"
+  ],
+  "check": {
+    "kind": "subset",
+    "call": "sub",
+    "sides": [
+      {
+        "name": "members",
+        "query": {
+          "kind": "data_values",
+          "file": "members.yaml",
+          "path": "vals[*]"
+        }
+      },
+      {
+        "name": "allowed",
+        "query": {
+          "kind": "data_values",
+          "file": "allowed.json",
+          "path": "vals[*]"
+        }
+      }
+    ]
+  }
+}

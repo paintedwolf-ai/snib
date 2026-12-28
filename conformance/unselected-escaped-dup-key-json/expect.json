@@ -1,0 +1,14 @@
+{
+  "findings": [
+    {
+      "kind": "error",
+      "rule": "unselected-escaped-dup-key-json",
+      "call": "",
+      "finding": "",
+      "key": "",
+      "file": "data.json",
+      "line": 5,
+      "column": 5
+    }
+  ]
+}
