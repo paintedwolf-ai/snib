@@ -1,0 +1,32 @@
+{
+  "name": "yaml-flow-seq-ambiguous-colon",
+  "claim": "Ambiguous flow sequence plain scalar ending with ':' before ']' is rejected.",
+  "anchors": [
+    "data.yaml"
+  ],
+  "check": {
+    "kind": "subset",
+    "call": "vals",
+    "sides": [
+      {
+        "name": "actual",
+        "query": {
+          "kind": "data_values",
+          "file": "data.yaml",
+          "path": "vals[*]"
+        }
+      },
+      {
+        "name": "allowed",
+        "items": [
+          {
+            "key": "x",
+            "file": "expected.txt",
+            "line": 1,
+            "column": 1
+          }
+        ]
+      }
+    ]
+  }
+}

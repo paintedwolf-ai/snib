@@ -1,0 +1,14 @@
+{
+  "findings": [
+    {
+      "kind": "error",
+      "rule": "yaml-flow-map-ambiguous-colon",
+      "call": "",
+      "finding": "",
+      "key": "",
+      "file": "data.yaml",
+      "line": 1,
+      "column": 5
+    }
+  ]
+}

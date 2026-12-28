@@ -1,0 +1,32 @@
+{
+  "name": "yaml-utf8-bom",
+  "claim": "Leading UTF-8 BOM in YAML is rejected at 1:1 matching JSON.",
+  "anchors": [
+    "data.yaml"
+  ],
+  "check": {
+    "kind": "subset",
+    "call": "vals",
+    "sides": [
+      {
+        "name": "actual",
+        "query": {
+          "kind": "data_values",
+          "file": "data.yaml",
+          "path": "[*]"
+        }
+      },
+      {
+        "name": "allowed",
+        "items": [
+          {
+            "key": "x",
+            "file": "expected.txt",
+            "line": 1,
+            "column": 1
+          }
+        ]
+      }
+    ]
+  }
+}

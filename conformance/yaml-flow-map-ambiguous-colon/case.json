@@ -1,0 +1,32 @@
+{
+  "name": "yaml-flow-map-ambiguous-colon",
+  "claim": "Ambiguous flow mapping plain key ending with ':' before ',' is rejected.",
+  "anchors": [
+    "data.yaml"
+  ],
+  "check": {
+    "kind": "subset",
+    "call": "vals",
+    "sides": [
+      {
+        "name": "actual",
+        "query": {
+          "kind": "data_keys",
+          "file": "data.yaml",
+          "path": "m"
+        }
+      },
+      {
+        "name": "allowed",
+        "items": [
+          {
+            "key": "x",
+            "file": "expected.txt",
+            "line": 1,
+            "column": 1
+          }
+        ]
+      }
+    ]
+  }
+}

@@ -303,47 +303,71 @@ function isValidYamlPlainString(raw: string): boolean {
   return !RESERVED_YAML_PLAIN.has(raw.toLowerCase());
 }
 
-function checkYamlDoubleQuotedSurrogates(rawToken: string): string | null {
+function checkYamlDoubleQuotedEscapes(
+  rawToken: string,
+): { message: string; offsetDelta: number } | null {
   if (rawToken.length < 2 || rawToken[0] !== '"') return null;
   for (let i = 1; i < rawToken.length; i++) {
     const ch = rawToken[i]!;
     if (ch === '"') return null;
     if (ch !== "\\") continue;
+    const escStart = i;
     i++;
     if (i >= rawToken.length) return null;
     const esc = rawToken[i]!;
+    if (esc === "/" || esc === "'") {
+      return {
+        message: `escape sequence \\${esc} is not allowed in YAML`,
+        offsetDelta: escStart,
+      };
+    }
     if (esc === "u") {
       const hex = rawToken.slice(i + 1, i + 5);
       if (hex.length < 4 || !/^[0-9A-Fa-f]{4}$/.test(hex)) {
-        return "invalid unicode escape in YAML string";
+        return { message: "invalid unicode escape in YAML string", offsetDelta: 0 };
       }
       const code = Number.parseInt(hex, 16);
       i += 4;
       if (code >= 0xd800 && code <= 0xdbff) {
         if (rawToken[i + 1] !== "\\" || rawToken[i + 2] !== "u") {
-          return `unpaired high surrogate escape \\u${hex.toUpperCase()}`;
+          return {
+            message: `unpaired high surrogate escape \\u${hex.toUpperCase()}`,
+            offsetDelta: 0,
+          };
         }
         const lowHex = rawToken.slice(i + 3, i + 7);
         if (lowHex.length < 4 || !/^[0-9A-Fa-f]{4}$/.test(lowHex)) {
-          return `unpaired high surrogate escape \\u${hex.toUpperCase()}`;
+          return {
+            message: `unpaired high surrogate escape \\u${hex.toUpperCase()}`,
+            offsetDelta: 0,
+          };
         }
         const low = Number.parseInt(lowHex, 16);
         if (low < 0xdc00 || low > 0xdfff) {
-          return `unpaired high surrogate escape \\u${hex.toUpperCase()}`;
+          return {
+            message: `unpaired high surrogate escape \\u${hex.toUpperCase()}`,
+            offsetDelta: 0,
+          };
         }
         i += 6;
       } else if (code >= 0xdc00 && code <= 0xdfff) {
-        return `unpaired low surrogate escape \\u${hex.toUpperCase()}`;
+        return {
+          message: `unpaired low surrogate escape \\u${hex.toUpperCase()}`,
+          offsetDelta: 0,
+        };
       }
     } else if (esc === "U") {
       const hex = rawToken.slice(i + 1, i + 9);
       if (hex.length < 8 || !/^[0-9A-Fa-f]{8}$/.test(hex)) {
-        return "invalid unicode escape in YAML string";
+        return { message: "invalid unicode escape in YAML string", offsetDelta: 0 };
       }
       const code = Number.parseInt(hex, 16);
       i += 8;
       if (code >= 0xd800 && code <= 0xdfff) {
-        return `surrogate code point escape \\U${hex.toUpperCase()}`;
+        return {
+          message: `surrogate code point escape \\U${hex.toUpperCase()}`,
+          offsetDelta: 0,
+        };
       }
     }
   }
@@ -352,7 +376,7 @@ function checkYamlDoubleQuotedSurrogates(rawToken: string): string | null {
 
 function findPropTokenOffset(
   propTokens: readonly CstToken[] | undefined,
-  kind: "anchor" | "tag",
+  kind: "anchor" | "tag" | "map-value-ind",
 ): number | undefined {
   if (!propTokens) return undefined;
   for (const tok of propTokens) {
@@ -363,22 +387,105 @@ function findPropTokenOffset(
   return undefined;
 }
 
-function findLoneCrOffset(text: string): number {
-  for (let i = 0; i < text.length; i++) {
-    if (text.charCodeAt(i) === 0x0d && text.charCodeAt(i + 1) !== 0x0a) {
-      return i;
-    }
-  }
-  return -1;
+function formatCodePoint(cp: number): string {
+  return `U+${cp.toString(16).toUpperCase().padStart(4, "0")}`;
 }
 
+/**
+ * Validates raw YAML text against snib's portable YAML subset before parsing:
+ *  - Rejects leading UTF-8 BOM (U+FEFF) at 1:1 (matching JSON).
+ *  - Rejects standalone CR (\r not followed by \n) and raw Unicode line
+ *    separators U+0085 (NEL), U+2028 (LS), and U+2029 (PS) at their exact
+ *    1-based (line, byteCol); escaped forms inside quoted strings are preserved.
+ *  - Rejects raw C0 control characters (0x00-0x08, 0x0B, 0x0C, 0x0E-0x1F),
+ *    DEL (0x7F), and raw C1 control characters (U+0080-U+009F) at their exact
+ *    1-based (line, byteCol); escaped forms are preserved.
+ *  - Rejects YAML directives (%YAML, %TAG, or unknown %... directives in the
+ *    document prolog) at (line, 1).
+ */
+function checkPortableYamlPrologAndChars(file: string, text: string, li: TextLineIndex): void {
+  if (text.length > 0 && text.charCodeAt(0) === 0xfeff) {
+    throw new DataSiteError(file, 1, 1, "UTF-8 BOM is not allowed in YAML");
+  }
+
+  for (let i = 0; i < text.length; i++) {
+    const ch = text.charCodeAt(i);
+    if (ch === 0x0d) {
+      if (text.charCodeAt(i + 1) !== 0x0a) {
+        const { line, col } = li.offsetToLineCol(i);
+        throw new DataSiteError(file, line, col, "standalone CR line break is not allowed in YAML");
+      }
+      continue;
+    }
+    if (ch === 0x0085 || ch === 0x2028 || ch === 0x2029) {
+      const { line, col } = li.offsetToLineCol(i);
+      throw new DataSiteError(
+        file,
+        line,
+        col,
+        `raw Unicode line separator ${formatCodePoint(ch)} is not allowed in YAML`,
+      );
+    }
+    if (
+      (ch < 0x20 && ch !== 0x09 && ch !== 0x0a) ||
+      ch === 0x7f ||
+      (ch >= 0x80 && ch <= 0x9f)
+    ) {
+      const { line, col } = li.offsetToLineCol(i);
+      throw new DataSiteError(
+        file,
+        line,
+        col,
+        `raw control character ${formatCodePoint(ch)} is not allowed in YAML`,
+      );
+    }
+  }
+
+  // Reject any YAML directives (%YAML, %TAG, %...) in the document prolog.
+  let lineNo = 1;
+  for (let i = 0; i < text.length; ) {
+    let lineEnd = text.indexOf("\n", i);
+    if (lineEnd === -1) lineEnd = text.length;
+    let line = text.slice(i, lineEnd);
+    if (line.endsWith("\r")) line = line.slice(0, -1);
+    if (line.startsWith("%")) {
+      throw new DataSiteError(file, lineNo, 1, "YAML directives are not allowed");
+    }
+    let j = 0;
+    while (j < line.length && (line[j] === " " || line[j] === "\t")) j++;
+    if (j < line.length && line[j] !== "#") {
+      break;
+    }
+    if (lineEnd >= text.length) break;
+    i = lineEnd + 1;
+    lineNo++;
+  }
+}
+
+/**
+ * Parses a single YAML document within snib's portable YAML subset.
+ *
+ * Portable YAML subset refusals (enforced identically in Go and TypeScript):
+ *  - Leading UTF-8 BOM, standalone CR, raw Unicode line separators
+ *    (U+0085, U+2028, U+2029), raw C0/DEL/C1 control characters, and YAML
+ *    directives in the document prolog (see checkPortableYamlPrologAndChars).
+ *  - Parser warnings (doc.warnings) are treated as errors.
+ *  - Ambiguous flow plain scalars ending with ':' before ',', ']', or '}'
+ *    (e.g. {a:, b: x} or [a:]) are rejected; spaced forms like {a: , b: x}
+ *    are accepted.
+ *  - Non-portable double-quoted escapes \/ and \' are rejected at the escape's
+ *    1-based (line, byteCol).
+ *  - Multiple documents, aliases, anchors, explicit or bare '!' tags, merge
+ *    keys, duplicate keys, non-scalar mapping keys, and unpaired UTF-16
+ *    surrogate escapes are rejected.
+ *
+ * Known limit: error sites for malformed YAML syntax can differ between Go
+ * (yaml.v3 does not report column numbers and may omit line numbers) and
+ * TypeScript (yaml).
+ */
 function parseStrictYaml(file: string, text: string): DataNode {
   const li = new TextLineIndex(text);
-  const loneCrOff = findLoneCrOffset(text);
-  if (loneCrOff !== -1) {
-    const { line, col } = li.offsetToLineCol(loneCrOff);
-    throw new DataSiteError(file, line, col, "standalone CR line break is not allowed in YAML");
-  }
+  checkPortableYamlPrologAndChars(file, text, li);
 
   const docs = parseAllDocuments(text, {
     strict: true,
@@ -405,13 +512,22 @@ function parseStrictYaml(file: string, text: string): DataNode {
     throw new DataSiteError(file, 0, 0, `invalid YAML: ${err.message}`);
   }
 
+  if (doc.warnings.length > 0) {
+    const warn = doc.warnings[0]!;
+    if (warn.pos && warn.pos.length > 0) {
+      const { line, col } = li.offsetToLineCol(warn.pos[0]!);
+      throw new DataSiteError(file, line, col, `invalid YAML: ${warn.message}`);
+    }
+    throw new DataSiteError(file, 0, 0, `invalid YAML: ${warn.message}`);
+  }
+
   if (!doc.contents || !isNode(doc.contents)) {
     throw new DataSiteError(file, 0, 0, "empty YAML document");
   }
 
   checkNoYamlAliases(file, li, doc.contents);
   const docSrc = (doc as { srcToken?: CstToken }).srcToken;
-  return convertYamlNode(file, text, li, doc.contents, docSrc?.start);
+  return convertYamlNode(file, text, li, doc.contents, docSrc?.start, false);
 }
 
 function checkNoYamlAliases(file: string, li: TextLineIndex, node: Node): void {
@@ -440,6 +556,7 @@ function convertYamlNode(
   li: TextLineIndex,
   node: Node,
   propTokens: readonly CstToken[] | undefined,
+  inFlow: boolean,
 ): DataNode {
   const startOff = node.range ? node.range[0] : 0;
   const { line, col } = li.offsetToLineCol(startOff);
@@ -449,20 +566,26 @@ function convertYamlNode(
   }
 
   const maybeAnchor = (node as { anchor?: string }).anchor;
-  if (maybeAnchor !== undefined && maybeAnchor !== "") {
-    const anchorOff = findPropTokenOffset(propTokens, "anchor") ?? startOff;
-    const pos = li.offsetToLineCol(anchorOff);
-    throw new DataSiteError(file, pos.line, pos.col, "YAML anchors are not allowed");
-  }
-
+  const hasAnchor = maybeAnchor !== undefined && maybeAnchor !== "";
   const maybeTag = (node as { tag?: string }).tag;
-  if (maybeTag !== undefined && maybeTag !== "") {
-    const tagOff = findPropTokenOffset(propTokens, "tag") ?? startOff;
+  const hasTag = maybeTag !== undefined && maybeTag !== "";
+  if (hasAnchor || hasTag) {
+    const anchorOff = hasAnchor ? (findPropTokenOffset(propTokens, "anchor") ?? startOff) : Infinity;
+    const tagOff = hasTag ? (findPropTokenOffset(propTokens, "tag") ?? startOff) : Infinity;
+    if (tagOff < anchorOff) {
+      const pos = li.offsetToLineCol(tagOff);
+      throw new DataSiteError(file, pos.line, pos.col, "YAML explicit tags are not allowed");
+    }
+    if (hasAnchor) {
+      const pos = li.offsetToLineCol(anchorOff);
+      throw new DataSiteError(file, pos.line, pos.col, "YAML anchors are not allowed");
+    }
     const pos = li.offsetToLineCol(tagOff);
     throw new DataSiteError(file, pos.line, pos.col, "YAML explicit tags are not allowed");
   }
 
   if (isMap(node)) {
+    const nodeFlow = inFlow || Boolean((node as { flow?: boolean }).flow);
     const entries: DataMapEntry[] = [];
     const seen = new Set<string>();
     for (const item of node.items) {
@@ -472,13 +595,25 @@ function convertYamlNode(
       const pairSrc = (item as { srcToken?: CstToken }).srcToken;
       const kOff = item.key.range ? item.key.range[0] : startOff;
       const kPos = li.offsetToLineCol(kOff);
-      if (isScalar(item.key) && item.key.type === "PLAIN") {
+      const colonOff = findPropTokenOffset(pairSrc?.sep, "map-value-ind");
+      if (isScalar(item.key) && (item.key.type === "PLAIN" || item.key.type === undefined)) {
         const rawKey = item.key.source ?? String(item.key.value ?? "");
         if (rawKey === "<<") {
           throw new DataSiteError(file, kPos.line, kPos.col, "YAML merge keys are not allowed");
         }
+        if (nodeFlow && colonOff !== undefined) {
+          const nextCh = text[colonOff + 1];
+          if (nextCh === "," || nextCh === "]" || nextCh === "}") {
+            throw new DataSiteError(
+              file,
+              kPos.line,
+              kPos.col,
+              `ambiguous flow plain scalar "${rawKey}:" ending with ':' is not allowed`,
+            );
+          }
+        }
       }
-      const kNode = convertYamlNode(file, text, li, item.key, pairSrc?.start);
+      const kNode = convertYamlNode(file, text, li, item.key, pairSrc?.start, nodeFlow);
       if (kNode.kind !== "scalar") {
         throw new DataSiteError(file, kPos.line, kPos.col, "non-scalar YAML mapping key is not allowed");
       }
@@ -499,7 +634,16 @@ function convertYamlNode(
           plainScalar: true,
         };
       } else if (isNode(item.value)) {
-        vNode = convertYamlNode(file, text, li, item.value, pairSrc?.sep);
+        vNode = convertYamlNode(file, text, li, item.value, pairSrc?.sep, nodeFlow);
+        if (
+          colonOff !== undefined &&
+          vNode.kind === "scalar" &&
+          vNode.plainScalar &&
+          vNode.value === ""
+        ) {
+          const emptyPos = li.offsetToLineCol(colonOff + 1);
+          vNode = { ...vNode, line: emptyPos.line, col: emptyPos.col };
+        }
       } else {
         throw new DataSiteError(file, kPos.line, kPos.col, "unsupported YAML mapping value");
       }
@@ -518,6 +662,7 @@ function convertYamlNode(
   }
 
   if (isSeq(node)) {
+    const nodeFlow = inFlow || Boolean((node as { flow?: boolean }).flow);
     const seqSrc = (node as { srcToken?: CstToken }).srcToken;
     const elems: DataNode[] = [];
     for (let i = 0; i < node.items.length; i++) {
@@ -534,7 +679,7 @@ function convertYamlNode(
           plainScalar: true,
         });
       } else if (isNode(elem)) {
-        elems.push(convertYamlNode(file, text, li, elem, elemProps));
+        elems.push(convertYamlNode(file, text, li, elem, elemProps, nodeFlow));
       } else {
         throw new DataSiteError(file, line, col, "unsupported YAML sequence element");
       }
@@ -559,9 +704,10 @@ function convertYamlNode(
     if (isDoubleQuoted) {
       const endOff = node.range ? node.range[1] : text.length;
       const rawTok = text.slice(startOff, endOff);
-      const surrErr = checkYamlDoubleQuotedSurrogates(rawTok);
-      if (surrErr !== null) {
-        throw new DataSiteError(file, line, col, surrErr);
+      const escErr = checkYamlDoubleQuotedEscapes(rawTok);
+      if (escErr !== null) {
+        const pos = li.offsetToLineCol(startOff + escErr.offsetDelta);
+        throw new DataSiteError(file, pos.line, pos.col, escErr.message);
       }
     }
 
@@ -581,6 +727,14 @@ function convertYamlNode(
       const rawText =
         node.source ??
         (node.value === null || node.value === undefined ? "" : String(node.value));
+      if (inFlow && rawText.endsWith(":")) {
+        throw new DataSiteError(
+          file,
+          line,
+          col,
+          `ambiguous flow plain scalar "${rawText}" ending with ':' is not allowed`,
+        );
+      }
       const isNull = isYamlNull(rawText);
       const isString = isValidYamlPlainString(rawText);
       return {
