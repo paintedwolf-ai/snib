@@ -21,12 +21,16 @@ export async function fixture(
   dir: string,
   options?: FixtureOptions,
 ): Promise<Result> {
+  const check = rule.check;
   const bareRule: Invariant = {
     name: rule.name,
     claim: rule.claim,
     anchors: Array.isArray(rule.anchors) ? [...rule.anchors] : rule.anchors,
     exempt: [],
-    check: rule.check,
+    check:
+      typeof check === "function"
+        ? (run) => check.call(rule, run)
+        : check,
   };
   const absDir = path.resolve(dir);
   const tsconfig =
