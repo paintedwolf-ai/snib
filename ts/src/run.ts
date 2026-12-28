@@ -53,9 +53,11 @@ export type CallbackOutcome =
  * catches the rejection and returns normally, evaluation still fails.
  */
 class SnibAbortError extends Error {
-  constructor(message: string) {
+  readonly owner: RunImpl;
+  constructor(owner: RunImpl, message: string) {
     super(message);
     this.name = "SnibAbortError";
+    this.owner = owner;
   }
 }
 
@@ -135,7 +137,7 @@ export class RunImpl implements Run {
             res.failure.message,
           );
           if (res.failure.kind === "error") {
-            throw new SnibAbortError(res.failure.message);
+            throw new SnibAbortError(this, res.failure.message);
           }
           return this.makeScopedFailedEvidence(res.failure.message);
         }
@@ -184,19 +186,36 @@ export class RunImpl implements Run {
     return res.items;
   }
 
+  private requireTsProject(): TsProject {
+    try {
+      return this.getTsProject();
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : String(err);
+      this.recordFinding("error", "", "", "", undefined, msg);
+      throw new SnibAbortError(this, msg);
+    }
+  }
+
   get program(): ts.Program {
     this.assertActive("program");
-    return this.getTsProject().program;
+    return this.requireTsProject().program;
   }
 
   get checker(): ts.TypeChecker {
     this.assertActive("checker");
-    return this.getTsProject().checker;
+    return this.requireTsProject().checker;
   }
 
   path(file: string): string {
     this.assertActive("path");
-    return this.getTsProject().path(file);
+    const project = this.requireTsProject();
+    try {
+      return project.path(file);
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : String(err);
+      this.recordFinding("error", "", "", "", undefined, msg);
+      throw new SnibAbortError(this, msg);
+    }
   }
 
   /**
@@ -543,7 +562,13 @@ export class RunImpl implements Run {
   } {
     this.settled = true;
 
-    if (outcome.failed && !(outcome.error instanceof SnibAbortError)) {
+    const ownAbort =
+      outcome.failed &&
+      outcome.error instanceof SnibAbortError &&
+      outcome.error.owner === this &&
+      this.findings.some((f) => f.kind === "error");
+
+    if (outcome.failed && !ownAbort) {
       const msg =
         outcome.error instanceof Error
           ? outcome.error.message
@@ -561,7 +586,7 @@ export class RunImpl implements Run {
           undefined,
           `unobserved async operation "${op.label}" (missing await)`,
         );
-      } else if (op.inFlight && !(outcome.failed && outcome.error instanceof SnibAbortError)) {
+      } else if (op.inFlight && !ownAbort) {
         this.recordFinding(
           "error",
           "",
