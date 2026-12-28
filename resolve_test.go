@@ -2,6 +2,7 @@ package snib_test
 
 import (
 	"go/ast"
+	"go/token"
 	"go/types"
 	"strings"
 	"testing"
@@ -758,5 +759,36 @@ func TestBuiltinAndShadow(t *testing.T) {
 				t.Fatalf("checked %d builtins, want %d", count, len(cases))
 			}
 		})
+	}
+}
+
+func TestInterfaceMethodOriginsExplicitOuterStopsDescent(t *testing.T) {
+	pkg := types.NewPackage("example.com/p", "p")
+
+	innerName := types.NewTypeName(token.NoPos, pkg, "Inner", nil)
+	inner := types.NewNamed(innerName, nil, nil)
+	innerSig := types.NewSignatureType(types.NewVar(token.NoPos, pkg, "", inner), nil, nil, nil, nil, false)
+	innerClose := types.NewFunc(token.NoPos, pkg, "Close", innerSig)
+	innerIface := types.NewInterfaceType([]*types.Func{innerClose}, nil)
+	innerIface.Complete()
+	inner.SetUnderlying(innerIface)
+	pkg.Scope().Insert(innerName)
+
+	outerName := types.NewTypeName(token.NoPos, pkg, "Outer", nil)
+	outer := types.NewNamed(outerName, nil, nil)
+	outerSig := types.NewSignatureType(types.NewVar(token.NoPos, pkg, "", outer), nil, nil, nil, nil, false)
+	outerClose := types.NewFunc(token.NoPos, pkg, "Close", outerSig)
+	outerIface := types.NewInterfaceType([]*types.Func{outerClose}, []types.Type{inner})
+	outerIface.Complete()
+	outer.SetUnderlying(outerIface)
+	pkg.Scope().Insert(outerName)
+
+	isIface, origins, unnamed := snib.InterfaceMethodOrigins(outer, []int{0}, outerClose)
+	if !isIface || unnamed != 0 {
+		t.Fatalf("isIface=%v unnamed=%d, want true, 0", isIface, unnamed)
+	}
+	want := snib.Identity{Pkg: "example.com/p", Recv: "Outer", Name: "Close"}
+	if len(origins) != 1 || origins[0] != want {
+		t.Fatalf("origins = %v, want [%v]", origins, want)
 	}
 }

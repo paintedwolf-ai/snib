@@ -129,10 +129,11 @@ func (r *Run) targetDeclaration(g *GoCorpus, id Identity) (TargetReason, Identit
 			continue
 		}
 		obj, index, _ := types.LookupFieldOrMethod(recv.Type(), true, p.Types, id.Name)
-		if _, ok := obj.(*types.Func); !ok {
+		fn, ok := obj.(*types.Func)
+		if !ok {
 			continue
 		}
-		if isIface, origins, unnamedCount := interfaceMethodOrigins(recv.Type(), index, id.Name); isIface {
+		if isIface, origins, unnamedCount := InterfaceMethodOrigins(recv.Type(), index, fn); isIface {
 			if len(origins) > 1 || (len(origins) == 1 && unnamedCount > 0) {
 				reason = TargetUnknown
 				continue

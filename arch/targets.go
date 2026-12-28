@@ -158,7 +158,7 @@ func lookupTargetInProgram(g *snib.GoCorpus, prog *snib.Program, id snib.Identit
 	if !ok {
 		return targetLookup{status: lookupWrongKind}
 	}
-	if isIface, origins, unnamedCount := interfaceMethodOrigins(tn.Type(), index, id.Name); isIface {
+	if isIface, origins, unnamedCount := snib.InterfaceMethodOrigins(tn.Type(), index, fn); isIface {
 		if len(origins) > 1 || (len(origins) == 1 && unnamedCount > 0) {
 			return targetLookup{status: lookupUnknown}
 		}
@@ -255,6 +255,7 @@ func validateNamedTarget(r *snib.Run, progs []*snib.Program, typ snib.Identity) 
 // scopeDirs, records Result.Unexamined, fails closed on unlisted unexamined
 // files, and marks stale Layout.Unexamined entries.
 func checkUnexamined(r *snib.Run, callID string, progs []*snib.Program, scopeDirs []string) {
+	validateGoRoots(r)
 	g := r.Go()
 
 	// Validate Layout.Unexamined entries.
@@ -362,60 +363,6 @@ func (c *findingCollector) emit(r *snib.Run, callID string) {
 	for _, item := range c.items {
 		r.ReportCheckAt(item.pos, snib.ID{Call: callID, Finding: item.finding, Key: item.key}, "%s", item.msg)
 	}
-}
-
-func interfaceMethodOrigins(recv types.Type, index []int, methodName string) (isIface bool, origins []snib.Identity, unnamedCount int) {
-	t := recv
-	for i := 0; i < len(index)-1; i++ {
-		t = types.Unalias(t)
-		if ptr, ok := t.(*types.Pointer); ok {
-			t = ptr.Elem()
-		}
-		st, ok := t.Underlying().(*types.Struct)
-		if !ok || index[i] < 0 || index[i] >= st.NumFields() {
-			return false, nil, 0
-		}
-		t = st.Field(index[i]).Type()
-	}
-	t = types.Unalias(t)
-	if ptr, ok := t.(*types.Pointer); ok {
-		t = ptr.Elem()
-	}
-	iface, ok := t.Underlying().(*types.Interface)
-	if !ok {
-		return false, nil, 0
-	}
-	seenIface := map[*types.Interface]bool{}
-	seenID := map[snib.Identity]bool{}
-	var walk func(*types.Interface)
-	walk = func(cur *types.Interface) {
-		if cur == nil || seenIface[cur] {
-			return
-		}
-		seenIface[cur] = true
-		for i := 0; i < cur.NumExplicitMethods(); i++ {
-			m := cur.ExplicitMethod(i)
-			if m.Name() != methodName {
-				continue
-			}
-			if id, _, ok := snib.IdentityOf(m); ok {
-				if !seenID[id] {
-					seenID[id] = true
-					origins = append(origins, id)
-				}
-			} else {
-				unnamedCount++
-			}
-		}
-		for i := 0; i < cur.NumEmbeddeds(); i++ {
-			et := types.Unalias(cur.EmbeddedType(i))
-			if sub, ok := et.Underlying().(*types.Interface); ok {
-				walk(sub)
-			}
-		}
-	}
-	walk(iface)
-	return true, origins, unnamedCount
 }
 
 func resolveDirectCall(r *snib.Run, tp *snib.TypedPackage, call *ast.CallExpr) (snib.Identity, token.Pos, bool) {

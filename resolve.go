@@ -580,27 +580,29 @@ func (p *TypedPackage) resolveCall(call *ast.CallExpr) Resolution {
 }
 
 func resolveMethodSelection(s *types.Selection, pos token.Pos, noIDNotRef notRefKind) Resolution {
-	isIface, origins, unnamedCount := interfaceMethodOrigins(s.Recv(), s.Index(), s.Obj().Name())
-	if isIface {
-		if len(origins) > 1 || (len(origins) == 1 && unnamedCount > 0) {
-			names := make([]string, len(origins))
-			for i, o := range origins {
-				names[i] = o.String()
+	if fn, ok := s.Obj().(*types.Func); ok {
+		isIface, origins, unnamedCount := InterfaceMethodOrigins(s.Recv(), s.Index(), fn)
+		if isIface {
+			if len(origins) > 1 || (len(origins) == 1 && unnamedCount > 0) {
+				names := make([]string, len(origins))
+				for i, o := range origins {
+					names[i] = o.String()
+				}
+				if unnamedCount > 0 {
+					names = append(names, "<unnamed interface>")
+				}
+				return Resolution{
+					kind:   unresolved,
+					reason: ReasonUnresolvedEvidence,
+					detail: fmt.Sprintf("ambiguous embedded interface method %s (%s)", fn.Name(), strings.Join(names, ", ")),
+					pos:    pos,
+				}
 			}
-			if unnamedCount > 0 {
-				names = append(names, "<unnamed interface>")
+			if len(origins) == 1 {
+				return Resolution{kind: resolved, Object: origins[0], objKind: ObjMethod, pos: pos}
 			}
-			return Resolution{
-				kind:   unresolved,
-				reason: ReasonUnresolvedEvidence,
-				detail: fmt.Sprintf("ambiguous embedded interface method %s (%s)", s.Obj().Name(), strings.Join(names, ", ")),
-				pos:    pos,
-			}
+			return Resolution{kind: notAReference, notRef: noIDNotRef, pos: pos}
 		}
-		if len(origins) == 1 {
-			return Resolution{kind: resolved, Object: origins[0], objKind: ObjMethod, pos: pos}
-		}
-		return Resolution{kind: notAReference, notRef: noIDNotRef, pos: pos}
 	}
 	if ident, okind, ok := IdentityOf(s.Obj()); ok {
 		return Resolution{kind: resolved, Object: ident, objKind: okind, pos: pos}
@@ -608,10 +610,16 @@ func resolveMethodSelection(s *types.Selection, pos token.Pos, noIDNotRef notRef
 	return Resolution{kind: notAReference, notRef: noIDNotRef, pos: pos}
 }
 
-// interfaceMethodOrigins collects every explicitly declared origin of
-// methodName when selected through an interface receiver (including through
-// struct embedding of an interface along index).
-func interfaceMethodOrigins(recv types.Type, index []int, methodName string) (isIface bool, origins []Identity, unnamedCount int) {
+// InterfaceMethodOrigins collects every explicitly declared origin of method
+// when selected through an interface receiver (including through struct
+// embedding of an interface along index). It matches methods by types.Func.Id
+// so unexported methods from different packages do not collide, and stops
+// descending into embedded interfaces when an interface explicitly declares
+// the method itself.
+func InterfaceMethodOrigins(recv types.Type, index []int, method *types.Func) (isIface bool, origins []Identity, unnamedCount int) {
+	if method == nil {
+		return false, nil, 0
+	}
 	t := recv
 	for i := 0; i < len(index)-1; i++ {
 		t = types.Unalias(t)
@@ -632,6 +640,7 @@ func interfaceMethodOrigins(recv types.Type, index []int, methodName string) (is
 	if !ok {
 		return false, nil, 0
 	}
+	targetID := method.Id()
 	seenIface := map[*types.Interface]bool{}
 	seenID := map[Identity]bool{}
 	var walk func(*types.Interface)
@@ -640,11 +649,13 @@ func interfaceMethodOrigins(recv types.Type, index []int, methodName string) (is
 			return
 		}
 		seenIface[cur] = true
+		explicitMatch := false
 		for i := 0; i < cur.NumExplicitMethods(); i++ {
 			m := cur.ExplicitMethod(i)
-			if m.Name() != methodName {
+			if m.Id() != targetID {
 				continue
 			}
+			explicitMatch = true
 			if id, _, ok := IdentityOf(m); ok {
 				if !seenID[id] {
 					seenID[id] = true
@@ -653,6 +664,9 @@ func interfaceMethodOrigins(recv types.Type, index []int, methodName string) (is
 			} else {
 				unnamedCount++
 			}
+		}
+		if explicitMatch {
+			return
 		}
 		for i := 0; i < cur.NumEmbeddeds(); i++ {
 			et := types.Unalias(cur.EmbeddedType(i))

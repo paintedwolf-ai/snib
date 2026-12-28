@@ -241,6 +241,14 @@ func (c *Corpus) Unexamined() []UnexaminedFile {
 	return out
 }
 
+// GoRoots returns a copy of the module-relative Go roots indexed by the corpus.
+func (c *Corpus) GoRoots() []string {
+	roots := c.layout.goRoots()
+	out := make([]string, len(roots))
+	copy(out, roots)
+	return out
+}
+
 // FindRoot walks upward from the current working directory until it finds a
 // directory containing marker (a relative file path such as "go.mod" or
 // "lycaon/go.mod").

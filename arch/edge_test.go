@@ -1229,6 +1229,240 @@ func Use(b Both) {
 		res := snib.Evaluate(c, rule)
 		snibtest.Expect(t, res, snibtest.Violates, 1)
 	})
+
+	t.Run("unexported cross-package methods with same spelling do not collide", func(t *testing.T) {
+		files := map[string]string{
+			"internal/a/a.go": `package a
+
+type A interface {
+	secret()
+}
+`,
+			"internal/b/b.go": `package b
+
+import "` + testMod + `/internal/a"
+
+type B interface {
+	secret()
+}
+
+type Both interface {
+	a.A
+	B
+}
+
+type Outer interface {
+	a.A
+	secret()
+}
+
+func UseBoth(x Both) {
+	x.secret()
+}
+
+func UseOuter(x Outer) {
+	x.secret()
+}
+`,
+		}
+		c := snibtest.Fixture(t, archLayout, modHeader(""), files)
+		defer c.Close()
+
+		refRule := snib.Invariant{
+			Name:    "unexported-cross-pkg-ref",
+			Claim:   "Embedded a.A.secret does not collide with b.B.secret.",
+			Anchors: []snib.Anchor{snib.Package("internal/b")},
+			Check: func(r *snib.Run) {
+				arch.ForbidReferences(r, "ref",
+					arch.Packages("internal/b"),
+					snib.Identity{Pkg: testMod + "/internal/b", Recv: "B", Name: "secret"})
+			},
+		}
+		refRes := snib.Evaluate(c, refRule)
+		snibtest.Expect(t, refRes, snibtest.Violates, 1)
+		snibtest.ExpectSite(t, refRes.Violations, "internal/b/b.go", 20, 4, snib.ID{
+			Call:    "ref",
+			Finding: "reference",
+			Key:     "internal/b/b.go:UseBoth:(" + testMod + "/internal/b.B).secret",
+		})
+
+		targetRule := snib.Invariant{
+			Name:    "unexported-cross-pkg-target",
+			Claim:   "Targeting Both.secret reports PromotedTarget with B.secret, not UnknownTarget.",
+			Anchors: []snib.Anchor{snib.Package("internal/b")},
+			Check: func(r *snib.Run) {
+				arch.ForbidReferences(r, "ref",
+					arch.Packages("internal/b"),
+					snib.Identity{Pkg: testMod + "/internal/b", Recv: "Both", Name: "secret"})
+			},
+		}
+		targetRes := snib.Evaluate(c, targetRule)
+		snibtest.Expect(t, targetRes, snibtest.PromotedTarget, 1)
+		wantDecl := snib.Identity{Pkg: testMod + "/internal/b", Recv: "B", Name: "secret"}
+		if targetRes.TargetFailures[0].Declaring != wantDecl {
+			t.Fatalf("Declaring = %v, want %v", targetRes.TargetFailures[0].Declaring, wantDecl)
+		}
+
+		outerRule := snib.Invariant{
+			Name:    "unexported-outer-explicit",
+			Claim:   "Explicit Outer.secret resolves to Outer.secret despite embedded a.A.secret.",
+			Anchors: []snib.Anchor{snib.Package("internal/b")},
+			Check: func(r *snib.Run) {
+				arch.ForbidReferences(r, "ref",
+					arch.Packages("internal/b"),
+					snib.Identity{Pkg: testMod + "/internal/b", Recv: "Outer", Name: "secret"})
+			},
+		}
+		outerRes := snib.Evaluate(c, outerRule)
+		snibtest.Expect(t, outerRes, snibtest.Violates, 1)
+		snibtest.ExpectSite(t, outerRes.Violations, "internal/b/b.go", 24, 4, snib.ID{
+			Call:    "ref",
+			Finding: "reference",
+			Key:     "internal/b/b.go:UseOuter:(" + testMod + "/internal/b.Outer).secret",
+		})
+	})
+}
+
+func TestExternalNestedModule(t *testing.T) {
+	nestedMod := testMod + "/other"
+	files := map[string]string{
+		"local/other/go.mod":   "module " + nestedMod + "\n\ngo 1.23.0\n",
+		"local/other/other.go": "package other\n\nfunc Helper() {}\n",
+		"internal/app/app.go":  "package app\n\nimport \"" + nestedMod + "\"\n\nfunc Run() { other.Helper() }\n",
+		"internal/clean/c.go":  "package clean\n\nfunc Clean() {}\n",
+	}
+	mod := modHeader("require " + nestedMod + " v1.0.0\nreplace " + nestedMod + " => ./local/other\n")
+	layout := snib.Layout{
+		GoRoots:          []string{"internal"},
+		SourceRoots:      []string{"internal"},
+		ExcludeTypeCheck: []string{"test", "local"},
+	}
+	c := snibtest.Fixture(t, layout, mod, files)
+	defer c.Close()
+
+	t.Run("ForbidImports catches nested external module with arch.External", func(t *testing.T) {
+		rule := snib.Invariant{
+			Name:    "forbid-nested-ext",
+			Claim:   "Nested external module is matched by arch.External.",
+			Anchors: []snib.Anchor{snib.Package("internal/app")},
+			Check: func(r *snib.Run) {
+				arch.ForbidImports(r, "ext",
+					arch.Packages("internal/app"),
+					arch.External(nestedMod+"/..."))
+			},
+		}
+		res := snib.Evaluate(c, rule)
+		snibtest.Expect(t, res, snibtest.Violates, 1)
+		snibtest.ExpectSite(t, res.Violations, "internal/app/app.go", 3, 8, snib.ID{
+			Call:    "ext",
+			Finding: "import",
+			Key:     "internal/app/app.go:" + nestedMod,
+		})
+	})
+
+	t.Run("RequireImports resolves nested external module with arch.External", func(t *testing.T) {
+		passRule := snib.Invariant{
+			Name:    "req-nested-ext-pass",
+			Claim:   "RequireImports with arch.External resolves nested external module.",
+			Anchors: []snib.Anchor{snib.Package("internal/app")},
+			Check: func(r *snib.Run) {
+				arch.RequireImports(r, "req",
+					arch.Packages("internal/app"),
+					arch.External(nestedMod))
+			},
+		}
+		snibtest.Expect(t, snib.Evaluate(c, passRule), snibtest.Passes, 0)
+
+		violRule := snib.Invariant{
+			Name:    "req-nested-ext-viol",
+			Claim:   "Package without nested external module reports no_import.",
+			Anchors: []snib.Anchor{snib.Package("internal/clean")},
+			Check: func(r *snib.Run) {
+				arch.RequireImports(r, "req",
+					arch.Packages("internal/clean"),
+					arch.External(nestedMod))
+			},
+		}
+		res := snib.Evaluate(c, violRule)
+		snibtest.Expect(t, res, snibtest.Violates, 1)
+		snibtest.ExpectSite(t, res.Violations, "internal/clean/c.go", 1, 1, snib.ID{
+			Call:    "req",
+			Finding: "no_import",
+			Key:     "internal/clean",
+		})
+	})
+}
+
+func TestGoRootsScopeCoverage(t *testing.T) {
+	files := map[string]string{
+		"internal/app/app.go": "package app\n\nfunc Run() {}\n",
+		"cmd/app/main.go":     "package main\n\nimport _ \"net/http\"\n\nfunc main() {}\n",
+	}
+
+	t.Run("Packages(./...) fails closed when GoRoots is narrowed to internal", func(t *testing.T) {
+		layout := snib.Layout{
+			GoRoots:     []string{"internal"},
+			SourceRoots: []string{"internal"},
+		}
+		c := snibtest.Fixture(t, layout, modHeader(""), files)
+		defer c.Close()
+
+		rule := snib.Invariant{
+			Name:    "narrow-roots-all",
+			Claim:   "Packages(./...) must not claim coverage outside Layout.GoRoots.",
+			Anchors: []snib.Anchor{snib.Package("internal/app")},
+			Check: func(r *snib.Run) {
+				arch.ForbidImports(r, "imp", arch.Packages("./..."), arch.External("net/http"))
+			},
+		}
+		res := snib.Evaluate(c, rule)
+		snibtest.Expect(t, res, snibtest.Fails, 0)
+		if !strings.Contains(res.Err.Error(), "Layout.GoRoots") {
+			t.Fatalf("Err = %q, want mention of Layout.GoRoots", res.Err)
+		}
+	})
+
+	t.Run("Packages(internal/...) passes when GoRoots is narrowed to internal", func(t *testing.T) {
+		layout := snib.Layout{
+			GoRoots:     []string{"internal"},
+			SourceRoots: []string{"internal"},
+		}
+		c := snibtest.Fixture(t, layout, modHeader(""), files)
+		defer c.Close()
+
+		rule := snib.Invariant{
+			Name:    "narrow-roots-internal",
+			Claim:   "Packages(internal/...) is covered by GoRoots=[internal].",
+			Anchors: []snib.Anchor{snib.Package("internal/app")},
+			Check: func(r *snib.Run) {
+				arch.ForbidImports(r, "imp", arch.Packages("internal/..."), arch.External("net/http"))
+			},
+		}
+		snibtest.Expect(t, snib.Evaluate(c, rule), snibtest.Passes, 0)
+	})
+
+	t.Run("missing or misspelled Layout.GoRoots entry fails closed", func(t *testing.T) {
+		layout := snib.Layout{
+			GoRoots:     []string{"internal", "misspelled"},
+			SourceRoots: []string{"internal"},
+		}
+		c := snibtest.Fixture(t, layout, modHeader(""), files)
+		defer c.Close()
+
+		rule := snib.Invariant{
+			Name:    "missing-goroot",
+			Claim:   "Missing GoRoots entry must fail closed.",
+			Anchors: []snib.Anchor{snib.Package("internal/app")},
+			Check: func(r *snib.Run) {
+				arch.ForbidImports(r, "imp", arch.Packages("internal/..."), arch.External("net/http"))
+			},
+		}
+		res := snib.Evaluate(c, rule)
+		snibtest.Expect(t, res, snibtest.Fails, 0)
+		if !strings.Contains(res.Err.Error(), "misspelled") {
+			t.Fatalf("Err = %q, want mention of misspelled", res.Err)
+		}
+	})
 }
 
 func TestConstructionBoundaryDefinedPointerElidedLiteral(t *testing.T) {

@@ -427,8 +427,7 @@ func upFrontMainPackages(moduleDir, module string, listed []listedPackage, layou
 	var queue []string
 	for _, pkg := range listed {
 		isMain := (pkg.Module != nil && pkg.Module.Main) ||
-			pkg.ImportPath == module ||
-			strings.HasPrefix(pkg.ImportPath, module+"/")
+			(pkg.Module == nil && (pkg.ImportPath == module || strings.HasPrefix(pkg.ImportPath, module+"/")))
 		if !isMain || isListedPackageExcluded(moduleDir, module, pkg, layout) {
 			continue
 		}
@@ -463,8 +462,7 @@ func (g *GoCorpus) buildCoverageIndex() {
 			g.listedPkgNames[pkg.ImportPath] = pkg.Name
 		}
 		isMain := (pkg.Module != nil && pkg.Module.Main) ||
-			pkg.ImportPath == g.Module ||
-			strings.HasPrefix(pkg.ImportPath, g.Module+"/")
+			(pkg.Module == nil && (pkg.ImportPath == g.Module || strings.HasPrefix(pkg.ImportPath, g.Module+"/")))
 		if !isMain || isListedPackageExcluded(g.ModuleDir, g.Module, pkg, g.layout) {
 			continue
 		}

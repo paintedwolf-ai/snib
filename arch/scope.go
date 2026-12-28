@@ -3,7 +3,9 @@ package arch
 
 import (
 	"fmt"
+	"os"
 	"path"
+	"path/filepath"
 	"sort"
 	"strings"
 
@@ -110,7 +112,7 @@ func (p pathPattern) matchExternalImport(importPath string) bool {
 type Paths interface {
 	isPaths()
 	validate() error
-	matchImport(module, importPath string) bool
+	matchImport(module string, mainPkgs map[string]bool, importPath string) bool
 	requireResolved(r *snib.Run, progs []*snib.Program)
 }
 
@@ -167,7 +169,7 @@ func (s Scope) validate() error {
 	return err
 }
 
-func (s Scope) matchImport(module, importPath string) bool {
+func (s Scope) matchImport(module string, _ map[string]bool, importPath string) bool {
 	inc, exc, err := s.parse()
 	if err != nil {
 		return false
@@ -194,12 +196,62 @@ func (s Scope) requireResolved(r *snib.Run, _ []*snib.Program) {
 	s.resolveDirs(r)
 }
 
+// validateGoRoots verifies that every configured Layout.GoRoots directory
+// exists under the module directory and returns their normalized module-relative
+// paths.
+func validateGoRoots(r *snib.Run) []string {
+	modDir := r.Corpus.ModuleDir()
+	rawRoots := r.Corpus.GoRoots()
+	norm := make([]string, 0, len(rawRoots))
+	for _, root := range rawRoots {
+		cleaned := path.Clean(filepath.ToSlash(strings.TrimSpace(root)))
+		cleaned = strings.TrimPrefix(cleaned, "./")
+		if cleaned == "" {
+			cleaned = "."
+		}
+		targetDir := modDir
+		if cleaned != "." {
+			targetDir = filepath.Join(modDir, filepath.FromSlash(cleaned))
+		}
+		info, err := os.Stat(targetDir)
+		if err != nil || !info.IsDir() {
+			r.Fatalf("Layout.GoRoots entry %q does not exist as a directory under module root", root)
+		}
+		norm = append(norm, cleaned)
+	}
+	return norm
+}
+
+func patternCoveredByGoRoots(p pathPattern, goRoots []string) bool {
+	for _, root := range goRoots {
+		if root == "." {
+			return true
+		}
+	}
+	if p.all || p.prefix == "." {
+		return false
+	}
+	for _, root := range goRoots {
+		if p.prefix == root || strings.HasPrefix(p.prefix, root+"/") {
+			return true
+		}
+	}
+	return false
+}
+
 // resolveDirs returns the sorted module-relative package directories in s,
-// failing with an error if the scope is empty before or after Except.
+// failing with an error if any GoRoots entry is missing, if any requested
+// pattern exceeds Layout.GoRoots, or if the scope is empty before or after Except.
 func (s Scope) resolveDirs(r *snib.Run) []string {
 	inc, exc, err := s.parse()
 	if err != nil {
 		r.Fatal(err)
+	}
+	goRoots := validateGoRoots(r)
+	for _, p := range inc {
+		if !patternCoveredByGoRoots(p, goRoots) {
+			r.Fatalf("package scope %q is not covered by Layout.GoRoots %v (index \".\" or add the root to Layout.GoRoots)", p.raw, goRoots)
+		}
 	}
 	allDirs := modulePackageDirs(r)
 	var before []string
@@ -285,12 +337,18 @@ func (e ExternalPaths) validate() error {
 	return err
 }
 
-func isMainModuleImport(module, importPath string) bool {
-	return importPath == module || strings.HasPrefix(importPath, module+"/")
+func mainModulePackages(progs []*snib.Program) map[string]bool {
+	pkgs := map[string]bool{}
+	for _, prog := range progs {
+		for pkgPath := range prog.Packages {
+			pkgs[pkgPath] = true
+		}
+	}
+	return pkgs
 }
 
-func (e ExternalPaths) matchImport(module, importPath string) bool {
-	if isMainModuleImport(module, importPath) {
+func (e ExternalPaths) matchImport(_ string, mainPkgs map[string]bool, importPath string) bool {
+	if mainPkgs[importPath] {
 		return false
 	}
 	inc, exc, err := e.parse()
@@ -320,7 +378,7 @@ func (e ExternalPaths) requireResolved(r *snib.Run, progs []*snib.Program) {
 	if err != nil {
 		r.Fatal(err)
 	}
-	module := r.Go().Module
+	mainPkgs := mainModulePackages(progs)
 	matchedAnyAfter := false
 	for _, p := range inc {
 		query := p.prefix
@@ -334,7 +392,7 @@ func (e ExternalPaths) requireResolved(r *snib.Run, progs []*snib.Program) {
 				r.Fatalf("RequireImports target %q failed to resolve: %v", p.raw, err)
 			}
 			for _, imp := range pkgs {
-				if !isMainModuleImport(module, imp) {
+				if !mainPkgs[imp] {
 					resolved = append(resolved, imp)
 				}
 			}
