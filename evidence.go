@@ -115,7 +115,6 @@ func (r *Run) StringConstants(pkg, typeName string, proj Projection) []Item {
 		return nil
 	}
 
-	g := r.Go()
 	items := []Item{}
 	for _, sf := range tp.Syntax() {
 		for _, decl := range sf.Decls {
