@@ -1,188 +1,179 @@
 # snib
 
-`snib` checks rules that span a repository. Write the rules in Go and evaluate them over one shared corpus per test binary.
+`snib` checks repository invariants across code and data. It ships two native
+libraries from one repository:
 
-Import `github.com/paintedwolf-ai/snib` for the rules and
-`github.com/paintedwolf-ai/snib/snibtest` for the runner and fixtures.
+- **Go** (`github.com/paintedwolf-ai/snib`): rules are Go tests backed by the
+  Go type checker, with collection checks, Go architecture checks
+  (`snib/arch`), YAML/JSON readers (`snib/data`), TypeScript fact loading
+  (`snib/tsfacts`), and test fixtures (`snib/snibtest`).
+- **TypeScript** (`@paintedwolf/snib`, in [ts/](ts/)): rules are ordinary
+  tests in `node:test` or Vitest backed by the project's own TypeScript
+  compiler, with the same collection checks, YAML/JSON readers, Go fact
+  loading, and fixtures.
+
+A rule lives in the test suite of the code it protects. A rule about agreement
+across Go and TypeScript lives in the suite that depends on the other side —
+write it in one suite, not both. The two libraries share evidence across a
+process boundary when needed, not an evaluator: each library compares, exempts,
+and reports independently, and a shared [conformance suite](conformance/) holds
+both to the same findings on the same inputs.
+
+See [docs/checks.md](docs/checks.md) for the check and evidence reference,
+[docs/cross-language.md](docs/cross-language.md) for cross-language setup and
+failure modes, [ts/README.md](ts/README.md) for the TypeScript package guide,
+and [examples/README.md](examples/README.md) for worked examples.
 
 ## When to write a rule
 
-A rule states a general fact about how a repository is built. Write that fact and why it matters in `Invariant.Claim`. Evaluation rejects a missing or blank claim, including in fixtures. Every failure shows the claim.
+A rule states a general fact about how a repository is built. Write that fact
+and why it matters in `Invariant.Claim` (or `claim` in TypeScript). Evaluation
+rejects a missing or blank name or claim, including in fixtures. Every failure
+shows the claim.
 
 1. If a type or package visibility can enforce the boundary, use it.
-2. For a general Go mistake, use a linter.
-3. For a function's behavior or a product outcome, write a unit or behavior test.
-4. If only specific places may use a target, report each reference by site and name the allowed sites in `Exempt` with reasons. An unused permission fails the rule.
-5. If two sources must match, use `r.Agree` to compare keyed entries and report differences at the source.
-6. For another repository property, write a custom `Check` and explain in review why the other approaches do not fit.
+2. A property the TypeScript compiler can enforce by deriving a type belongs to
+   the compiler.
+3. For a general language mistake or TypeScript import boundary, use a linter.
+4. For a function's behavior or a product outcome, write a unit or behavior
+   test.
+5. If two sources must match, use a collection check (`ExactCoverage`,
+   `EquivalentSets`, `Subset`, or `Unique`) to compare keyed items and report
+   differences at the source.
+6. Agreement across languages is a rule in the suite that depends on the other
+   side, using `snib/tsfacts` from Go or `r.go` from TypeScript.
+7. For Go package boundaries, ownership, construction boundaries, or call
+   order, use `snib/arch`.
+8. For another repository property, write a custom `Check` in the language of
+   the code it reads and explain in review why the other approaches do not fit.
 
 ```go
 exitBoundary := snib.Invariant{
 	Name:    "exit-at-entry",
-	Claim:   "Only the entry point may exit the process so callers can finish cleanup.",
+	Claim:   "Only the entry point references os.Exit.",
 	Anchors: []snib.Anchor{snib.Func("cmd/app", "main")},
-	Exempt: []snib.Exemption{
-		{Key: "cmd/app/main.go:main", Reason: "The entry point translates the final result into an exit status."},
-	},
 	Check: func(r *snib.Run) {
-		for _, f := range r.GoFiles(snib.Production, ".") {
-			r.RefsTo(f, f.Syntax(), func(ref snib.Reference) {
-				r.ReportAt(ref.Pos, f.Site(ref.Pos), "return an error to the entry point")
-			}, snib.Identity{Pkg: "os", Name: "Exit"})
-		}
+		arch.ExclusiveOwner(r, "exit",
+			arch.Packages("./..."),
+			[]snib.Identity{{Pkg: "os", Name: "Exit"}},
+			arch.Func(
+				snib.Identity{Pkg: "example.org/app/cmd/app", Name: "main"},
+				"The entry point translates the final result into an exit status.",
+			),
+		)
 	},
 }
 ```
 
-Put the rule in a named family and run `snibtest.Check(t, corpus, family)`
+Put Go rules in a named `snib.Family` and run `snibtest.Check(t, corpus, family)`
 against the repository. It validates the tables and runs each rule as a
-subtest. Use `snib.Evaluate(corpus, rule)` to inspect an individual result.
+subtest. Use `snib.Evaluate(corpus, rule)` to inspect an individual result. For
+TypeScript rules, see [ts/README.md](ts/README.md).
 
 ## What snib does not do
 
-Write rules in Go. snib provides no YAML or query language, rule packs, warnings, severities, baselines or analytics. A consumer that needs another language supplies its parser through `Part`.
+Write rules in Go or TypeScript. `snib` provides no rule language, command-line
+workflow, service, rule packs, warnings, severities, baselines, or analytics.
+YAML and JSON are inputs only.
 
 ## Six ways an invariant fails
 
-1. **Violation.** The check reports one or more violations (`r.Report`, `r.ReportAt`, or `r.ReportInput`) that are not exempted.
-2. **Unresolved reference.** Resolution cannot establish what a reference refers to from evidence. `Exempt` never hides an unresolved site. A check that reads `TypedPackage.Info` directly gets no such protection.
-3. **Missing anchor.** An anchor declared on the invariant (`File`, `Dir`, `GoPath`, `Package`, `Decl`, `Func`, `Named`, or `AnchorFunc`) cannot be found in the corpus, so renaming what an invariant guards cannot silence it.
-4. **Stale exemption.** No finding used the declared key and the check never called `r.Exempt(key)` for it. Report every site, including the permitted ones, so removing a use exposes the stale permission.
-5. **Usage error, load error or empty selection.** An invalid rule fails before its check runs. Reading a file, parsing or type-checking the Go corpus, loading a memoized `Part` or `RunPart`, or selecting files/packages/declarations fails or matches nothing.
-6. **Invalid target.** A query names a missing, indeterminate or promoted target under a main-module Go root. See `Result.TargetFailures`.
+Both libraries use the same six outcome kinds. A rule passes only when its
+callback finishes without error and records zero findings of any kind. Partial
+evidence never passes.
 
-## Reporting at the source
+1. **Violation (`violation`).** The repository breaks the rule and no declared
+   exemption matches the finding's `(call, finding, key)` identity.
+2. **Stale exemption (`stale_exemption`).** A declared exemption, architecture
+   owner, or `Layout.Unexamined` entry matched nothing.
+3. **Missing anchor (`missing_anchor`).** A file or declaration named by the
+   rule does not exist, so renaming what a rule guards cannot silence it.
+4. **Unresolved (`unresolved`).** Evidence could not be established completely
+   from types or syntax. Exemptions never hide an unresolved site.
+5. **Invalid target (`invalid_target`).** A named Go identity is undeclared,
+   indeterminate, or promoted.
+6. **Error (`error`).** Anything else: a missing tool, an invalid argument, a
+   load failure, an empty selection, an unexamined Go file in scope, a thrown
+   callback, or an unobserved async operation in TypeScript.
 
-For Go, pass the position and a stable key to `r.ReportAt`. The example
-above uses the file and enclosing function. For other inputs, use
-`r.ReportInput(snib.InputSite{File: "config/list", Line: 2, Key: "beta"}, "invalid entry")`.
-Supply a clean slash-separated repository-relative path and a nonempty key.
-Use a one-based line number. Zero means the input has no lines, as with a
-missing file. Both calls apply exemptions by key. Use `r.Report` for a
-summary alongside specific findings.
+## Findings, sites, and exemptions
 
-## Comparing declared sets
+Every finding is identified by four fields: rule name, call ID, finding name,
+and key.
 
-Use `r.Agree(snib.Side{Name: "constants", Items: constants}, snib.Side{Name: "schema", Items: schema})`.
-Build items with `snib.GoItem(key, pos)` or `snib.InputItem(site)`.
-Each side needs a distinct name, unique nonblank keys and valid sites, even
-for keys that agree. An empty side fails unless it states an
-`AllowEmptyReason`. Two empty sides with reasons agree.
+- Every built-in check takes a **call ID** (`^[a-z][a-z0-9_]*$`) as its first
+  argument, unique within the rule. Custom findings supply their own call ID
+  and finding name; custom and built-in call IDs may not collide.
+- **Exemptions** name `{Call, Finding, Key, Reason}` (all four required). An
+  exemption matches only a `violation` with the same call ID, finding name, and
+  key. Two checks in one rule cannot share an exemption, and an exemption for
+  one direction (`only_in_declared`) never hides the other
+  (`only_in_registered`).
+- **Sites** use corpus-relative paths with forward slashes, 1-based lines, and
+  1-based UTF-8 byte columns. A finding may carry supporting sites (such as the
+  first occurrence of a duplicate key).
 
-Each difference names the missing side and is reported where the item exists.
-The item key is the exemption key. A single exemption for that key covers
-either direction.
+For custom Go findings, pass a `snib.ID{Call, Finding, Key}` to `r.ReportAt`
+(for Go positions) or `r.ReportInput` (for other inputs). Use
+`r.Report(snib.ID{Call, Finding}, format, args...)` for a siteless summary
+(which has an empty key and cannot be exempted). Use `r.Exempt(snib.ID{...})`
+to consume an exemption manually.
 
-## Resolving references
+## Collection checks and evidence
 
-Every public identity query lives on `*Run`, resolves by evidence (up-front types for production packages, syntactic evidence first with on-demand unit type-checking for tests and other Go roots), and records any unresolved reference on the run's `Result.Unresolved`.
+Both libraries provide the four collection checks — `ExactCoverage`,
+`EquivalentSets`, `Subset`, and `Unique` — and YAML/JSON readers. Go adds typed
+Go evidence (`StringConstants`, `ArrayKeys`, `MapKeys`, `Strings`) and
+architecture checks (`snib/arch`). TypeScript adds compiler-backed evidence
+(`stringUnion`, `arrayKeys`, `stringArray`, `objectKeys`).
 
-### Targeted references (`RefsTo`)
+See [docs/checks.md](docs/checks.md) for the complete tables of finding names,
+sites, keys, accepted and refused forms, and limits.
 
-Use `r.RefsTo` to find calls and value references (function values, method values, variables, constants, types) to specific canonical `Identity` targets:
+## Resolving Go references in custom rules
 
-```go
-targets := []snib.Identity{
-	{Pkg: "os", Name: "Exit"},
-	{Pkg: "os", Recv: "File", Name: "Write"},
-}
-for _, f := range r.GoFiles(snib.AnyGo, "internal") {
-	r.RefsTo(f, f.Syntax(), func(ref snib.Reference) {
-		r.ReportAt(ref.Pos, f.Site(ref.Pos), "forbidden %s (%s)", ref.Object, ref.Use)
-	}, targets...)
-}
-```
+Every public Go identity query lives on `*snib.Run`, resolves by evidence
+(up-front types for production packages, syntactic evidence first with
+on-demand unit type-checking for tests and other Go roots), and records any
+unresolved reference on `Result.Unresolved`.
 
-`RefsTo` filters by target name before resolving on both typed and untyped files, so unrelated expressions in cgo packages or test files do not trigger on-demand type-checking or record unresolved sites. A call through an interface has the identity of the interface's method, not of the concrete type behind it.
+- `r.RefsTo(f, node, visit, targets...)` visits calls and value references to
+  specific canonical `snib.Identity` targets.
+- `r.CallsTo(f, node, usePolicy, visit, targets...)` visits direct calls to
+  named targets; pair with `r.Argument(call, i)` and
+  `r.StringValue(f, expr, policy)` to inspect constant string arguments.
+- `r.PackageRefs(f, node, pkg, visit)` visits every reference to a
+  package-level declaration in `pkg`.
+- `r.ResolveCall`, `r.ResolveSelector`, `r.ResolveIdent`, and `r.Qualified`
+  resolve individual expressions.
+- `snib.CallExprs`, `snib.CalleeName`, and `snib.SelectorName` inspect AST
+  spelling only and make no identity claim.
+- `snib.RunPart(r, name, load)` shares a derived scan that resolves references
+  across rules while propagating unresolved sites and target failures.
 
-On real and fixture corpora, `RefsTo` and `PackageRefs` check declarations in the main module under `Layout.GoRoots` before walking, even with a nil node. Main-module paths outside those roots, other modules and the standard library receive shape validation only. A misspelled external target cannot trigger a violation on its own, so require a failing fixture for the rule.
+A call through an interface has the identity of the interface's method, not of
+the concrete type behind it. `Result.TargetFailures` identifies undeclared,
+unknown, or promoted targets (`snibtest.UndeclaredTarget`,
+`snibtest.UnknownTarget`, `snibtest.PromotedTarget`).
 
-Generated, build-constrained and test declarations count. An external test package uses the import path with `_test` appended. A file outside the directory’s package and a struct field cannot supply an identity. Use the interface name for an explicit interface method and the declaring receiver for a promoted method. If `Combined` embeds `Reader` and only `Reader` declares `Open`, target `Reader.Open`. A test-only type with an embedded field can leave the method set unknown. That query fails too.
+## Fixtures and proving a family can fail
 
-`Result.TargetFailures` identifies the rule and target. Assert `snibtest.UndeclaredTarget` for missing declarations, `snibtest.UnknownTarget` when the available types cannot settle a target, and `snibtest.PromotedTarget` for a promotion. In the last case `TargetFailure.Declaring` gives the identity to write instead.
+In Go, `snibtest.Fixture(t, layout, "", files)` builds a temporary repository
+offline with an empty module cache and local toolchain. Enroll complete
+families in `TestMain` with `os.Exit(snibtest.Run(m, family))`. Select each
+rule with `snibtest.Rule(t, family, name)` (and `snibtest.Bare(rule)` to clear
+repository exemptions while keeping `arch` owners in force), pair a passing
+control with a failing fixture, and assert the exact site with
+`snibtest.ExpectSite(t, res.Violations, file, line, column, id)` or
+`snibtest.ExpectSites`.
 
-### Checking arguments
-
-Use `CallsTo` for rules about call arguments. Use `RefsTo` when the rule inspects references themselves, including values. Both resolve the same identities and check local target declarations. A function taken as a value may be called later through a variable. Choose what happens at the reference, where its identity is still known.
-
-```go
-getenv := snib.Identity{Pkg: "os", Name: "Getenv"}
-for _, f := range r.GoFiles(snib.AnyGo, "internal") {
-	r.CallsTo(f, f.Syntax(), snib.AcceptUse("only direct reads name a key here"), func(c *ast.CallExpr, id snib.Identity) {
-		key, status := r.StringValue(f, r.Argument(c, 0), snib.AcceptUse("dynamic keys are selected by the caller"))
-		if status == snib.StringConstant && key == "PATH" {
-			r.ReportAt(c.Pos(), f.Site(c.Pos()), "use the resolved path")
-		}
-	}, getenv)
-}
-```
-
-`Argument` takes a zero-based index into the written arguments. An out-of-range index fails the rule. `StringValue` accepts any expression and returns a `StringStatus`. A literal, a named constant and a constant concatenation all yield `StringConstant`. A variable yields `NotConstant` and applies the second policy. Insufficient evidence yields `StringUnresolved` and fails the rule regardless of policy.
-
-Each `UsePolicy` requires a reason to accept or a message to report. For a closed list of keys, use `snib.ReportUse("read the key directly")` in `CallsTo` to report the value reference and `snib.ReportUse("use a constant key")` in `StringValue` to report a dynamic key at the expression. Check each constant against the list in the visitor.
-
-### Whole-package and general queries
-
-- `r.PackageRefs(f, node, pkg, visit)` visits every reference to a package-level declaration in `pkg`, skipping files that neither belong to nor import `pkg`.
-- Use `r.ResolveCall(f, call)`, `r.ResolveSelector(f, sel)` and `r.ResolveIdent(f, id)` for individual expressions. Read `result.Object` when `result.IsResolved()` is true. Use `IsNotReference()` for conversions, locals or builtins. `Builtin()` identifies a predeclared function and `IsDynamicCall` identifies calls through function values. A failed resolution adds an unresolved site to the rule.
-- For a general call walk, pass each call from `snib.CallExprs` to `r.ResolveCall`. Use `r.Qualified(f, expr)` to check a qualified name.
-- `snib.CallExprs(node, visit)`, `snib.CalleeName(call)`, and `snib.SelectorName(sel)` inspect AST spelling only (including builtins, conversions, and calls through function variables, struct fields, or closures) and make no identity claim.
-
-### Shared derived inputs (`RunPart`)
-
-Use `snib.RunPart` for a shared scan that resolves references. Each rule reading the part receives the unresolved sites and target failures recorded during loading.
-
-```go
-index := snib.RunPart(r, "call-index", func(r *snib.Run) (*myIndex, error) {
-	return buildIndex(r)
-})
-```
-
-A `RunPart` loader has no rule of its own and cannot report violations or consume exemptions. Return the evidence and report it from the rule.
-
-## Building a fixture
-
-`snibtest.Fixture(t, layout, "", files)` writes a temporary repository and
-supplies a default module. Declare the local targets the rule checks, even
-in its passing control. Use `snib.LoadFixture(root, layout)` for an existing fixture tree.
-
-Both fixture loaders use the local Go toolchain and an empty module cache
-with downloads disabled, even if the environment sets a proxy. Give external
-dependencies a local module and supply `require` and `replace` directives
-in the fixture module. Use `errors.As` with `*snib.FixtureImportError`
-to read the missing import path. A newer required Go version
-produces a toolchain error.
-
-An explicit import alias in a test file can establish an identity from
-the alias and import path alone. That reference resolves even if the
-module is undeclared. The same import in a non-test file of an up-front
-type-checked package fails offline. Use `snib.Load` for the real repository.
-
-## Proving a family can fail
-
-Enroll complete families in the package that holds their fixtures. In its
-`TestMain(m *testing.M)`, call `os.Exit(snibtest.Run(m, family))`. Pass more
-families as additional arguments. The check runs after parallel tests finish.
-A full run fails with a sorted list of uncovered rules. Fixtures in another
-package run in a separate process and cannot contribute. A nonempty `-run`,
-`-skip`, `-list` or `-fuzz` filter reports coverage unchecked and preserves
-the test exit status. Run the package without filters in CI.
-
-In each fixture or matrix row, use `rule := snibtest.Rule(t, family, name)`.
-Evaluate that rule as declared or use `snibtest.Bare(rule)` to remove repository
-exemptions. Pair a passing control with a fixture that asserts `Violates` and
-checks the actual violations with `ExpectSite` or `ExpectSites`. Match file,
-line and key exactly. Go positions require a nonblank key. Only a matched
-violation site credits the named rule. An outcome count, an unresolved site
-or an invariant taken directly from a slice cannot supply that evidence.
-A misspelled external target can pass shape validation but leaves its rule
-uncovered when no fixture can make it match.
-
-A rule reporting only summaries remains uncovered.
+In TypeScript, use `fixture(rule, dir)`, `expectViolation(result, spec)`, and
+`enrolled(rules, fixtures)` to verify that every rule has a failing fixture.
 
 ## Upgrading
 
-See [CHANGES.md](CHANGES.md) for the migration from v0.2.0.
+See [CHANGES.md](CHANGES.md) for breaking changes and migration instructions
+for v0.4.0 and earlier releases.
 
 ## License
 

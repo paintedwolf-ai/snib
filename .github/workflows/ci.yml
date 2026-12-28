@@ -9,8 +9,12 @@ permissions:
   contents: read
 
 jobs:
-  check:
-    runs-on: ubuntu-24.04
+  go-isolated:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-24.04, macos-15]
+    runs-on: ${{ matrix.os }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -18,35 +22,32 @@ jobs:
       - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
         with:
           go-version-file: go.mod
-      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
-        with:
-          node-version: "20"
-      - name: Install TypeScript toolchain for cross-language tests
-        working-directory: ts
-        run: npm ci
-      - name: Verify exporter bundle is up to date
-        run: |
-          npm --prefix ts run build:exporter
-          git diff --exit-code tsfacts/exporter.mjs
       - name: Format check
         run: test -z "$(gofmt -l .)"
       - name: Vet
         run: go vet ./...
-      - name: Test
-        env:
-          GOPROXY: "off"
-          GOSUMDB: "off"
-        run: go test -race -count=1 ./...
-      - name: TypeScript cross-language tests (with Go, offline)
-        working-directory: ts
+      - name: Go tests with Node absent (offline)
         env:
           GOPROXY: "off"
           GOSUMDB: "off"
         run: |
-          npm test
-          npm run test:vitest
+          GO_DIR="$(dirname "$(command -v go)")"
+          NONODE_BIN="$(mktemp -d)"
+          trap 'rm -rf "$NONODE_BIN"' EXIT
+          for tool in sh bash env dirname basename cat cp rm mv mkdir mktemp uname git cc gcc clang ld ar nm; do
+            TOOL_PATH="$(command -v "$tool" || true)"
+            if [ -n "$TOOL_PATH" ]; then
+              ln -sf "$TOOL_PATH" "$NONODE_BIN/$tool"
+            fi
+          done
+          CLEAN_PATH="$GO_DIR:$NONODE_BIN"
+          if PATH="$CLEAN_PATH" command -v node >/dev/null 2>&1; then
+            echo "node unexpectedly present in CLEAN_PATH"
+            exit 1
+          fi
+          PATH="$CLEAN_PATH" go test -race -count=1 ./...
 
-  ts:
+  ts-isolated:
     strategy:
       fail-fast: false
       matrix:
@@ -69,7 +70,7 @@ jobs:
           npm -v
       - name: Install dependencies
         run: npm ci
-      - name: Typecheck and test without go in PATH
+      - name: Typecheck and test with Go absent
         run: |
           NODE_DIR="$(dirname "$(command -v node)")"
           NOGO_BIN="$(mktemp -d)"
@@ -88,50 +89,95 @@ jobs:
           PATH="$CLEAN_PATH" npm run typecheck
           PATH="$CLEAN_PATH" SNIB_EXPECT_NO_GO=1 npm test
           PATH="$CLEAN_PATH" SNIB_EXPECT_NO_GO=1 npm run test:vitest
-      - name: Pack and verify tarball install in clean project
+      - name: Pack, install tarball in clean project, and run examples
         run: |
+          REPO_ROOT="$(cd .. && pwd)"
           TARBALL="$(npm pack --silent)"
           tar -tzf "$TARBALL" | grep -qx "package/LICENSE"
           TMPDIR="$(mktemp -d)"
           trap 'rm -rf "$TMPDIR"' EXIT
           cp "$TARBALL" "$TMPDIR/"
+          cp -R "$REPO_ROOT/examples/fixtures" "$TMPDIR/fixtures"
           cd "$TMPDIR"
           npm init -y >/dev/null
           npm pkg set type=module
           npm install "./$TARBALL" typescript@^6.0.3 >/dev/null
-          cat <<'EOF' > tsconfig.json
-          {"compilerOptions":{"target":"ES2022","module":"NodeNext","moduleResolution":"NodeNext","strict":true,"noEmit":true},"include":["*.ts"]}
-          EOF
-          cat <<'EOF' > tabs.ts
-          export type Tab = "general" | "editor";
-          export const MENU = [{ id: "general" }, { id: "editor" }] as const;
-          EOF
-          cat <<'EOF' > check.mjs
+          cat <<'EOF' > verify-examples.mjs
+          import assert from "node:assert/strict";
           import { enrolled, expectViolation, fixture, invariant, open } from "@paintedwolf/snib";
-          const rule = invariant({
-            name: "tabs",
-            claim: "Declared tabs match menu.",
-            anchors: ["tabs.ts"],
-            check(r) {
+
+          const tabs = invariant({
+            name: "tabs-registered",
+            claim: "Each declared tab appears exactly once in the menu, and the menu has no other entry.",
+            anchors: ["tabs.yaml", "menu.json"],
+            async check(r) {
               r.exactCoverage(
                 "menu",
-                { name: "declared", items: r.ts.stringUnion("tabs.ts", "Tab") },
-                { name: "registered", items: r.ts.arrayKeys("tabs.ts", "MENU", "id") },
+                { name: "tabs", items: await r.data.values("tabs.yaml", "tabs[*]") },
+                { name: "menu", items: await r.data.values("menu.json", "ids[*]") },
               );
             },
           });
-          const snib = await open({ root: "." });
+
+          const snib = await open({ root: "fixtures/complete" });
           try {
-            await snib.assert(rule);
+            await snib.assert(tabs);
           } finally {
             await snib.close();
           }
-          if (typeof fixture !== "function" || typeof expectViolation !== "function" || typeof enrolled !== "function") {
-            throw new Error("missing public exports");
-          }
+
+          const missing = await fixture(tabs, "fixtures/missing");
+          expectViolation(missing, { call: "menu", finding: "only_in_declared", key: "editor", file: "tabs.yaml", line: 3, column: 5 });
+
+          const extra = await fixture(tabs, "fixtures/extra");
+          expectViolation(extra, { call: "menu", finding: "only_in_registered", key: "search", file: "menu.json", line: 5, column: 5 });
+
+          const repeated = await fixture(tabs, "fixtures/repeated");
+          expectViolation(repeated, { call: "menu", finding: "duplicate_in_registered", key: "editor", file: "menu.json", line: 5, column: 5 });
+          assert.deepEqual(repeated.findings[0]?.evidence, [{ file: "menu.json", line: 4, column: 5 }]);
+
+          enrolled([tabs], [missing, extra, repeated]);
           EOF
-          node check.mjs
+          node verify-examples.mjs
           rm -f "$OLDPWD/$TARBALL"
+
+  cross-language:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-24.04, macos-15]
+        node: ["20", "node"]
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          go-version-file: go.mod
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
+        with:
+          node-version: ${{ matrix.node }}
+      - name: Install TypeScript toolchain
+        working-directory: ts
+        run: npm ci
+      - name: Rebuild exporter bundle and compare with committed file
+        run: |
+          npm --prefix ts run build:exporter
+          git diff --exit-code tsfacts/exporter.mjs
+      - name: Go tests and 4-mode conformance with Node present (offline)
+        env:
+          GOPROXY: "off"
+          GOSUMDB: "off"
+        run: go test -tags=crosslang -race -count=1 ./...
+      - name: TypeScript cross-language tests and 4-mode conformance with Go present (offline)
+        working-directory: ts
+        env:
+          GOPROXY: "off"
+          GOSUMDB: "off"
+        run: |
+          npm run test:crosslang
+          npm run test:vitest:crosslang
 
   dco:
     runs-on: ubuntu-24.04
