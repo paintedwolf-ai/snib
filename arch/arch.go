@@ -211,7 +211,7 @@ func RequireCalls(r *snib.Run, id string, sources []snib.Identity, targets ...sn
 
 	allValid := true
 	for _, s := range sources {
-		if !validateTarget(r, progs, s, kindFuncOrMethod) {
+		if !validateTarget(r, progs, s, kindFuncDecl) {
 			allValid = false
 		}
 	}
@@ -502,7 +502,7 @@ func Precedes(r *snib.Run, id string, within []snib.Identity, first, second snib
 
 	allValid := true
 	for _, w := range within {
-		if !validateTarget(r, progs, w, kindFuncOrMethod) {
+		if !validateTarget(r, progs, w, kindFuncDecl) {
 			allValid = false
 		}
 	}

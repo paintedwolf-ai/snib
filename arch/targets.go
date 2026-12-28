@@ -16,7 +16,8 @@ type allowedKinds uint8
 
 const (
 	kindRefTarget    allowedKinds = iota + 1 // func, method, var, const
-	kindFuncOrMethod                         // func, method
+	kindFuncOrMethod                         // func, method (including interface methods)
+	kindFuncDecl                             // func or concrete method with an *ast.FuncDecl
 	kindNamedType                            // named type (Recv == "")
 )
 
@@ -24,7 +25,7 @@ func (k allowedKinds) accepts(ok snib.ObjectKind) bool {
 	switch k {
 	case kindRefTarget:
 		return ok == snib.ObjFunc || ok == snib.ObjMethod || ok == snib.ObjVar || ok == snib.ObjConst
-	case kindFuncOrMethod:
+	case kindFuncOrMethod, kindFuncDecl:
 		return ok == snib.ObjFunc || ok == snib.ObjMethod
 	case kindNamedType:
 		return ok == snib.ObjType
@@ -70,14 +71,15 @@ type targetLookup struct {
 
 func lookupTargetInProgram(g *snib.GoCorpus, prog *snib.Program, id snib.Identity, allowed allowedKinds) targetLookup {
 	if id.Pkg == "" && id.Recv == "error" && id.Name == "Error" {
-		if allowed.accepts(snib.ObjMethod) {
+		if allowed == kindRefTarget || allowed == kindFuncOrMethod {
 			return targetLookup{status: lookupValid, kind: snib.ObjMethod}
 		}
 		return targetLookup{status: lookupWrongKind}
 	}
 
 	var pkg *types.Package
-	if tp, ok := prog.Packages[id.Pkg]; ok {
+	tp, inProg := prog.Packages[id.Pkg]
+	if inProg {
 		pkg = tp.Types
 	} else if _, inMain := pkgPathToDir(g.Module, id.Pkg); inMain {
 		return targetLookup{status: lookupAbsent}
@@ -123,6 +125,14 @@ func lookupTargetInProgram(g *snib.GoCorpus, prog *snib.Program, id snib.Identit
 		if allowed == kindNamedType && named == nil {
 			return targetLookup{status: lookupWrongKind}
 		}
+		if allowed == kindFuncDecl {
+			if tp == nil {
+				return targetLookup{status: lookupWrongKind}
+			}
+			if _, decl := findFuncDecl(tp, id); decl == nil {
+				return targetLookup{status: lookupWrongKind}
+			}
+		}
 		return targetLookup{status: lookupValid, kind: kind, named: named}
 	}
 
@@ -157,6 +167,14 @@ func lookupTargetInProgram(g *snib.GoCorpus, prog *snib.Program, id snib.Identit
 	}
 	if !allowed.accepts(kind) {
 		return targetLookup{status: lookupWrongKind}
+	}
+	if allowed == kindFuncDecl {
+		if tp == nil {
+			return targetLookup{status: lookupWrongKind}
+		}
+		if _, decl := findFuncDecl(tp, id); decl == nil {
+			return targetLookup{status: lookupWrongKind}
+		}
 	}
 	return targetLookup{status: lookupValid, kind: kind}
 }

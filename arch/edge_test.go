@@ -1,6 +1,8 @@
 package arch_test
 
 import (
+	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 
@@ -748,6 +750,294 @@ func TestExcludeTypeCheckNonTestFilesReportedUnexamined(t *testing.T) {
 		snibtest.Expect(t, res, snibtest.Passes, 0)
 		if len(res.Unexamined) != 1 || res.Unexamined[0] != "test/helper/helper.go" {
 			t.Fatalf("Unexamined = %v, want [test/helper/helper.go]", res.Unexamined)
+		}
+	})
+}
+
+func writeTestRepo(t *testing.T, goMod string, files map[string]string) string {
+	t.Helper()
+	dir := t.TempDir()
+	if err := os.WriteFile(filepath.Join(dir, "go.mod"), []byte(goMod), 0o644); err != nil {
+		t.Fatalf("write go.mod: %v", err)
+	}
+	for rel, content := range files {
+		p := filepath.Join(dir, filepath.FromSlash(rel))
+		if err := os.MkdirAll(filepath.Dir(p), 0o755); err != nil {
+			t.Fatalf("mkdir %s: %v", rel, err)
+		}
+		if err := os.WriteFile(p, []byte(content), 0o644); err != nil {
+			t.Fatalf("write %s: %v", rel, err)
+		}
+	}
+	return dir
+}
+
+func TestExplicitUntaggedContextOverridesAmbientGOFLAGS(t *testing.T) {
+	files := map[string]string{
+		"internal/hook/hook.go": "package hook\n\nfunc Init() {}\n",
+		"internal/p/p.go":       "package p\n\nfunc Run() {}\n",
+		"internal/p/register.go": "//go:build reg\n\npackage p\n\nimport _ \"" + testMod + "/internal/hook\"\n",
+	}
+	rule := snib.Invariant{
+		Name:    "req-hook-import",
+		Claim:   "Package p imports internal/hook in every evaluated build context.",
+		Anchors: []snib.Anchor{snib.Package("internal/p")},
+		Check: func(r *snib.Run) {
+			arch.RequireImports(r, "reg",
+				arch.Packages("internal/p"),
+				arch.Packages("internal/hook"))
+		},
+	}
+
+	explicitLayout := snib.Layout{
+		GoRoots:     []string{"."},
+		SourceRoots: []string{"."},
+		Contexts: []snib.BuildContext{
+			{GOOS: "linux", GOARCH: "amd64"},
+			{GOOS: "linux", GOARCH: "amd64", Tags: []string{"reg"}},
+		},
+	}
+
+	t.Run("explicit untagged context reports no_import despite ambient GOFLAGS=-tags=reg", func(t *testing.T) {
+		t.Setenv("GOFLAGS", "-tags=reg")
+		dir := writeTestRepo(t, modHeader(""), files)
+		c := snib.Load(dir, explicitLayout)
+		defer c.Close()
+
+		res := snib.Evaluate(c, rule)
+		snibtest.Expect(t, res, snibtest.Violates, 1)
+		if len(res.Unexamined) != 0 {
+			t.Fatalf("Unexamined = %v, want empty", res.Unexamined)
+		}
+		snibtest.ExpectSite(t, res.Violations, "internal/p/p.go", 1, 1, snib.ID{
+			Call:    "reg",
+			Finding: "no_import",
+			Key:     "internal/p",
+		})
+	})
+
+	t.Run("cleared GOFLAGS control reports the same no_import", func(t *testing.T) {
+		t.Setenv("GOFLAGS", "")
+		dir := writeTestRepo(t, modHeader(""), files)
+		c := snib.Load(dir, explicitLayout)
+		defer c.Close()
+
+		res := snib.Evaluate(c, rule)
+		snibtest.Expect(t, res, snibtest.Violates, 1)
+		snibtest.ExpectSite(t, res.Violations, "internal/p/p.go", 1, 1, snib.ID{
+			Call:    "reg",
+			Finding: "no_import",
+			Key:     "internal/p",
+		})
+	})
+
+	t.Run("default context inherits ambient GOFLAGS=-tags=reg when Layout.Contexts is omitted", func(t *testing.T) {
+		t.Setenv("GOFLAGS", "-tags=reg")
+		dir := writeTestRepo(t, modHeader(""), files)
+		c := snib.Load(dir, archLayout)
+		defer c.Close()
+
+		res := snib.Evaluate(c, rule)
+		snibtest.Expect(t, res, snibtest.Passes, 0)
+		if len(res.Unexamined) != 0 {
+			t.Fatalf("Unexamined = %v, want empty", res.Unexamined)
+		}
+	})
+}
+
+func TestMixedConcreteAndInterfaceSources(t *testing.T) {
+	ctxOrders := []struct {
+		name string
+		ctxs []snib.BuildContext
+	}{
+		{"linux-then-darwin", []snib.BuildContext{{GOOS: "linux", GOARCH: "amd64"}, {GOOS: "darwin", GOARCH: "arm64"}}},
+		{"darwin-then-linux", []snib.BuildContext{{GOOS: "darwin", GOARCH: "arm64"}, {GOOS: "linux", GOARCH: "amd64"}}},
+	}
+
+	mixedFiles := map[string]string{
+		"internal/p/common.go": `package p
+
+func First()  {}
+func Second() {}
+`,
+		"internal/p/p_linux.go": `//go:build linux
+
+package p
+
+type T struct{}
+
+func (T) Gate() {
+	First()
+	Second()
+}
+`,
+		"internal/p/p_darwin.go": `//go:build darwin
+
+package p
+
+type T interface {
+	Gate()
+}
+`,
+	}
+
+	t.Run("RequireCalls rejects mixed concrete and interface source in both context orders", func(t *testing.T) {
+		for _, ord := range ctxOrders {
+			t.Run(ord.name, func(t *testing.T) {
+				layout := snib.Layout{
+					GoRoots:     []string{"."},
+					SourceRoots: []string{"."},
+					Contexts:    ord.ctxs,
+				}
+				c := snibtest.Fixture(t, layout, modHeader(""), mixedFiles)
+				defer c.Close()
+
+				rule := snib.Invariant{
+					Name:    "mixed-req-calls",
+					Claim:   "Concrete method in one context and interface method in another must fail invalid_target.",
+					Anchors: []snib.Anchor{snib.Package("internal/p")},
+					Check: func(r *snib.Run) {
+						arch.RequireCalls(r, "call",
+							[]snib.Identity{{Pkg: testMod + "/internal/p", Recv: "T", Name: "Gate"}},
+							snib.Identity{Pkg: testMod + "/internal/p", Name: "First"})
+					},
+				}
+				snibtest.Expect(t, snib.Evaluate(c, rule), snibtest.UndeclaredTarget, 1)
+			})
+		}
+	})
+
+	t.Run("Precedes rejects mixed concrete and interface source in both context orders", func(t *testing.T) {
+		for _, ord := range ctxOrders {
+			t.Run(ord.name, func(t *testing.T) {
+				layout := snib.Layout{
+					GoRoots:     []string{"."},
+					SourceRoots: []string{"."},
+					Contexts:    ord.ctxs,
+				}
+				c := snibtest.Fixture(t, layout, modHeader(""), mixedFiles)
+				defer c.Close()
+
+				rule := snib.Invariant{
+					Name:    "mixed-precedes",
+					Claim:   "Concrete method in one context and interface method in another must fail invalid_target.",
+					Anchors: []snib.Anchor{snib.Package("internal/p")},
+					Check: func(r *snib.Run) {
+						arch.Precedes(r, "ord",
+							[]snib.Identity{{Pkg: testMod + "/internal/p", Recv: "T", Name: "Gate"}},
+							snib.Identity{Pkg: testMod + "/internal/p", Name: "First"},
+							snib.Identity{Pkg: testMod + "/internal/p", Name: "Second"})
+					},
+				}
+				snibtest.Expect(t, snib.Evaluate(c, rule), snibtest.UndeclaredTarget, 1)
+			})
+		}
+	})
+
+	t.Run("interface methods remain valid callees in RequireCalls and Precedes", func(t *testing.T) {
+		files := map[string]string{
+			"internal/p/p.go": `package p
+
+type Runner interface {
+	First()
+	Second()
+}
+
+func Gate(r Runner) {
+	r.First()
+	r.Second()
+}
+`,
+		}
+		c := snibtest.Fixture(t, archLayout, modHeader(""), files)
+		defer c.Close()
+
+		reqRule := snib.Invariant{
+			Name:    "iface-callee-req",
+			Claim:   "Interface methods stay valid callees in RequireCalls.",
+			Anchors: []snib.Anchor{snib.Package("internal/p")},
+			Check: func(r *snib.Run) {
+				arch.RequireCalls(r, "call",
+					[]snib.Identity{{Pkg: testMod + "/internal/p", Name: "Gate"}},
+					snib.Identity{Pkg: testMod + "/internal/p", Recv: "Runner", Name: "First"})
+			},
+		}
+		snibtest.Expect(t, snib.Evaluate(c, reqRule), snibtest.Passes, 0)
+
+		precRule := snib.Invariant{
+			Name:    "iface-callee-prec",
+			Claim:   "Interface methods stay valid callees in Precedes.",
+			Anchors: []snib.Anchor{snib.Package("internal/p")},
+			Check: func(r *snib.Run) {
+				arch.Precedes(r, "ord",
+					[]snib.Identity{{Pkg: testMod + "/internal/p", Name: "Gate"}},
+					snib.Identity{Pkg: testMod + "/internal/p", Recv: "Runner", Name: "First"},
+					snib.Identity{Pkg: testMod + "/internal/p", Recv: "Runner", Name: "Second"})
+			},
+		}
+		snibtest.Expect(t, snib.Evaluate(c, precRule), snibtest.Passes, 0)
+	})
+
+	t.Run("genuinely absent platform-specific source stays valid in both context orders", func(t *testing.T) {
+		absentFiles := map[string]string{
+			"internal/p/common.go": `package p
+
+func First()  {}
+func Second() {}
+`,
+			"internal/p/p_linux.go": `//go:build linux
+
+package p
+
+type T struct{}
+
+func (T) Gate() {
+	First()
+	Second()
+}
+`,
+			"internal/p/p_darwin.go": `//go:build darwin
+
+package p
+
+func DarwinOther() {}
+`,
+		}
+		for _, ord := range ctxOrders {
+			t.Run(ord.name, func(t *testing.T) {
+				layout := snib.Layout{
+					GoRoots:     []string{"."},
+					SourceRoots: []string{"."},
+					Contexts:    ord.ctxs,
+				}
+				c := snibtest.Fixture(t, layout, modHeader(""), absentFiles)
+				defer c.Close()
+
+				reqRule := snib.Invariant{
+					Name:    "absent-src-req",
+					Claim:   "Genuinely absent platform-specific source passes RequireCalls.",
+					Anchors: []snib.Anchor{snib.Package("internal/p")},
+					Check: func(r *snib.Run) {
+						arch.RequireCalls(r, "call",
+							[]snib.Identity{{Pkg: testMod + "/internal/p", Recv: "T", Name: "Gate"}},
+							snib.Identity{Pkg: testMod + "/internal/p", Name: "First"})
+					},
+				}
+				snibtest.Expect(t, snib.Evaluate(c, reqRule), snibtest.Passes, 0)
+
+				precRule := snib.Invariant{
+					Name:    "absent-src-prec",
+					Claim:   "Genuinely absent platform-specific source passes Precedes.",
+					Anchors: []snib.Anchor{snib.Package("internal/p")},
+					Check: func(r *snib.Run) {
+						arch.Precedes(r, "ord",
+							[]snib.Identity{{Pkg: testMod + "/internal/p", Recv: "T", Name: "Gate"}},
+							snib.Identity{Pkg: testMod + "/internal/p", Name: "First"},
+							snib.Identity{Pkg: testMod + "/internal/p", Name: "Second"})
+					},
+				}
+				snibtest.Expect(t, snib.Evaluate(c, precRule), snibtest.Passes, 0)
+			})
 		}
 	})
 }
