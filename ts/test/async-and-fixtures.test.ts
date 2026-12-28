@@ -6,7 +6,9 @@ import {
   fixture,
   invariant,
   open,
+  type Invariant,
   type Item,
+  type Run,
 } from "../src/index.js";
 import { RunImpl } from "../src/run.js";
 import { withTempFixture } from "./helpers.js";
@@ -667,5 +669,58 @@ describe("async fail-closed and fixtures API", () => {
         await assert.rejects(() => snib.evaluate(rule), /closed session/i);
       },
     );
+  });
+
+  it("preserves the original rule receiver for method-based Invariant instances in evaluate and fixture", async () => {
+    class MethodRule implements Invariant {
+      readonly name = "method-rule";
+      readonly claim = "Class-based invariant preserves its receiver in evaluate and fixture.";
+      readonly anchors = ["a.ts"] as const;
+      enabled = true;
+
+      check(r: Run): void {
+        if (this.enabled) {
+          r.report(
+            {
+              call: "a",
+              finding: "bad",
+              key: "k",
+              file: "a.ts",
+              line: 1,
+              column: 1,
+            },
+            "bad",
+          );
+        }
+      }
+    }
+
+    await withTempFixture({ "a.ts": `export const X = 1;\n` }, async (dir) => {
+      const rule = new MethodRule();
+
+      const snib = await open({ root: dir });
+      try {
+        const evalRes = await snib.evaluate(rule);
+        assert.equal(evalRes.passed, false);
+        assert.equal(evalRes.findings.length, 1);
+        assert.equal(evalRes.findings[0]!.kind, "violation");
+        assert.equal(evalRes.findings[0]!.call, "a");
+        assert.equal(evalRes.findings[0]!.finding, "bad");
+      } finally {
+        await snib.close();
+      }
+
+      const fixRes = await fixture(rule, dir);
+      assert.equal(fixRes.passed, false);
+      expectViolation(fixRes, {
+        call: "a",
+        finding: "bad",
+        key: "k",
+        file: "a.ts",
+        line: 1,
+        column: 1,
+      });
+      enrolled([rule], [fixRes]);
+    });
   });
 });

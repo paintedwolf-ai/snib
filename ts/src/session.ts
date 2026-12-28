@@ -282,7 +282,7 @@ class SessionImpl implements Session {
       let outcome: CallbackOutcome = { failed: false };
       let thenable: PromiseLike<unknown> | undefined;
       try {
-        const ret: unknown = rule.check(run);
+        const ret: unknown = rule.check.call(rawRule, run);
         if (isThenable(ret)) {
           thenable = ret;
         }
