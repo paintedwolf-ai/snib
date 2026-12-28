@@ -117,13 +117,17 @@ packages across every configured build context in `Layout.Contexts`.
   package only, no subpackages). An owner unused across every build context is
   a `stale_exemption`. `snibtest.Bare` clears exemptions while leaving owners
   in force.
-- **Build contexts and unexamined files:** Architecture checks evaluate every
-  context in `Layout.Contexts` (default: host `go env`; explicit contexts have
-  cgo off unless `Cgo: true`) and merge findings. Any non-test Go file in scope
-  compiled by no context fails the check with an `error` listing the files
-  unless declared in `Layout.Unexamined` with a reason. An entry in
-  `Layout.Unexamined` for a file compiled by at least one context is a
-  `stale_exemption`. Test files are not examined by architecture checks.
+- **Build contexts, scope exclusions, and unexamined files:** Architecture
+  checks evaluate every context in `Layout.Contexts` (default: host `go env`;
+  explicit contexts have cgo off unless `Cgo: true`) and merge findings.
+  Exemption identity (`{Call, Finding, Key}`) is shared across build contexts.
+  Architecture coverage examines non-test `.go` files under the configured
+  `Layout.GoRoots` and `Layout.Contexts` only, excluding standard non-source
+  directories (`.git`, `node_modules`, `vendor`, `testdata`) and test files.
+  Any non-test Go file in scope compiled by no context fails the check with an
+  `error` listing the files unless declared in `Layout.Unexamined` with a
+  reason. An entry in `Layout.Unexamined` for a file compiled by at least one
+  context is a `stale_exemption`.
 
 ## Evidence readers
 
