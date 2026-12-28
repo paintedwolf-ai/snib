@@ -1,0 +1,30 @@
+{
+  "name": "yaml-flow-map-spaced-colon",
+  "claim": "Flow mapping key with space after ':' before ',' is accepted.",
+  "anchors": [
+    "data.yaml",
+    "ref.json"
+  ],
+  "check": {
+    "kind": "exact_coverage",
+    "call": "vals",
+    "sides": [
+      {
+        "name": "data",
+        "query": {
+          "kind": "data_keys",
+          "file": "data.yaml",
+          "path": "m"
+        }
+      },
+      {
+        "name": "ref",
+        "query": {
+          "kind": "data_values",
+          "file": "ref.json",
+          "path": "m[*]"
+        }
+      }
+    ]
+  }
+}

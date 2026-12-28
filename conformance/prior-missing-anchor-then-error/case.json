@@ -1,0 +1,30 @@
+{
+  "name": "prior-missing-anchor-then-error",
+  "claim": "Prior missing_anchor on side A is preserved when side B fails with a fatal error.",
+  "anchors": [
+    "a.json",
+    "b.json"
+  ],
+  "check": {
+    "kind": "exact_coverage",
+    "call": "cov",
+    "sides": [
+      {
+        "name": "left",
+        "query": {
+          "kind": "data_values",
+          "file": "a.json",
+          "path": "missing"
+        }
+      },
+      {
+        "name": "right",
+        "query": {
+          "kind": "data_values",
+          "file": "b.json",
+          "path": "bad"
+        }
+      }
+    ]
+  }
+}

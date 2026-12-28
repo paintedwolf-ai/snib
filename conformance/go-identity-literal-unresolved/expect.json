@@ -1,0 +1,14 @@
+{
+  "findings": [
+    {
+      "kind": "unresolved",
+      "rule": "go-identity-literal-unresolved",
+      "call": "",
+      "finding": "",
+      "key": "",
+      "file": "pkg/reg.go",
+      "line": 6,
+      "column": 7
+    }
+  ]
+}

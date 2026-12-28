@@ -1,0 +1,15 @@
+{
+  "findings": [],
+  "consumed_exemptions": [
+    {
+      "call": "cov",
+      "finding": "only_in_declared",
+      "key": "only_decl"
+    },
+    {
+      "call": "cov",
+      "finding": "only_in_registered",
+      "key": "only_reg"
+    }
+  ]
+}

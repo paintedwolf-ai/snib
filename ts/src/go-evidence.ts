@@ -1,7 +1,16 @@
 import { spawn } from "node:child_process";
 import fs from "node:fs";
 import path from "node:path";
-import type { GoOptions, GoProjection, GoQuery, Item, OutcomeKind, Site } from "./types.js";
+import { parseStrictJson } from "./json-scanner.js";
+import type {
+  GoBuildContext,
+  GoOptions,
+  GoProjection,
+  GoQuery,
+  Item,
+  OutcomeKind,
+  Site,
+} from "./types.js";
 import { isBlank, isValidCorpusRel } from "./utf8.js";
 
 export const RELEASE_VERSION = "0.4.0";
@@ -105,7 +114,7 @@ const VALID_FINDING_KINDS = new Set<OutcomeKind>([
 ]);
 
 export function normalizeGoModule(mod: string): string | null {
-  if (typeof mod !== "string") return null;
+  if (typeof mod !== "string" || LONE_SURROGATE_RE.test(mod)) return null;
   if (mod === "" || mod === ".") return ".";
   if (mod.includes("\\") || mod.startsWith("/") || /^[A-Za-z]:/.test(mod)) {
     return null;
@@ -120,40 +129,40 @@ export function validateGoQuery(q: GoQuery): string | null {
   if (!q || typeof q !== "object") {
     return "invalid Go query";
   }
-  if (typeof q.pkg !== "string" || isBlank(q.pkg)) {
-    return "Go query requires a nonblank pkg";
+  if (typeof q.pkg !== "string" || isBlank(q.pkg) || LONE_SURROGATE_RE.test(q.pkg)) {
+    return "Go query requires a valid nonblank pkg";
   }
   switch (q.kind) {
     case "string_constants":
-      if (typeof q.type !== "string" || isBlank(q.type)) {
-        return "go.stringConstants requires a nonblank type name";
+      if (typeof q.type !== "string" || isBlank(q.type) || LONE_SURROGATE_RE.test(q.type)) {
+        return "go.stringConstants requires a valid nonblank type name";
       }
       if (q.projection !== "value" && q.projection !== "identity") {
         return `go.stringConstants invalid projection "${String(q.projection)}"`;
       }
       return null;
     case "array_keys":
-      if (typeof q.symbol !== "string" || isBlank(q.symbol)) {
-        return "go.arrayKeys requires a nonblank symbol name";
+      if (typeof q.symbol !== "string" || isBlank(q.symbol) || LONE_SURROGATE_RE.test(q.symbol)) {
+        return "go.arrayKeys requires a valid nonblank symbol name";
       }
-      if (typeof q.field !== "string" || isBlank(q.field)) {
-        return "go.arrayKeys requires a nonblank field name";
+      if (typeof q.field !== "string" || isBlank(q.field) || LONE_SURROGATE_RE.test(q.field)) {
+        return "go.arrayKeys requires a valid nonblank field name";
       }
       if (q.projection !== "value" && q.projection !== "identity") {
         return `go.arrayKeys invalid projection "${String(q.projection)}"`;
       }
       return null;
     case "map_keys":
-      if (typeof q.symbol !== "string" || isBlank(q.symbol)) {
-        return "go.mapKeys requires a nonblank symbol name";
+      if (typeof q.symbol !== "string" || isBlank(q.symbol) || LONE_SURROGATE_RE.test(q.symbol)) {
+        return "go.mapKeys requires a valid nonblank symbol name";
       }
       if (q.projection !== "value" && q.projection !== "identity") {
         return `go.mapKeys invalid projection "${String(q.projection)}"`;
       }
       return null;
     case "strings":
-      if (typeof q.symbol !== "string" || isBlank(q.symbol)) {
-        return "go.strings requires a nonblank symbol name";
+      if (typeof q.symbol !== "string" || isBlank(q.symbol) || LONE_SURROGATE_RE.test(q.symbol)) {
+        return "go.strings requires a valid nonblank symbol name";
       }
       return null;
     default:
@@ -285,6 +294,18 @@ function decodeUtf8Strict(buf: Buffer): string | null {
   }
 }
 
+const ROOT_KEYS = new Set(["release", "error", "results"]);
+const ENTRY_KEYS = new Set(["id", "items", "finding"]);
+const ITEM_KEYS = new Set(["key", "file", "line", "column", "derived"]);
+const FINDING_KEYS = new Set(["kind", "file", "line", "column", "message"]);
+
+function hasOnlyKeys(obj: object, allowed: ReadonlySet<string>): boolean {
+  for (const k of Object.keys(obj)) {
+    if (!allowed.has(k)) return false;
+  }
+  return true;
+}
+
 function parseAndValidateResponse(
   stdoutBuf: Buffer,
   orderedQueries: readonly { readonly id: string; readonly key: string; readonly query: GoQuery }[],
@@ -302,6 +323,16 @@ function parseAndValidateResponse(
       message: "snib-facts output contains an unpaired UTF-16 surrogate escape",
     };
   }
+  try {
+    // Rejects duplicate object keys recursively, trailing content, and malformed RFC 8259 JSON.
+    parseStrictJson("snib-facts", stdoutBuf);
+  } catch (err) {
+    const msg = err instanceof Error ? err.message : String(err);
+    return {
+      ok: false,
+      message: `snib-facts produced invalid JSON output: ${msg}`,
+    };
+  }
   let parsed: GoFactsResponse;
   try {
     parsed = JSON.parse(stdout) as GoFactsResponse;
@@ -312,10 +343,10 @@ function parseAndValidateResponse(
       message: `snib-facts produced invalid JSON output: ${msg}`,
     };
   }
-  if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) {
+  if (!parsed || typeof parsed !== "object" || Array.isArray(parsed) || !hasOnlyKeys(parsed, ROOT_KEYS)) {
     return {
       ok: false,
-      message: "snib-facts output is not a JSON object",
+      message: "snib-facts output is not a valid response object",
     };
   }
 
@@ -349,8 +380,8 @@ function parseAndValidateResponse(
   const byKey = new Map<string, GoQueryResult>();
 
   for (const rawEntry of parsed.results) {
-    if (!rawEntry || typeof rawEntry !== "object" || Array.isArray(rawEntry)) {
-      return { ok: false, message: "snib-facts response contains non-object result entry" };
+    if (!rawEntry || typeof rawEntry !== "object" || Array.isArray(rawEntry) || !hasOnlyKeys(rawEntry, ENTRY_KEYS)) {
+      return { ok: false, message: "snib-facts response contains malformed result entry" };
     }
     const entry = rawEntry as GoFactsResponseEntry;
     if (typeof entry.id !== "string" || !expectedById.has(entry.id)) {
@@ -391,6 +422,7 @@ function parseAndValidateResponse(
           !rawItem ||
           typeof rawItem !== "object" ||
           Array.isArray(rawItem) ||
+          !hasOnlyKeys(rawItem, ITEM_KEYS) ||
           typeof rawItem.key !== "string" ||
           LONE_SURROGATE_RE.test(rawItem.key) ||
           typeof rawItem.file !== "string" ||
@@ -424,6 +456,7 @@ function parseAndValidateResponse(
         !f ||
         typeof f !== "object" ||
         Array.isArray(f) ||
+        !hasOnlyKeys(f, FINDING_KEYS) ||
         typeof f.kind !== "string" ||
         !VALID_FINDING_KINDS.has(f.kind as OutcomeKind) ||
         typeof f.file !== "string" ||
@@ -466,11 +499,76 @@ function parseAndValidateResponse(
   return { ok: true, byKey };
 }
 
+interface ActiveProcess {
+  readonly cancel: () => void;
+  readonly exited: Promise<void>;
+}
+
+function findActiveGoWork(moduleAbs: string): string | null {
+  let cur = path.resolve(moduleAbs);
+  for (;;) {
+    const candidate = path.join(cur, "go.work");
+    if (fs.existsSync(candidate)) {
+      return candidate;
+    }
+    const parent = path.dirname(cur);
+    if (parent === cur) break;
+    cur = parent;
+  }
+  return null;
+}
+
+function checkActiveWorkspace(
+  moduleAbs: string,
+  ambientEnv: NodeJS.ProcessEnv,
+): string | null {
+  const gowork = ambientEnv["GOWORK"] ?? "";
+  if (gowork === "off") {
+    return null;
+  }
+  if (gowork !== "" && gowork !== "auto") {
+    return `active Go workspace (GOWORK="${gowork}") is not supported; set GOWORK=off to run in standalone go.mod mode`;
+  }
+  const workPath = findActiveGoWork(moduleAbs);
+  if (workPath !== null) {
+    return `active Go workspace detected at "${workPath}": Go workspaces are not supported; set GOWORK=off to run in standalone go.mod mode`;
+  }
+  return null;
+}
+
+function layoutDiagnosticSuffix(moduleAbs: string): string {
+  if (fs.existsSync(path.join(moduleAbs, "vendor"))) {
+    return ` (detected vendor/: vendor-only layouts are not supported (-mod=readonly); use a standalone go.mod with github.com/paintedwolf-ai/snib v${RELEASE_VERSION} available in the module cache or via replace)`;
+  }
+  return "";
+}
+
+function killProcessGroup(pid: number | undefined, child: ReturnType<typeof spawn>, useProcessGroup: boolean): void {
+  if (useProcessGroup && pid !== undefined) {
+    try {
+      process.kill(-pid, "SIGKILL");
+    } catch {
+      // Ignore kill race.
+    }
+  }
+  try {
+    child.kill("SIGKILL");
+  } catch {
+    // Ignore kill race.
+  }
+}
+
 function executeGoFacts(
   corpusRoot: string,
   moduleRel: string,
+  buildContext: GoBuildContext | undefined,
   queries: readonly GoQuery[],
+  activeProcs: Set<ActiveProcess>,
+  isClosed: () => boolean,
 ): Promise<GoBatchResult> {
+  if (isClosed()) {
+    return Promise.resolve({ ok: false, message: "session closed before Go facts exporter started" });
+  }
   const ordered: { readonly id: string; readonly key: string; readonly query: GoQuery }[] = [];
   const seenKeys = new Set<string>();
   for (const q of queries) {
@@ -492,27 +590,42 @@ function executeGoFacts(
     release: RELEASE_VERSION,
     root: corpusRoot,
     module: moduleRel === "." ? "" : moduleRel,
-    buildContext: {},
+    ...(buildContext !== undefined ? { buildContext } : {}),
     queries: ordered.map((e) => toRequestQuery(e.id, e.query)),
   };
   const payload = JSON.stringify(req);
 
   const override = runnerOverride;
   const cmd = override?.command ?? "go";
-  const args = override?.args ?? ["run", "github.com/paintedwolf-ai/snib/cmd/snib-facts"];
+  // Pass -mod=readonly as a CLI flag so ambient GOFLAGS (e.g. -tags=...) is preserved
+  // when buildContext is omitted. Standalone go.mod is required (GOWORK=off).
+  const args = override?.args ?? ["run", "-mod=readonly", "github.com/paintedwolf-ai/snib/cmd/snib-facts"];
   const timeoutMs = override?.timeoutMs ?? DEFAULT_TIMEOUT_MS;
+  const ambientEnv = override?.env ?? process.env;
+
+  if (cmd === "go" && override?.args === undefined) {
+    const wsErr = checkActiveWorkspace(moduleAbs, ambientEnv);
+    if (wsErr !== null) {
+      return Promise.resolve({ ok: false, message: wsErr });
+    }
+  }
+
   const env: NodeJS.ProcessEnv = {
-    ...(override?.env ?? process.env),
+    ...ambientEnv,
     GOWORK: "off",
     GOTOOLCHAIN: "local",
     GOPROXY: "off",
     GONOPROXY: "none",
     GOSUMDB: "off",
-    GOFLAGS: "-mod=readonly",
   };
 
   return new Promise<GoBatchResult>((resolve) => {
     let settled = false;
+    let resolveExited!: () => void;
+    const exited = new Promise<void>((r) => {
+      resolveExited = r;
+    });
+
     const finish = (res: GoBatchResult): void => {
       if (settled) return;
       settled = true;
@@ -531,6 +644,15 @@ function executeGoFacts(
       stdio: ["pipe", "pipe", "pipe"],
     });
 
+    const handle: ActiveProcess = {
+      cancel: () => {
+        killProcessGroup(child.pid, child, useProcessGroup);
+        finish({ ok: false, message: "session closed while Go facts exporter was running" });
+      },
+      exited,
+    };
+    activeProcs.add(handle);
+
     const stdoutChunks: Buffer[] = [];
     const stderrChunks: Buffer[] = [];
 
@@ -538,18 +660,7 @@ function executeGoFacts(
     child.stderr.on("data", (chunk: Buffer) => stderrChunks.push(chunk));
 
     const timer = setTimeout(() => {
-      if (useProcessGroup && child.pid !== undefined) {
-        try {
-          process.kill(-child.pid, "SIGKILL");
-        } catch {
-          // Ignore kill race.
-        }
-      }
-      try {
-        child.kill("SIGKILL");
-      } catch {
-        // Ignore kill race.
-      }
+      killProcessGroup(child.pid, child, useProcessGroup);
       finish({
         ok: false,
         message: `snib-facts timed out after ${timeoutMs}ms; ensure the Go toolchain is installed and go.mod requires github.com/paintedwolf-ai/snib v${RELEASE_VERSION}`,
@@ -558,6 +669,8 @@ function executeGoFacts(
     timer.unref?.();
 
     child.on("error", (err: NodeJS.ErrnoException) => {
+      activeProcs.delete(handle);
+      resolveExited();
       if (err.code === "ENOENT") {
         finish({
           ok: false,
@@ -572,6 +685,8 @@ function executeGoFacts(
     });
 
     child.on("close", (code, signal) => {
+      activeProcs.delete(handle);
+      resolveExited();
       const stdoutBuf = Buffer.concat(stdoutChunks);
       const stderr = Buffer.concat(stderrChunks).toString("utf8").trim();
 
@@ -599,16 +714,17 @@ function executeGoFacts(
           }
         }
         const detail = stderr || (signal ? `killed by signal ${signal}` : `exit code ${String(code)}`);
+        const layoutHint = layoutDiagnosticSuffix(moduleAbs);
         const needsSnibHint =
           detail.includes("no required module provides package") ||
           detail.includes("cannot find package") ||
           detail.includes("go.mod file not found");
         const installHint = needsSnibHint
-          ? `; add github.com/paintedwolf-ai/snib v${RELEASE_VERSION} to go.mod`
-          : `; ensure the Go toolchain is installed and go.mod requires github.com/paintedwolf-ai/snib v${RELEASE_VERSION}`;
+          ? `; add github.com/paintedwolf-ai/snib v${RELEASE_VERSION} to a standalone go.mod`
+          : `; ensure the Go toolchain is installed and a standalone go.mod requires github.com/paintedwolf-ai/snib v${RELEASE_VERSION}`;
         finish({
           ok: false,
-          message: `snib-facts failed (${detail})${installHint}`,
+          message: `snib-facts failed (${detail})${layoutHint}${installHint}`,
         });
         return;
       }
@@ -626,12 +742,15 @@ function executeGoFacts(
 export class GoFactsSession {
   private readonly corpusRoot: string;
   private readonly moduleRel: string | null;
+  private readonly buildContext: GoBuildContext | undefined;
   private readonly configError: string | null;
   private readonly explicitQueries: readonly GoQuery[] | undefined;
   private readonly declaredKeys: ReadonlySet<string> | undefined;
+  private readonly activeProcs = new Set<ActiveProcess>();
   private activeQueries: readonly GoQuery[] | undefined;
   private activeKeys: ReadonlySet<string> | undefined;
   private batchPromise: Promise<GoBatchResult> | undefined;
+  private closed = false;
 
   constructor(corpusRoot: string, options: GoOptions | undefined) {
     this.corpusRoot = corpusRoot;
@@ -648,6 +767,35 @@ export class GoFactsSession {
       return;
     }
     this.moduleRel = normMod;
+
+    if (options.buildContext !== undefined) {
+      const bc = options.buildContext;
+      if (
+        (bc.goos !== undefined && (typeof bc.goos !== "string" || LONE_SURROGATE_RE.test(bc.goos))) ||
+        (bc.goarch !== undefined && (typeof bc.goarch !== "string" || LONE_SURROGATE_RE.test(bc.goarch)))
+      ) {
+        this.configError = "go.buildContext contains invalid string";
+        return;
+      }
+      if (bc.tags !== undefined) {
+        if (!Array.isArray(bc.tags)) {
+          this.configError = "go.buildContext.tags must be an array of strings";
+          return;
+        }
+        for (const tag of bc.tags) {
+          if (typeof tag !== "string" || LONE_SURROGATE_RE.test(tag)) {
+            this.configError = "go.buildContext.tags contains invalid string";
+            return;
+          }
+        }
+      }
+      this.buildContext = Object.freeze({
+        ...(bc.goos !== undefined ? { goos: bc.goos } : {}),
+        ...(bc.goarch !== undefined ? { goarch: bc.goarch } : {}),
+        ...(bc.tags !== undefined ? { tags: Object.freeze([...bc.tags]) } : {}),
+        ...(bc.cgo !== undefined ? { cgo: bc.cgo } : {}),
+      });
+    }
 
     if (options.queries !== undefined) {
       if (!Array.isArray(options.queries)) {
@@ -715,7 +863,10 @@ export class GoFactsSession {
       this.batchPromise = executeGoFacts(
         this.corpusRoot,
         this.moduleRel!,
+        this.buildContext,
         this.activeQueries!,
+        this.activeProcs,
+        () => this.closed,
       );
     }
 
@@ -737,7 +888,27 @@ export class GoFactsSession {
           },
         };
       }
+      if (entry.ok) {
+        return {
+          ok: true,
+          items: entry.items.map((it) => ({ ...it })),
+        };
+      }
       return entry;
     });
+  }
+
+  /**
+   * Cancels any active Go exporter process group and awaits child exit.
+   * Note: if the parent Node process is terminated abruptly (e.g. SIGKILL),
+   * close() cannot run and child cleanup is left to the OS.
+   */
+  async close(): Promise<void> {
+    this.closed = true;
+    const procs = [...this.activeProcs];
+    for (const p of procs) {
+      p.cancel();
+    }
+    await Promise.all(procs.map((p) => p.exited));
   }
 }

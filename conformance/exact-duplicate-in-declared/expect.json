@@ -1,0 +1,21 @@
+{
+  "findings": [
+    {
+      "kind": "violation",
+      "rule": "exact-duplicate-in-declared",
+      "call": "cov",
+      "finding": "duplicate_in_declared",
+      "key": "alpha",
+      "file": "declared.yaml",
+      "line": 4,
+      "column": 5,
+      "evidence": [
+        {
+          "file": "declared.yaml",
+          "line": 2,
+          "column": 5
+        }
+      ]
+    }
+  ]
+}

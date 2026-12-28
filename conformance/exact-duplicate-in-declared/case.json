@@ -1,0 +1,30 @@
+{
+  "name": "exact-duplicate-in-declared",
+  "claim": "ExactCoverage reports duplicate_in_declared at second occurrence with first occurrence as evidence.",
+  "anchors": [
+    "declared.yaml",
+    "registered.json"
+  ],
+  "check": {
+    "kind": "exact_coverage",
+    "call": "cov",
+    "sides": [
+      {
+        "name": "declared",
+        "query": {
+          "kind": "data_values",
+          "file": "declared.yaml",
+          "path": "items[*]"
+        }
+      },
+      {
+        "name": "registered",
+        "query": {
+          "kind": "data_values",
+          "file": "registered.json",
+          "path": "items[*]"
+        }
+      }
+    ]
+  }
+}

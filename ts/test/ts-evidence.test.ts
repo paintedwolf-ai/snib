@@ -1,4 +1,6 @@
 import assert from "node:assert/strict";
+import fs from "node:fs";
+import path from "node:path";
 import { describe, it } from "node:test";
 import { invariant, open, type Item } from "../src/index.js";
 import { withTempFixture } from "./helpers.js";
@@ -341,6 +343,54 @@ describe("TypeScript evidence", () => {
         unresolvedCode: `export const ARR = ["a"] as const;\nvar ARR = ["b"];\n`,
         extract: (r) => r.ts.stringArray("case.ts", "ARR"),
       },
+      {
+        name: "non-computed identifier __proto__ setter in arrayKeys",
+        acceptedCode: `export const ROWS = [{ ["__proto__"]: "a" }] as const;\n`,
+        unresolvedCode: `export const ROWS = [{ __proto__: "a" }] as const;\n`,
+        extract: (r) => r.ts.arrayKeys("case.ts", "ROWS", "__proto__"),
+      },
+      {
+        name: "non-computed string literal __proto__ setter in arrayKeys",
+        acceptedCode: `export const ROWS = [{ ["__proto__"]: "a" }] as const;\n`,
+        unresolvedCode: `export const ROWS = [{ "__proto__": "a" }] as const;\n`,
+        extract: (r) => r.ts.arrayKeys("case.ts", "ROWS", "__proto__"),
+      },
+      {
+        name: "non-computed identifier __proto__ setter in objectKeys",
+        acceptedCode: `export const OBJ = { ["__proto__"]: "a" } as const;\n`,
+        unresolvedCode: `export const OBJ = { __proto__: "a" } as const;\n`,
+        extract: (r) => r.ts.objectKeys("case.ts", "OBJ"),
+      },
+      {
+        name: "non-computed string literal __proto__ setter in objectKeys",
+        acceptedCode: `export const OBJ = { ["__proto__"]: "a" } as const;\n`,
+        unresolvedCode: `export const OBJ = { "__proto__": "a" } as const;\n`,
+        extract: (r) => r.ts.objectKeys("case.ts", "OBJ"),
+      },
+      {
+        name: "contradictory type assertion in stringArray",
+        acceptedCode: `export const ARR = [(("expected" as const) satisfies string)] as const;\n`,
+        unresolvedCode: `export const ARR = ["wrong" as unknown as "expected"] as const;\n`,
+        extract: (r) => r.ts.stringArray("case.ts", "ARR"),
+      },
+      {
+        name: "dynamic type assertion in arrayKeys field value",
+        acceptedCode: `const TAB = { editor: "expected" } as const; export const ROWS = [{ id: (TAB.editor as const) satisfies string }] as const;\n`,
+        unresolvedCode: `declare const dynamic: string; export const ROWS = [{ id: dynamic as "expected" }] as const;\n`,
+        extract: (r) => r.ts.arrayKeys("case.ts", "ROWS", "id"),
+      },
+      {
+        name: "contradictory type assertion in computed property key",
+        acceptedCode: `export const OBJ = { [("expected" as const) satisfies string]: 1 } as const;\n`,
+        unresolvedCode: `export const OBJ = { ["wrong" as unknown as "expected"]: 1 } as const;\n`,
+        extract: (r) => r.ts.objectKeys("case.ts", "OBJ"),
+      },
+      {
+        name: "dynamic type assertion in computed property key",
+        acceptedCode: `const KEY = "expected" as const; export const OBJ = { [(KEY) satisfies string]: 1 } as const;\n`,
+        unresolvedCode: `declare const dynamic: string; export const OBJ = { [dynamic as "expected"]: 1 } as const;\n`,
+        extract: (r) => r.ts.objectKeys("case.ts", "OBJ"),
+      },
     ];
 
     for (const pair of pairs) {
@@ -396,6 +446,91 @@ describe("TypeScript evidence", () => {
         }
       });
     }
+  });
+
+  it("rejects explicit null/undefined union constituents under strictNullChecks: false while preserving valid literal and derived unions", async () => {
+    const looseTsconfig = JSON.stringify(
+      {
+        compilerOptions: {
+          target: "ES2022",
+          module: "NodeNext",
+          moduleResolution: "NodeNext",
+          strict: false,
+          strictNullChecks: false,
+          noEmit: true,
+        },
+        include: ["**/*.ts"],
+      },
+      null,
+      2,
+    );
+
+    await withTempFixture(
+      {
+        "tsconfig.json": looseTsconfig,
+        "types.ts": [
+          `export type WithNull = "a" | null;`,
+          `export type WithUndefined = "a" | undefined;`,
+          `export type ValidLiteral = "a" | "b";`,
+          `type Base = "a";`,
+          `const ROWS = [{ id: "b" }] as const;`,
+          `export type ValidDerived = Base | (typeof ROWS)[number]["id"];`,
+          ``,
+        ].join("\n"),
+      },
+      async (dir) => {
+        const snib = await open({ root: dir });
+        try {
+          for (const badSymbol of ["WithNull", "WithUndefined"]) {
+            const badRule = invariant({
+              name: `loose-${badSymbol}`,
+              claim: `${badSymbol} must be unresolved even under strictNullChecks: false.`,
+              anchors: ["types.ts"],
+              check(r) {
+                const items = r.ts.stringUnion("types.ts", badSymbol);
+                r.equivalentSets("c", { name: "left", items }, { name: "right", items });
+              },
+            });
+            const res = await snib.evaluate(badRule);
+            assert.equal(res.passed, false, `expected ${badSymbol} to fail`);
+            assert.equal(res.findings.length, 1);
+            assert.equal(res.findings[0]!.kind, "unresolved");
+          }
+
+          const literalRule = invariant({
+            name: "loose-valid-literal",
+            claim: "Valid literal union passes under strictNullChecks: false.",
+            anchors: ["types.ts"],
+            check(r) {
+              const items = r.ts.stringUnion("types.ts", "ValidLiteral");
+              assert.deepEqual(
+                items.map((i) => i.key),
+                ["a", "b"],
+              );
+              r.equivalentSets("c", { name: "left", items }, { name: "right", items });
+            },
+          });
+          assert.equal((await snib.evaluate(literalRule)).passed, true);
+
+          const derivedRule = invariant({
+            name: "loose-valid-derived",
+            claim: "Valid derived union of string-literal constituents passes under strictNullChecks: false.",
+            anchors: ["types.ts"],
+            check(r) {
+              const items = r.ts.stringUnion("types.ts", "ValidDerived");
+              assert.deepEqual(
+                items.map((i) => i.key).sort(),
+                ["a", "b"],
+              );
+              r.equivalentSets("c", { name: "left", items }, { name: "right", items });
+            },
+          });
+          assert.equal((await snib.evaluate(derivedRule)).passed, true);
+        } finally {
+          await snib.close();
+        }
+      },
+    );
   });
 
   it("reports missing_anchor when top-level symbol is absent", async () => {
@@ -498,5 +633,501 @@ describe("TypeScript evidence", () => {
         await snib.close();
       }
     });
+  });
+
+  it("rejects reachable erroneous type inputs, any, and broken local generic aliases without breaking unrelated queries", async () => {
+    await withTempFixture(
+      {
+        "unrelated-broken.ts": `import { Missing } from "./nope.js";\nexport const X: Missing = 1;\n`,
+        "broken-union.ts": [
+          `import type { MissingImport } from "./does-not-exist.js";`,
+          `type All = "a" | "b";`,
+          `type Picked<X> = Extract<X, MissingImport>;`,
+          `export type FromMissing = Extract<MissingImport, "a"> | "b";`,
+          `export type FromAny = Extract<All, any>;`,
+          `export type FromBrokenGeneric = Picked<"a"> | "b";`,
+          ``,
+        ].join("\n"),
+        "valid.ts": `export type Good = "a" | "b";\n`,
+      },
+      async (dir) => {
+        const snib = await open({ root: dir });
+        try {
+          for (const badSym of ["FromMissing", "FromAny", "FromBrokenGeneric"]) {
+            const brokenRule = invariant({
+              name: `reachable-error-${badSym}`,
+              claim: `${badSym} must fail unresolved.`,
+              anchors: ["broken-union.ts"],
+              check(r) {
+                const items = r.ts.stringUnion("broken-union.ts", badSym);
+                r.equivalentSets("c", { name: "l", items }, { name: "r", items });
+              },
+            });
+            const brokenRes = await snib.evaluate(brokenRule);
+            assert.equal(brokenRes.passed, false, `expected ${badSym} to fail`);
+            assert.equal(brokenRes.findings.length, 1);
+            assert.equal(brokenRes.findings[0]!.kind, "unresolved");
+          }
+
+          const validRule = invariant({
+            name: "unrelated-broken-file-ignored",
+            claim: "Unrelated broken file in project does not break valid query.",
+            anchors: ["valid.ts"],
+            check(r) {
+              const items = r.ts.stringUnion("valid.ts", "Good");
+              r.equivalentSets("c", { name: "l", items }, { name: "r", items });
+            },
+          });
+          const validRes = await snib.evaluate(validRule);
+          assert.equal(validRes.passed, true);
+        } finally {
+          await snib.close();
+        }
+      },
+    );
+  });
+
+  it("rejects invalid UTF-8 bytes in queried or imported contributing TS files while accepting real U+FFFD literals", async () => {
+    await withTempFixture(
+      {
+        "bad-utf8.ts": `export const ARR = ["a"] as const;\n`,
+        "bad-dep.ts": `export type BadDepType = "a";\nexport const BAD_DEP_VAL = "a" as const;\n`,
+        "good-fffd-dep.ts": `export type GoodDepType = "\uFFFD";\nexport const GOOD_DEP_VAL = "\uFFFD" as const;\n`,
+        "consumer.ts": [
+          `import type { BadDepType } from "./bad-dep.js";`,
+          `import { BAD_DEP_VAL } from "./bad-dep.js";`,
+          `import type { GoodDepType } from "./good-fffd-dep.js";`,
+          `import { GOOD_DEP_VAL } from "./good-fffd-dep.js";`,
+          `export type ImportedBadType = BadDepType;`,
+          `export const IMPORTED_BAD_ARR = [BAD_DEP_VAL] as const;`,
+          `export type ImportedGoodType = GoodDepType;`,
+          `export const IMPORTED_GOOD_ARR = [GOOD_DEP_VAL] as const;`,
+          ``,
+        ].join("\n"),
+      },
+      async (dir) => {
+        // Overwrite bad-utf8.ts and bad-dep.ts with invalid UTF-8 byte sequence (0xff 0xfe).
+        fs.writeFileSync(
+          path.join(dir, "bad-utf8.ts"),
+          Buffer.concat([
+            Buffer.from("// ", "utf8"),
+            Buffer.from([0xff, 0xfe]),
+            Buffer.from('\nexport const ARR = ["a"] as const;\n', "utf8"),
+          ]),
+        );
+        fs.writeFileSync(
+          path.join(dir, "bad-dep.ts"),
+          Buffer.concat([
+            Buffer.from("// ", "utf8"),
+            Buffer.from([0xff, 0xfe]),
+            Buffer.from('\nexport type BadDepType = "a";\nexport const BAD_DEP_VAL = "a" as const;\n', "utf8"),
+          ]),
+        );
+
+        const snib = await open({ root: dir });
+        try {
+          // 1. Directly queried file with invalid UTF-8 -> unresolved.
+          const directRes = await snib.evaluate(
+            invariant({
+              name: "invalid-utf8-direct",
+              claim: "Invalid UTF-8 in queried TS source must fail unresolved.",
+              anchors: ["bad-utf8.ts"],
+              check(r) {
+                const items = r.ts.stringArray("bad-utf8.ts", "ARR");
+                r.unique("u", { name: "arr", items });
+              },
+            }),
+          );
+          assert.equal(directRes.passed, false);
+          assert.equal(directRes.findings.length, 1);
+          assert.equal(directRes.findings[0]!.kind, "unresolved");
+
+          // 2. Imported type from invalid-UTF-8 file -> unresolved.
+          const importedTypeRes = await snib.evaluate(
+            invariant({
+              name: "invalid-utf8-imported-type",
+              claim: "Imported type from invalid UTF-8 file must fail unresolved.",
+              anchors: ["consumer.ts"],
+              check(r) {
+                const items = r.ts.stringUnion("consumer.ts", "ImportedBadType");
+                r.equivalentSets("c", { name: "l", items }, { name: "r", items });
+              },
+            }),
+          );
+          assert.equal(importedTypeRes.passed, false);
+          assert.equal(importedTypeRes.findings.length, 1);
+          assert.equal(importedTypeRes.findings[0]!.kind, "unresolved");
+
+          // 3. Imported const from invalid-UTF-8 file -> unresolved.
+          const importedValRes = await snib.evaluate(
+            invariant({
+              name: "invalid-utf8-imported-const",
+              claim: "Imported const from invalid UTF-8 file must fail unresolved.",
+              anchors: ["consumer.ts"],
+              check(r) {
+                const items = r.ts.stringArray("consumer.ts", "IMPORTED_BAD_ARR");
+                r.unique("u", { name: "arr", items });
+              },
+            }),
+          );
+          assert.equal(importedValRes.passed, false);
+          assert.equal(importedValRes.findings.length, 1);
+          assert.equal(importedValRes.findings[0]!.kind, "unresolved");
+
+          // 4. Paired control: real U+FFFD literal in valid UTF-8 imported file succeeds!
+          const goodRes = await snib.evaluate(
+            invariant({
+              name: "valid-utf8-fffd-imported",
+              claim: "Valid UTF-8 file containing real U+FFFD literal succeeds.",
+              anchors: ["consumer.ts"],
+              check(r) {
+                const typeItems = r.ts.stringUnion("consumer.ts", "ImportedGoodType");
+                const arrItems = r.ts.stringArray("consumer.ts", "IMPORTED_GOOD_ARR");
+                assert.equal(typeItems[0]!.key, "\uFFFD");
+                assert.equal(arrItems[0]!.key, "\uFFFD");
+                r.equivalentSets(
+                  "c",
+                  { name: "t", items: typeItems },
+                  { name: "a", items: arrItems },
+                );
+              },
+            }),
+          );
+          assert.equal(goodRes.passed, true);
+        } finally {
+          await snib.close();
+        }
+      },
+    );
+  });
+
+  it("counts leading 3-byte UTF-8 BOM in line 1 byte columns", async () => {
+    const line1 = `export const ARR = ["x", "x"] as const;\n`;
+    const firstQuoteIdx = line1.indexOf(`"x"`);
+    const secondQuoteIdx = line1.indexOf(`"x"`, firstQuoteIdx + 1);
+    const expectedFirstCol = 3 + Buffer.byteLength(line1.slice(0, firstQuoteIdx), "utf8") + 1;
+    const expectedSecondCol = 3 + Buffer.byteLength(line1.slice(0, secondQuoteIdx), "utf8") + 1;
+
+    await withTempFixture(
+      {
+        "bom.ts": line1,
+      },
+      async (dir) => {
+        const raw = Buffer.concat([
+          Buffer.from([0xef, 0xbb, 0xbf]),
+          Buffer.from(line1, "utf8"),
+        ]);
+        fs.writeFileSync(path.join(dir, "bom.ts"), raw);
+
+        const snib = await open({ root: dir });
+        try {
+          const rule = invariant({
+            name: "bom-byte-col",
+            claim: "Line 1 byte columns include the 3-byte UTF-8 BOM.",
+            anchors: ["bom.ts"],
+            check(r) {
+              r.unique("u", { name: "arr", items: r.ts.stringArray("bom.ts", "ARR") });
+            },
+          });
+          const res = await snib.evaluate(rule);
+          assert.equal(res.passed, false);
+          assert.equal(res.findings.length, 1);
+          assert.equal(res.findings[0]!.line, 1);
+          assert.equal(res.findings[0]!.column, expectedSecondCol);
+          assert.deepEqual(res.findings[0]!.evidence, [
+            { file: "bom.ts", line: 1, column: expectedFirstCol },
+          ]);
+        } finally {
+          await snib.close();
+        }
+      },
+    );
+  });
+
+  it("scopes any rejection to contributing evidence for indexed access, local helpers, and never union members", async () => {
+    await withTempFixture(
+      {
+        "cases.ts": [
+          `type Row = { id: "a" | "b"; metadata: any };`,
+          `export type GoodIndexed = Row["id"];`,
+          `export type BadIndexed = Row["metadata"];`,
+          `type BadFieldRow = { id: Extract<"a", import("./missing.js").X>; metadata: any };`,
+          `export type BadIndexedSelected = BadFieldRow["id"];`,
+          ``,
+          `type Mixed = "a" | 1;`,
+          `export type FilteredMixed = Extract<Mixed, string>;`,
+          ``,
+          `declare function on(name: "open" | "close", ...rest: unknown[]): void;`,
+          `type FirstArg<F> = F extends (a: infer A, ...rest: any[]) => any ? A : never;`,
+          `export type EventName = FirstArg<typeof on>;`,
+          `type All = "a" | "b";`,
+          `export type DirectAnyArg = Extract<All, any>;`,
+          ``,
+          `type Legacy = "old";`,
+          `export type NonEmptyWithNever = "general" | Exclude<Legacy, "old">;`,
+          `export type AllNever = Exclude<Legacy, "old">;`,
+          ``,
+        ].join("\n"),
+      },
+      async (dir) => {
+        const snib = await open({ root: dir });
+        try {
+          const passingCases: readonly { symbol: string; expected: readonly string[] }[] = [
+            { symbol: "GoodIndexed", expected: ["a", "b"] },
+            { symbol: "FilteredMixed", expected: ["a"] },
+            { symbol: "EventName", expected: ["close", "open"] },
+            { symbol: "NonEmptyWithNever", expected: ["general"] },
+          ];
+          for (const tc of passingCases) {
+            const res = await snib.evaluate(
+              invariant({
+                name: `pass-${tc.symbol}`,
+                claim: `${tc.symbol} must resolve cleanly.`,
+                anchors: ["cases.ts"],
+                check(r) {
+                  const items = r.ts.stringUnion("cases.ts", tc.symbol);
+                  assert.deepEqual(
+                    items.map((i) => i.key).sort(),
+                    [...tc.expected].sort(),
+                  );
+                  r.equivalentSets("c", { name: "l", items }, { name: "r", items });
+                },
+              }),
+            );
+            assert.equal(
+              res.passed,
+              true,
+              `expected ${tc.symbol} to pass, got: ${JSON.stringify(res.findings)}`,
+            );
+          }
+
+          for (const badSym of ["BadIndexed", "BadIndexedSelected", "DirectAnyArg", "AllNever"]) {
+            const res = await snib.evaluate(
+              invariant({
+                name: `fail-${badSym}`,
+                claim: `${badSym} must fail unresolved.`,
+                anchors: ["cases.ts"],
+                check(r) {
+                  const items = r.ts.stringUnion("cases.ts", badSym);
+                  r.equivalentSets("c", { name: "l", items }, { name: "r", items });
+                },
+              }),
+            );
+            assert.equal(res.passed, false, `expected ${badSym} to fail`);
+            assert.equal(res.findings.length, 1);
+            assert.equal(res.findings[0]!.kind, "unresolved");
+          }
+        } finally {
+          await snib.close();
+        }
+      },
+    );
+  });
+
+  it("validates import() types for unresolved targets and invalid UTF-8 while accepting valid import() types", async () => {
+    await withTempFixture(
+      {
+        "valid.ts": `export type X = "a";\n`,
+        "bad-utf8-dep.ts": `export type X = "a";\n`,
+        "consumer.ts": [
+          `export type ValidImport = Extract<"a" | "b", import("./valid.js").X>;`,
+          `export type MissingImport = Extract<"a" | "b", import("./missing.js").X>;`,
+          `export type BadUtf8Import = Extract<"a" | "b", import("./bad-utf8-dep.js").X>;`,
+          ``,
+        ].join("\n"),
+      },
+      async (dir) => {
+        fs.writeFileSync(
+          path.join(dir, "bad-utf8-dep.ts"),
+          Buffer.concat([
+            Buffer.from("// ", "utf8"),
+            Buffer.from([0xff, 0xfe]),
+            Buffer.from('\nexport type X = "a";\n', "utf8"),
+          ]),
+        );
+
+        const snib = await open({ root: dir });
+        try {
+          const validRes = await snib.evaluate(
+            invariant({
+              name: "valid-import-type",
+              claim: "Valid import() type resolves cleanly.",
+              anchors: ["consumer.ts"],
+              check(r) {
+                const items = r.ts.stringUnion("consumer.ts", "ValidImport");
+                assert.deepEqual(
+                  items.map((i) => i.key),
+                  ["a"],
+                );
+                r.equivalentSets("c", { name: "l", items }, { name: "r", items });
+              },
+            }),
+          );
+          assert.equal(
+            validRes.passed,
+            true,
+            `expected ValidImport to pass, got: ${JSON.stringify(validRes.findings)}`,
+          );
+
+          for (const badSym of ["MissingImport", "BadUtf8Import"]) {
+            const res = await snib.evaluate(
+              invariant({
+                name: `bad-import-type-${badSym}`,
+                claim: `${badSym} must fail unresolved.`,
+                anchors: ["consumer.ts"],
+                check(r) {
+                  const items = r.ts.stringUnion("consumer.ts", badSym);
+                  r.equivalentSets("c", { name: "l", items }, { name: "r", items });
+                },
+              }),
+            );
+            assert.equal(res.passed, false, `expected ${badSym} to fail`);
+            assert.equal(res.findings.length, 1);
+            assert.equal(res.findings[0]!.kind, "unresolved");
+          }
+        } finally {
+          await snib.close();
+        }
+      },
+    );
+  });
+
+  it("rejects nested null/undefined local aliases under strictNullChecks: false while accepting clean local aliases", async () => {
+    const looseTsconfig = JSON.stringify(
+      {
+        compilerOptions: {
+          target: "ES2022",
+          module: "NodeNext",
+          moduleResolution: "NodeNext",
+          strict: false,
+          strictNullChecks: false,
+          noEmit: true,
+        },
+        include: ["**/*.ts"],
+      },
+      null,
+      2,
+    );
+
+    await withTempFixture(
+      {
+        "tsconfig.json": looseTsconfig,
+        "types.ts": [
+          `type WithNull = "a" | null;`,
+          `export type NestedNull = WithNull;`,
+          `type WithUndefined = "a" | undefined;`,
+          `export type NestedUndefined = WithUndefined;`,
+          `type Clean = "a" | "b";`,
+          `export type NestedClean = Clean;`,
+          ``,
+        ].join("\n"),
+      },
+      async (dir) => {
+        const snib = await open({ root: dir });
+        try {
+          for (const badSym of ["NestedNull", "NestedUndefined"]) {
+            const res = await snib.evaluate(
+              invariant({
+                name: `loose-${badSym}`,
+                claim: `${badSym} must fail unresolved under strictNullChecks: false.`,
+                anchors: ["types.ts"],
+                check(r) {
+                  const items = r.ts.stringUnion("types.ts", badSym);
+                  r.equivalentSets("c", { name: "l", items }, { name: "r", items });
+                },
+              }),
+            );
+            assert.equal(res.passed, false, `expected ${badSym} to fail`);
+            assert.equal(res.findings.length, 1);
+            assert.equal(res.findings[0]!.kind, "unresolved");
+          }
+
+          const cleanRes = await snib.evaluate(
+            invariant({
+              name: "loose-NestedClean",
+              claim: "Clean local union alias passes under strictNullChecks: false.",
+              anchors: ["types.ts"],
+              check(r) {
+                const items = r.ts.stringUnion("types.ts", "NestedClean");
+                assert.deepEqual(
+                  items.map((i) => i.key).sort(),
+                  ["a", "b"],
+                );
+                r.equivalentSets("c", { name: "l", items }, { name: "r", items });
+              },
+            }),
+          );
+          assert.equal(cleanRes.passed, true);
+        } finally {
+          await snib.close();
+        }
+      },
+    );
+  });
+
+  it("checks imported shorthand property { id } source files for invalid UTF-8", async () => {
+    await withTempFixture(
+      {
+        "bad-shorthand-dep.ts": `export const id = "a" as const;\n`,
+        "good-shorthand-dep.ts": `export const id = "a" as const;\n`,
+        "bad-consumer.ts": [
+          `import { id } from "./bad-shorthand-dep.js";`,
+          `export const ROWS = [{ id }] as const;`,
+          ``,
+        ].join("\n"),
+        "good-consumer.ts": [
+          `import { id } from "./good-shorthand-dep.js";`,
+          `export const ROWS = [{ id }] as const;`,
+          ``,
+        ].join("\n"),
+      },
+      async (dir) => {
+        fs.writeFileSync(
+          path.join(dir, "bad-shorthand-dep.ts"),
+          Buffer.concat([
+            Buffer.from("// ", "utf8"),
+            Buffer.from([0xff, 0xfe]),
+            Buffer.from('\nexport const id = "a" as const;\n', "utf8"),
+          ]),
+        );
+
+        const snib = await open({ root: dir });
+        try {
+          const badRes = await snib.evaluate(
+            invariant({
+              name: "shorthand-invalid-utf8",
+              claim: "Shorthand property imported from invalid UTF-8 file must fail unresolved.",
+              anchors: ["bad-consumer.ts"],
+              check(r) {
+                const items = r.ts.arrayKeys("bad-consumer.ts", "ROWS", "id");
+                r.unique("u", { name: "rows", items });
+              },
+            }),
+          );
+          assert.equal(badRes.passed, false);
+          assert.equal(badRes.findings.length, 1);
+          assert.equal(badRes.findings[0]!.kind, "unresolved");
+
+          const goodRes = await snib.evaluate(
+            invariant({
+              name: "shorthand-valid-utf8",
+              claim: "Shorthand property imported from valid UTF-8 file passes.",
+              anchors: ["good-consumer.ts"],
+              check(r) {
+                const items = r.ts.arrayKeys("good-consumer.ts", "ROWS", "id");
+                assert.deepEqual(
+                  items.map((i) => i.key),
+                  ["a"],
+                );
+                r.unique("u", { name: "rows", items });
+              },
+            }),
+          );
+          assert.equal(goodRes.passed, true);
+        } finally {
+          await snib.close();
+        }
+      },
+    );
   });
 });

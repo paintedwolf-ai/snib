@@ -53,25 +53,22 @@ function validateSides(
     return "skip";
   }
 
-  let hasError = false;
   const seenLabels = new Set<string>();
   for (const side of sides) {
     if (typeof side.name !== "string" || isBlank(side.name)) {
       sink.recordError(call, undefined, `side label must be nonblank`);
-      hasError = true;
-    } else {
-      const normalizedLabel = trimUnicodeSpace(side.name);
-      if (seenLabels.has(normalizedLabel)) {
-        sink.recordError(
-          call,
-          undefined,
-          `duplicate side label "${normalizedLabel}"`,
-        );
-        hasError = true;
-      } else {
-        seenLabels.add(normalizedLabel);
-      }
+      return "error";
     }
+    const normalizedLabel = trimUnicodeSpace(side.name);
+    if (seenLabels.has(normalizedLabel)) {
+      sink.recordError(
+        call,
+        undefined,
+        `duplicate side label "${normalizedLabel}"`,
+      );
+      return "error";
+    }
+    seenLabels.add(normalizedLabel);
 
     if (side.items.length === 0) {
       if (side.allowEmptyReason === undefined || isBlank(side.allowEmptyReason)) {
@@ -80,7 +77,7 @@ function validateSides(
           undefined,
           `side "${side.name}" has no items (supply a nonblank allowEmptyReason to accept an empty side)`,
         );
-        hasError = true;
+        return "error";
       }
       continue;
     }
@@ -92,20 +89,19 @@ function validateSides(
           undefined,
           `invalid item site in side "${side.name}": file="${item.file}" line=${item.line} column=${item.column}`,
         );
-        hasError = true;
+        return "error";
       }
       if (isBlank(item.key)) {
         sink.recordError(
           call,
-          validSite ? siteOf(item) : undefined,
+          siteOf(item),
           `blank key in side "${side.name}"`,
         );
-        hasError = true;
+        return "error";
       }
     }
   }
   let expectedProj: "value" | "identity" | undefined;
-  let mixedProj = false;
   for (const side of sides) {
     if (side.items.length === 0) continue;
     for (const item of side.items) {
@@ -113,21 +109,16 @@ function validateSides(
       if (expectedProj === undefined) {
         expectedProj = proj;
       } else if (proj !== expectedProj) {
-        mixedProj = true;
-        break;
+        sink.recordError(
+          call,
+          undefined,
+          `mixed projections in "${call}": cannot compare value and identity items`,
+        );
+        return "error";
       }
     }
-    if (mixedProj) break;
   }
-  if (mixedProj) {
-    sink.recordError(
-      call,
-      undefined,
-      `mixed projections in "${call}": cannot compare value and identity items`,
-    );
-    hasError = true;
-  }
-  return hasError ? "error" : "ok";
+  return "ok";
 }
 
 function groupByKey(items: readonly Item[]): Map<string, Item[]> {

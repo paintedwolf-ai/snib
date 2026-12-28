@@ -15,9 +15,10 @@ type Anchor interface {
 }
 
 type anchorFunc struct {
-	name string
-	file string
-	fn   func(*Corpus) error
+	name      string
+	file      string
+	moduleRel bool
+	fn        func(*Corpus) error
 }
 
 func (a anchorFunc) String() string { return a.name }
@@ -65,7 +66,7 @@ func Dir(rel string) Anchor {
 
 // GoPath anchors on a parsed Go file, relative to the module.
 func GoPath(rel string) Anchor {
-	return anchorFunc{name: "go file " + rel, file: cleanRel(rel), fn: func(c *Corpus) error {
+	return anchorFunc{name: "go file " + rel, file: cleanRel(rel), moduleRel: true, fn: func(c *Corpus) error {
 		if _, ok := c.Go().file(rel); !ok {
 			return errors.New("not in the Go corpus")
 		}

@@ -1,0 +1,34 @@
+{
+  "name": "path-segments-literal-opt",
+  "claim": "Segment list treats 'id?' as a literal mapping key without operator parsing.",
+  "anchors": [
+    "data.json"
+  ],
+  "check": {
+    "kind": "exact_coverage",
+    "call": "literal_key",
+    "sides": [
+      {
+        "name": "actual",
+        "query": {
+          "kind": "data_values",
+          "file": "data.json",
+          "segments": [
+            "id?"
+          ]
+        }
+      },
+      {
+        "name": "expected",
+        "items": [
+          {
+            "key": "literal_opt",
+            "file": "expected.txt",
+            "line": 1,
+            "column": 1
+          }
+        ]
+      }
+    ]
+  }
+}

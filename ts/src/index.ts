@@ -8,6 +8,7 @@ export type {
   Finding,
   FindingId,
   FixtureOptions,
+  GoBuildContext,
   GoEvidence,
   GoOptions,
   GoProjection,

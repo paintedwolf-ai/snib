@@ -82,7 +82,7 @@ func (rc resolvedContext) goEnv(fixtureEnv []string) []string {
 }
 
 func (rc resolvedContext) goListFlags() []string {
-	if !rc.explicit || len(rc.ctx.Tags) == 0 {
+	if !rc.explicit {
 		return nil
 	}
 	var tags []string
@@ -91,9 +91,6 @@ func (rc resolvedContext) goListFlags() []string {
 		if t != "" {
 			tags = append(tags, t)
 		}
-	}
-	if len(tags) == 0 {
-		return nil
 	}
 	return []string{"-tags=" + strings.Join(tags, ",")}
 }
@@ -242,6 +239,70 @@ func (c *Corpus) Unexamined() []UnexaminedFile {
 	out := make([]UnexaminedFile, len(c.layout.Unexamined))
 	copy(out, c.layout.Unexamined)
 	return out
+}
+
+// GoRoots returns a copy of the module-relative Go roots indexed by the corpus.
+func (c *Corpus) GoRoots() []string {
+	roots := c.layout.goRoots()
+	out := make([]string, len(roots))
+	copy(out, roots)
+	return out
+}
+
+// ResolvedGoRoots validates that every configured Layout.GoRoots directory
+// exists under the module root and returns their normalized module-relative
+// paths without trimming path bytes.
+func (c *Corpus) ResolvedGoRoots() ([]string, error) {
+	return resolveGoRoots(c.ModuleDir(), c.layout.goRoots())
+}
+
+func normalizeGoRoot(raw string) (string, error) {
+	if raw == "" {
+		return "", fmt.Errorf("Layout.GoRoots entry %q is empty", raw)
+	}
+	if filepath.IsAbs(raw) {
+		return "", fmt.Errorf("Layout.GoRoots entry %q must be module-relative", raw)
+	}
+	slash := filepath.ToSlash(raw)
+	if strings.HasPrefix(slash, "/") {
+		return "", fmt.Errorf("Layout.GoRoots entry %q must be module-relative", raw)
+	}
+	cleaned := cleanRel(slash)
+	if cleaned == "" {
+		cleaned = "."
+	}
+	if cleaned == ".." || strings.HasPrefix(cleaned, "../") {
+		return "", fmt.Errorf("Layout.GoRoots entry %q escapes module root", raw)
+	}
+	return cleaned, nil
+}
+
+func resolveGoRoots(moduleDir string, rawRoots []string) ([]string, error) {
+	norm := make([]string, 0, len(rawRoots))
+	for _, raw := range rawRoots {
+		cleaned, err := normalizeGoRoot(raw)
+		if err != nil {
+			return nil, err
+		}
+		targetDir := moduleDir
+		if cleaned != "." {
+			targetDir = filepath.Join(moduleDir, filepath.FromSlash(cleaned))
+		}
+		var info os.FileInfo
+		if cleaned == "." {
+			info, err = os.Stat(targetDir)
+		} else {
+			info, err = os.Lstat(targetDir)
+			if err == nil && info.Mode()&os.ModeSymlink != 0 {
+				return nil, fmt.Errorf("Layout.GoRoots entry %q is a symlink; symlinked roots are not supported", raw)
+			}
+		}
+		if err != nil || !info.IsDir() {
+			return nil, fmt.Errorf("Layout.GoRoots entry %q does not exist as a directory under module root", raw)
+		}
+		norm = append(norm, cleaned)
+	}
+	return norm, nil
 }
 
 // FindRoot walks upward from the current working directory until it finds a

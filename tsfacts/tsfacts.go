@@ -75,18 +75,18 @@ func (q Query) String() string {
 }
 
 func validateQuery(q Query) error {
-	if strings.TrimSpace(q.file) == "" {
-		return fmt.Errorf("tsfacts: query %s requires a nonblank file path", q.kind)
+	if !utf8.ValidString(q.file) || strings.TrimSpace(q.file) == "" {
+		return fmt.Errorf("tsfacts: query %s requires a valid UTF-8 nonblank file path", q.kind)
 	}
-	if strings.TrimSpace(q.symbol) == "" {
-		return fmt.Errorf("tsfacts: query %s requires a nonblank symbol name", q.kind)
+	if !utf8.ValidString(q.symbol) || strings.TrimSpace(q.symbol) == "" {
+		return fmt.Errorf("tsfacts: query %s requires a valid UTF-8 nonblank symbol name", q.kind)
 	}
 	switch q.kind {
 	case "string_union", "string_array", "object_keys":
 		return nil
 	case "array_keys":
-		if strings.TrimSpace(q.field) == "" {
-			return errors.New("tsfacts: ArrayKeys requires a nonblank field name")
+		if !utf8.ValidString(q.field) || strings.TrimSpace(q.field) == "" {
+			return errors.New("tsfacts: ArrayKeys requires a valid UTF-8 nonblank field name")
 		}
 		return nil
 	default:
@@ -216,6 +216,9 @@ func getRunnerOverride() *runnerOverride {
 }
 
 func normalizeDir(raw string) (string, error) {
+	if !utf8.ValidString(raw) {
+		return "", fmt.Errorf("tsfacts: invalid UTF-8 in project Dir")
+	}
 	if raw == "" || raw == "." {
 		return ".", nil
 	}
@@ -233,6 +236,9 @@ func normalizeDir(raw string) (string, error) {
 }
 
 func normalizeTsconfig(raw string) (string, error) {
+	if !utf8.ValidString(raw) {
+		return "", fmt.Errorf("tsfacts: invalid UTF-8 in project Tsconfig")
+	}
 	if raw == "" {
 		return "tsconfig.json", nil
 	}
@@ -593,11 +599,140 @@ func isValidCorpusRel(rel string) bool {
 	return true
 }
 
+// validateStrictJSONTokens enforces recursive unique JSON object member names
+// and exact-case schema keys (preventing encoding/json from silently keeping
+// duplicate keys or matching keys case-insensitively).
+func validateStrictJSONTokens(data []byte) error {
+	dec := json.NewDecoder(bytes.NewReader(data))
+	tok, err := dec.Token()
+	if err != nil {
+		return err
+	}
+	delim, ok := tok.(json.Delim)
+	if !ok || delim != '{' {
+		return errors.New("expected JSON object")
+	}
+	if err := walkStrictJSONObject(dec, "root"); err != nil {
+		return err
+	}
+	if _, err := dec.Token(); err != io.EOF {
+		return errors.New("trailing JSON content")
+	}
+	return nil
+}
+
+var allowedKeysBySchema = map[string]map[string]string{
+	"root": {
+		"release":         "",
+		"compilerVersion": "",
+		"error":           "",
+		"results":         "results_array",
+	},
+	"result_entry": {
+		"id":      "",
+		"items":   "items_array",
+		"finding": "finding_obj",
+	},
+	"item_obj": {
+		"key":     "",
+		"file":    "",
+		"line":    "",
+		"column":  "",
+		"derived": "",
+	},
+	"finding_obj": {
+		"kind":    "",
+		"file":    "",
+		"line":    "",
+		"column":  "",
+		"message": "",
+	},
+}
+
+func walkStrictJSONObject(dec *json.Decoder, schema string) error {
+	allowed := allowedKeysBySchema[schema]
+	seen := make(map[string]bool)
+	for dec.More() {
+		keyTok, err := dec.Token()
+		if err != nil {
+			return err
+		}
+		key, ok := keyTok.(string)
+		if !ok {
+			return errors.New("expected object key string")
+		}
+		if seen[key] {
+			return fmt.Errorf("duplicate JSON object key %q", key)
+		}
+		seen[key] = true
+		var childSchema string
+		if allowed != nil {
+			cs, ok := allowed[key]
+			if !ok {
+				return fmt.Errorf("unexpected JSON key %q in %s", key, schema)
+			}
+			childSchema = cs
+		}
+		if err := walkStrictJSONValue(dec, childSchema); err != nil {
+			return err
+		}
+	}
+	endTok, err := dec.Token()
+	if err != nil {
+		return err
+	}
+	if d, ok := endTok.(json.Delim); !ok || d != '}' {
+		return errors.New("expected closing '}'")
+	}
+	return nil
+}
+
+func walkStrictJSONValue(dec *json.Decoder, schema string) error {
+	tok, err := dec.Token()
+	if err != nil {
+		return err
+	}
+	delim, ok := tok.(json.Delim)
+	if !ok {
+		return nil
+	}
+	switch delim {
+	case '{':
+		return walkStrictJSONObject(dec, schema)
+	case '[':
+		elemSchema := ""
+		switch schema {
+		case "results_array":
+			elemSchema = "result_entry"
+		case "items_array":
+			elemSchema = "item_obj"
+		}
+		for dec.More() {
+			if err := walkStrictJSONValue(dec, elemSchema); err != nil {
+				return err
+			}
+		}
+		endTok, err := dec.Token()
+		if err != nil {
+			return err
+		}
+		if d, ok := endTok.(json.Delim); !ok || d != ']' {
+			return errors.New("expected closing ']'")
+		}
+		return nil
+	default:
+		return fmt.Errorf("unexpected delimiter %q", delim)
+	}
+}
+
 func decodeSingleResponse(data []byte) (exporterResponse, bool) {
 	if len(bytes.TrimSpace(data)) == 0 {
 		return exporterResponse{}, false
 	}
 	if !utf8.Valid(data) || hasUnpairedSurrogateEscape(data) {
+		return exporterResponse{}, false
+	}
+	if err := validateStrictJSONTokens(data); err != nil {
 		return exporterResponse{}, false
 	}
 	var resp exporterResponse
@@ -634,6 +769,8 @@ func validateAndConvertResults(
 		}
 		seen[id] = true
 
+		expectedFile := path.Clean(q.file)
+
 		hasItems := entry.Items != nil
 		hasFinding := entry.Finding != nil
 		if hasItems == hasFinding {
@@ -651,6 +788,9 @@ func validateAndConvertResults(
 				}
 				if !isValidCorpusRel(*it.File) {
 					return nil, fmt.Errorf("tsfacts: exporter response for %q contains invalid item path %q", id, *it.File)
+				}
+				if *it.File != expectedFile {
+					return nil, fmt.Errorf("tsfacts: exporter response for %q cites file %q, expected %q", id, *it.File, expectedFile)
 				}
 				if *it.Line < 1 || *it.Column < 1 {
 					return nil, fmt.Errorf("tsfacts: exporter response for %q contains invalid item site %d:%d", id, *it.Line, *it.Column)
@@ -677,8 +817,13 @@ func validateAndConvertResults(
 			default:
 				return nil, fmt.Errorf("tsfacts: exporter response for %q contains invalid finding kind %q", id, *f.Kind)
 			}
-			if *f.File != "" && !isValidCorpusRel(*f.File) {
-				return nil, fmt.Errorf("tsfacts: exporter response for %q contains invalid finding path %q", id, *f.File)
+			if *f.File != "" {
+				if !isValidCorpusRel(*f.File) {
+					return nil, fmt.Errorf("tsfacts: exporter response for %q contains invalid finding path %q", id, *f.File)
+				}
+				if *f.File != expectedFile {
+					return nil, fmt.Errorf("tsfacts: exporter response for %q finding cites file %q, expected %q", id, *f.File, expectedFile)
+				}
 			}
 			if *f.Line < 0 || *f.Column < 0 {
 				return nil, fmt.Errorf("tsfacts: exporter response for %q contains negative finding line/column", id)

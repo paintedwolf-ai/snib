@@ -61,9 +61,17 @@ export type GoQuery =
       readonly symbol: string;
     };
 
+export interface GoBuildContext {
+  readonly goos?: string;
+  readonly goarch?: string;
+  readonly tags?: readonly string[];
+  readonly cgo?: boolean;
+}
+
 export interface GoOptions {
   readonly module: string;
   readonly queries?: readonly GoQuery[];
+  readonly buildContext?: GoBuildContext;
 }
 
 export interface Item {
@@ -105,7 +113,23 @@ export interface TsEvidence {
 }
 
 export interface DataEvidence {
+  /**
+   * Selects string scalar values from `file`.
+   *
+   * - A string `path` is parsed as a dot-separated path supporting `[A-Za-z0-9_-]`
+   *   field names and `.`, `?`, `*`, and `[*]` operators.
+   * - A string array treats every element as a literal required mapping key with
+   *   no operator parsing (`?`, `*`, `[*]`, `.`, and `$defs` are all literal keys).
+   */
   values(file: string, path: string | readonly string[]): PromiseLike<readonly Item[]>;
+  /**
+   * Selects mapping keys from `file`.
+   *
+   * - A string `path` is parsed as a dot-separated path supporting `[A-Za-z0-9_-]`
+   *   field names and `.`, `?`, `*`, and `[*]` operators.
+   * - A string array treats every element as a literal required mapping key with
+   *   no operator parsing (`?`, `*`, `[*]`, `.`, and `$defs` are all literal keys).
+   */
   keys(file: string, path: string | readonly string[]): PromiseLike<readonly Item[]>;
 }
 

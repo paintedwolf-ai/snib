@@ -1,0 +1,14 @@
+{
+  "findings": [
+    {
+      "kind": "error",
+      "rule": "side-empty-error",
+      "call": "sub",
+      "finding": "",
+      "key": "",
+      "file": "",
+      "line": 0,
+      "column": 0
+    }
+  ]
+}

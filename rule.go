@@ -26,6 +26,7 @@ func (f Family) Rule(name string) (Invariant, bool) {
 	for _, rule := range f.Invariants {
 		if rule.Name == name {
 			rule.family = f.Name
+			rule.boundName = rule.Name
 			return rule, true
 		}
 	}
@@ -35,8 +36,9 @@ func (f Family) Rule(name string) (Invariant, bool) {
 // Invariant is one checked property of a repository. Check reports through the
 // Run; it never touches testing.T.
 type Invariant struct {
-	family string
-	Name   string
+	family    string
+	boundName string
+	Name      string
 	// Claim states the repository property and why it matters.
 	Claim string
 	// Anchors must resolve in the corpus, so a rename cannot silence the invariant.
@@ -314,6 +316,9 @@ func Evaluate(c *Corpus, rule Invariant) (res Result) {
 			}
 		}
 	}()
+	if rule.family != "" && rule.Name != rule.boundName {
+		return Result{Err: fmt.Errorf("rule %s/%s was renamed to %q after selection", rule.family, rule.boundName, rule.Name)}
+	}
 	if strings.TrimSpace(rule.Name) == "" {
 		return Result{Err: fmt.Errorf("rule needs a name")}
 	}
@@ -358,6 +363,9 @@ func Evaluate(c *Corpus, rule Invariant) (res Result) {
 			var file string
 			if af, ok := anchor.(anchorFunc); ok {
 				file = af.file
+				if af.moduleRel {
+					file = c.corpusRel(file)
+				}
 			}
 			res.MissingAnchors = append(res.MissingAnchors, Finding{
 				File:    file,
@@ -385,14 +393,20 @@ func Evaluate(c *Corpus, rule Invariant) (res Result) {
 			}
 			res.Err = failure.err
 		}
+		if len(run.missingAnchors) > 0 {
+			res.MissingAnchors = append(res.MissingAnchors, run.missingAnchors...)
+			sortFindings(res.MissingAnchors)
+		}
+		if len(run.violations) > 0 {
+			res.Violations = append([]Finding(nil), run.violations...)
+			sortFindings(res.Violations)
+		}
+		if len(run.unresolved) > 0 {
+			res.Unresolved = append([]Finding(nil), run.unresolved...)
+			sortFindings(res.Unresolved)
+		}
 	}()
 	rule.Check(run)
-	res.MissingAnchors = append(res.MissingAnchors, run.missingAnchors...)
-	sortFindings(res.MissingAnchors)
-	res.Violations = run.violations
-	sortFindings(res.Violations)
-	res.Unresolved = run.unresolved
-	sortFindings(res.Unresolved)
 	seenStale := map[ID]bool{}
 	for id, used := range run.exempt {
 		if used {
@@ -493,6 +507,14 @@ func (r *Run) BeginCheck(callID string) {
 	r.registerBuiltinCall(callID)
 }
 
+func (r *Run) corpusFileLineCol(pos token.Pos) (string, int, int) {
+	if !pos.IsValid() || r.Corpus == nil {
+		return "", 0, 0
+	}
+	file, line, col := r.Go().fileLineCol(pos)
+	return r.Corpus.corpusRel(file), line, col
+}
+
 // ReportCheckAt records a built-in check violation at a Go source position
 // unless id is exempt. The call ID must have been registered with BeginCheck.
 func (r *Run) ReportCheckAt(pos token.Pos, id ID, format string, args ...any) {
@@ -506,7 +528,7 @@ func (r *Run) ReportCheckAt(pos token.Pos, id ID, format string, args ...any) {
 	if !pos.IsValid() || r.Corpus == nil {
 		r.Fatalf("ReportCheckAt requires a Go position")
 	}
-	file, line, col := r.Go().fileLineCol(pos)
+	file, line, col := r.corpusFileLineCol(pos)
 	if file == "" || line <= 0 {
 		r.Fatalf("ReportCheckAt position is outside the corpus")
 	}
@@ -596,11 +618,10 @@ func (r *Run) ReportAt(pos token.Pos, id ID, format string, args ...any) {
 	if !pos.IsValid() || r.Corpus == nil {
 		r.Fatalf("ReportAt requires a Go position")
 	}
-	file, line, col := r.Go().fileLineCol(pos)
+	file, line, col := r.corpusFileLineCol(pos)
 	if file == "" || line <= 0 {
 		r.Fatalf("ReportAt position is outside the corpus")
 	}
-	file = r.Corpus.corpusRel(file)
 	r.reportViolation(id, InputSite{File: file, Line: line, Column: col, Key: id.Key}, pos, nil, format, args...)
 }
 
@@ -612,9 +633,7 @@ func (r *Run) reportViolation(id ID, site InputSite, pos token.Pos, evidence []I
 		return
 	}
 	if pos.IsValid() && site.File == "" && r.Corpus != nil {
-		var modFile string
-		modFile, site.Line, site.Column = r.Go().fileLineCol(pos)
-		site.File = r.Corpus.corpusRel(modFile)
+		site.File, site.Line, site.Column = r.corpusFileLineCol(pos)
 	}
 	r.violations = append(r.violations, Finding{
 		Call:     id.Call,
@@ -663,8 +682,7 @@ func (r *Run) recordEvidenceUnresolved(pos token.Pos, format string, args ...any
 	var file string
 	var line, col int
 	if pos.IsValid() && r.Corpus != nil {
-		file, line, col = r.Go().fileLineCol(pos)
-		file = r.Corpus.corpusRel(file)
+		file, line, col = r.corpusFileLineCol(pos)
 	}
 	r.addUnresolved(Finding{
 		File:    file,
@@ -911,11 +929,11 @@ func (r *Run) resolveSide(callID string, side Side) ([]resolvedItem, bool) {
 			if r.Corpus == nil {
 				r.Fatal(&SiteError{Call: callID, Message: fmt.Sprintf("invalid Go item %q in %s: no corpus", item.site.Key, side.Name)})
 			}
-			file, line, col := r.Go().fileLineCol(item.pos)
+			file, line, col := r.corpusFileLineCol(item.pos)
 			if file == "" || line <= 0 {
 				r.Fatal(&SiteError{Call: callID, Message: fmt.Sprintf("invalid Go item %q in %s: position outside corpus", item.site.Key, side.Name)})
 			}
-			site = InputSite{File: r.Corpus.corpusRel(file), Line: line, Column: col, Key: item.site.Key}
+			site = InputSite{File: file, Line: line, Column: col, Key: item.site.Key}
 		} else {
 			r.validateInputSiteFor(callID, item.site)
 			site = item.site

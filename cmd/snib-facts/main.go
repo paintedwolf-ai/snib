@@ -11,10 +11,11 @@ import (
 	"io"
 	"os"
 	"path"
-	"strings"
+	"path/filepath"
 	"unicode/utf8"
 
 	"github.com/paintedwolf-ai/snib"
+	"golang.org/x/mod/modfile"
 )
 
 const releaseVersion = "0.4.0"
@@ -62,7 +63,7 @@ type exportedFinding struct {
 
 type queryResult struct {
 	ID      string           `json:"id"`
-	Items   []exportedItem   `json:"items,omitempty"`
+	Items   *[]exportedItem  `json:"items,omitempty"`
 	Finding *exportedFinding `json:"finding,omitempty"`
 }
 
@@ -88,6 +89,42 @@ func parseProjection(p string) (snib.Projection, error) {
 	default:
 		return 0, fmt.Errorf("invalid projection %q (want \"value\" or \"identity\")", p)
 	}
+}
+
+func verifyGoModVersion(root, moduleSubdir string) error {
+	modDir := root
+	if moduleSubdir != "" {
+		modDir = filepath.Join(root, filepath.FromSlash(moduleSubdir))
+	}
+	data, err := os.ReadFile(filepath.Join(modDir, "go.mod"))
+	if err != nil {
+		return fmt.Errorf("read go.mod: %w", err)
+	}
+	f, err := modfile.ParseLax("go.mod", data, nil)
+	if err != nil {
+		return fmt.Errorf("parse go.mod: %w", err)
+	}
+	if f.Module != nil && f.Module.Mod.Path == "github.com/paintedwolf-ai/snib" {
+		return nil
+	}
+	wantVersion := "v" + releaseVersion
+	var declared string
+	for _, req := range f.Require {
+		if req.Mod.Path == "github.com/paintedwolf-ai/snib" {
+			declared = req.Mod.Version
+			break
+		}
+	}
+	if declared != wantVersion {
+		if declared == "" {
+			declared = "(none)"
+		}
+		return fmt.Errorf(
+			"go.mod requires github.com/paintedwolf-ai/snib %s, expected %s to match @paintedwolf/snib@%s; update go.mod to require github.com/paintedwolf-ai/snib %s",
+			declared, wantVersion, releaseVersion, wantVersion,
+		)
+	}
+	return nil
 }
 
 func main() {
@@ -124,23 +161,39 @@ func main() {
 			),
 		}, 1)
 	}
-	if strings.TrimSpace(req.Root) == "" {
+	if req.Root == "" {
 		writeResponse(response{
 			Release: releaseVersion,
 			Error:   "request requires a non-empty root path",
 		}, 1)
 	}
 
-	moduleSubdir := strings.TrimSpace(req.Module)
+	moduleSubdir := req.Module
 	if moduleSubdir == "." {
 		moduleSubdir = ""
+	}
+	if err := verifyGoModVersion(req.Root, moduleSubdir); err != nil {
+		writeResponse(response{
+			Release: releaseVersion,
+			Error:   err.Error(),
+		}, 1)
 	}
 	goModRel := "go.mod"
 	if moduleSubdir != "" {
 		goModRel = path.Join(moduleSubdir, "go.mod")
 	}
 
-	corpus := snib.Load(req.Root, snib.Layout{ModuleSubdir: moduleSubdir})
+	layout := snib.Layout{ModuleSubdir: moduleSubdir}
+	if bc := req.BuildContext; bc != nil {
+		layout.Contexts = []snib.BuildContext{{
+			GOOS:   bc.GOOS,
+			GOARCH: bc.GOARCH,
+			Tags:   bc.Tags,
+			Cgo:    bc.Cgo,
+		}}
+	}
+
+	corpus := snib.Load(req.Root, layout)
 	defer corpus.Close()
 
 	results := make([]queryResult, 0, len(req.Queries))
@@ -273,6 +326,6 @@ func evalQuery(corpus *snib.Corpus, goModRel string, q requestQuery) queryResult
 	}
 	return queryResult{
 		ID:    q.ID,
-		Items: out,
+		Items: &out,
 	}
 }

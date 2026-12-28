@@ -20,78 +20,99 @@ export function invariant(def: Invariant): Invariant {
   return def;
 }
 
+function isThenable(value: unknown): value is PromiseLike<unknown> {
+  return (
+    value != null &&
+    (typeof value === "object" || typeof value === "function") &&
+    typeof (value as { then?: unknown }).then === "function"
+  );
+}
+
+function snapshotInvariant(rule: Invariant): Invariant {
+  const anchors: readonly string[] = Array.isArray(rule.anchors)
+    ? [...rule.anchors]
+    : rule.anchors;
+  const base: Invariant = {
+    name: rule.name,
+    claim: rule.claim,
+    anchors,
+    check: rule.check,
+  };
+  if (rule.exempt !== undefined) {
+    const exempt: readonly Exemption[] = Array.isArray(rule.exempt)
+      ? rule.exempt.map((ex) =>
+          ex != null && typeof ex === "object"
+            ? {
+                call: ex.call,
+                finding: ex.finding,
+                key: ex.key,
+                reason: ex.reason,
+              }
+            : ex,
+        )
+      : rule.exempt;
+    return { ...base, exempt };
+  }
+  return base;
+}
+
 function validateRuleAndExemptions(rule: Invariant): Finding[] {
-  const errors: Finding[] = [];
-  const pushError = (call: string, finding: string, key: string, message: string): void => {
-    errors.push({
+  const singleError = (message: string): Finding[] => [
+    {
       kind: "error",
       rule: rule.name ?? "",
-      call,
-      finding,
-      key,
+      call: "",
+      finding: "",
+      key: "",
       file: "",
       line: 0,
       column: 0,
       message,
-    });
-  };
+    },
+  ];
 
   if (typeof rule.name !== "string" || isBlank(rule.name)) {
-    pushError("", "", "", "rule needs a nonblank name");
+    return singleError("rule needs a nonblank name");
   }
   if (typeof rule.claim !== "string" || isBlank(rule.claim)) {
-    pushError("", "", "", `rule "${rule.name}" needs a nonblank claim`);
+    return singleError(`rule "${rule.name}" needs a nonblank claim`);
   }
   if (!Array.isArray(rule.anchors) || rule.anchors.length === 0) {
-    pushError("", "", "", `rule "${rule.name}" names no anchors`);
+    return singleError(`rule "${rule.name}" names no anchors`);
   }
   if (typeof rule.check !== "function") {
-    pushError("", "", "", `rule "${rule.name}" has no check callback`);
+    return singleError(`rule "${rule.name}" has no check callback`);
   }
 
   const seenExemptions = new Set<string>();
   const exemptions: readonly Exemption[] = rule.exempt ?? [];
   for (const ex of exemptions) {
     if (!isValidIdentifier(ex.call)) {
-      pushError(
-        ex.call,
-        ex.finding,
-        ex.key,
+      return singleError(
         `exemption has invalid call ID "${ex.call}": must match ^[a-z][a-z0-9_]*$`,
       );
-      continue;
     }
     if (!isValidIdentifier(ex.finding)) {
-      pushError(
-        ex.call,
-        ex.finding,
-        ex.key,
+      return singleError(
         `exemption has invalid finding name "${ex.finding}": must match ^[a-z][a-z0-9_]*$`,
       );
-      continue;
     }
     if (typeof ex.key !== "string" || isBlank(ex.key)) {
-      pushError(ex.call, ex.finding, "", "exemption requires a nonblank key");
-      continue;
+      return singleError("exemption requires a nonblank key");
     }
     if (typeof ex.reason !== "string" || isBlank(ex.reason)) {
-      pushError(ex.call, ex.finding, ex.key, "exemption requires a nonblank reason");
-      continue;
+      return singleError("exemption requires a nonblank reason");
     }
     const id = `${ex.call}\0${ex.finding}\0${ex.key}`;
     if (seenExemptions.has(id)) {
-      pushError(
-        ex.call,
-        ex.finding,
-        ex.key,
+      return singleError(
         `duplicate exemption for {call: "${ex.call}", finding: "${ex.finding}", key: "${ex.key}"}`,
       );
-      continue;
     }
     seenExemptions.add(id);
   }
 
-  return errors;
+  return [];
 }
 
 async function checkAnchors(
@@ -162,6 +183,7 @@ class SessionImpl implements Session {
   private tsProject: TsProject | undefined;
   private tsProjectError: Error | undefined;
   private closed = false;
+  private activeEvaluations = 0;
 
   constructor(options: SessionOptions) {
     this.root = path.resolve(options.root);
@@ -169,12 +191,21 @@ class SessionImpl implements Session {
     this.goSession = new GoFactsSession(this.root, options.go);
   }
 
+  private clearCaches(): void {
+    this.tsProject = undefined;
+    this.tsProjectError = undefined;
+    this.dataCache.clear();
+  }
+
   private getTsProject(): TsProject {
-    if (this.closed) {
+    if (this.closed && this.activeEvaluations === 0) {
       throw new Error("session is closed");
     }
     if (this.tsProject) return this.tsProject;
     if (this.tsProjectError) throw this.tsProjectError;
+    if (this.closed) {
+      throw new Error("session is closed");
+    }
 
     const tsconfigRel =
       this.tsconfig ??
@@ -194,61 +225,83 @@ class SessionImpl implements Session {
     }
   }
 
-  async evaluate(rule: Invariant): Promise<Result> {
+  async evaluate(rawRule: Invariant): Promise<Result> {
     if (this.closed) {
       throw new Error("cannot evaluate rule on a closed session");
     }
 
-    const validationErrors = validateRuleAndExemptions(rule);
-    if (validationErrors.length > 0) {
-      const sorted = sortFindings(validationErrors);
-      return {
-        rule: rule.name ?? "",
-        claim: rule.claim ?? "",
-        findings: sorted,
-        passed: false,
-        compilerVersion: this.compilerVersion,
-        consumedExemptions: [],
-      };
-    }
+    this.activeEvaluations++;
+    try {
+      const rule = snapshotInvariant(rawRule);
 
-    const anchorFindings = await checkAnchors(this.root, rule, this.dataCache);
-    if (anchorFindings.length > 0) {
-      const sorted = sortFindings(anchorFindings);
+      const validationErrors = validateRuleAndExemptions(rule);
+      if (validationErrors.length > 0) {
+        const sorted = sortFindings(validationErrors);
+        return {
+          rule: rule.name ?? "",
+          claim: rule.claim ?? "",
+          findings: sorted,
+          passed: false,
+          compilerVersion: this.compilerVersion,
+          consumedExemptions: [],
+        };
+      }
+
+      const anchorFindings = await checkAnchors(this.root, rule, this.dataCache);
+      if (anchorFindings.length > 0) {
+        const sorted = sortFindings(anchorFindings);
+        return {
+          rule: rule.name,
+          claim: rule.claim,
+          findings: sorted,
+          passed: false,
+          compilerVersion: this.compilerVersion,
+          consumedExemptions: [],
+        };
+      }
+
+      const run = new RunImpl(
+        rule.name,
+        this.root,
+        this.dataCache,
+        rule.exempt ?? [],
+        () => this.getTsProject(),
+        this.goSession,
+      );
+      let outcome: CallbackOutcome = { failed: false };
+      let thenable: PromiseLike<unknown> | undefined;
+      try {
+        const ret: unknown = rule.check.call(rawRule, run);
+        if (isThenable(ret)) {
+          thenable = ret;
+        }
+      } catch (err) {
+        outcome = { failed: true, error: err };
+      }
+
+      if (thenable !== undefined) {
+        try {
+          await thenable;
+        } catch (err) {
+          outcome = { failed: true, error: err };
+        }
+      }
+
+      const settled = run.settle(outcome);
       return {
         rule: rule.name,
         claim: rule.claim,
-        findings: sorted,
-        passed: false,
+        findings: settled.findings,
+        passed: settled.findings.length === 0,
         compilerVersion: this.compilerVersion,
-        consumedExemptions: [],
+        consumedExemptions: settled.consumedExemptions,
       };
+    } finally {
+      this.activeEvaluations--;
+      if (this.closed && this.activeEvaluations === 0) {
+        this.clearCaches();
+      }
     }
-
-    const run = new RunImpl(
-      rule.name,
-      this.root,
-      this.dataCache,
-      rule.exempt ?? [],
-      () => this.getTsProject(),
-      this.goSession,
-    );
-    let outcome: CallbackOutcome = { failed: false };
-    try {
-      await rule.check(run);
-    } catch (err) {
-      outcome = { failed: true, error: err };
-    }
-
-    const settled = run.settle(outcome);
-    return {
-      rule: rule.name,
-      claim: rule.claim,
-      findings: settled.findings,
-      passed: settled.findings.length === 0,
-      compilerVersion: this.compilerVersion,
-      consumedExemptions: settled.consumedExemptions,
-    };
   }
 
   async assert(rule: Invariant): Promise<Result> {
@@ -261,8 +314,10 @@ class SessionImpl implements Session {
 
   async close(): Promise<void> {
     this.closed = true;
-    this.tsProject = undefined;
-    this.dataCache.clear();
+    await this.goSession.close();
+    if (this.activeEvaluations === 0) {
+      this.clearCaches();
+    }
   }
 }
 

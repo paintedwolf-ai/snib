@@ -1,0 +1,44 @@
+{
+  "name": "exemption-consumed-both-directions",
+  "claim": "Matching exemptions in both directions are both consumed and the rule passes.",
+  "anchors": [
+    "declared.json",
+    "registered.json"
+  ],
+  "exempt": [
+    {
+      "call": "cov",
+      "finding": "only_in_declared",
+      "key": "only_decl",
+      "reason": "intentional"
+    },
+    {
+      "call": "cov",
+      "finding": "only_in_registered",
+      "key": "only_reg",
+      "reason": "legacy"
+    }
+  ],
+  "check": {
+    "kind": "exact_coverage",
+    "call": "cov",
+    "sides": [
+      {
+        "name": "declared",
+        "query": {
+          "kind": "data_values",
+          "file": "declared.json",
+          "path": "items[*]"
+        }
+      },
+      {
+        "name": "registered",
+        "query": {
+          "kind": "data_values",
+          "file": "registered.json",
+          "path": "items[*]"
+        }
+      }
+    ]
+  }
+}

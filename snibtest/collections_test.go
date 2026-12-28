@@ -897,6 +897,120 @@ func init() {
 			},
 			line: 5, col: 9,
 		},
+		{
+			name: "discarded reslice append mutates Strings",
+			src: `package p
+var names = []string{"a"}
+func init() {
+	_ = append(names[:0], "b")
+}
+`,
+			check: func(r *snib.Run) {
+				r.Unique("u", snib.Side{Name: "t", Items: r.Strings("p", "names")})
+			},
+			line: 4, col: 6,
+		},
+		{
+			name: "rebound reslice append mutates Strings",
+			src: `package p
+var names = []string{"a"}
+func init() {
+	other := append(names[:0], "b")
+	_ = other
+}
+`,
+			check: func(r *snib.Run) {
+				r.Unique("u", snib.Side{Name: "t", Items: r.Strings("p", "names")})
+			},
+			line: 4, col: 11,
+		},
+		{
+			name: "discarded reslice append mutates ArrayKeys",
+			src: `package p
+type Entry struct{ Key string }
+var table = []Entry{{Key: "a"}}
+func init() {
+	_ = append(table[:0], Entry{Key: "b"})
+}
+`,
+			check: func(r *snib.Run) {
+				r.Unique("u", snib.Side{Name: "t", Items: r.ArrayKeys("p", "table", "Key", snib.Value)})
+			},
+			line: 5, col: 6,
+		},
+		{
+			name: "rebound reslice append mutates ArrayKeys",
+			src: `package p
+type Entry struct{ Key string }
+var table = []Entry{{Key: "a"}}
+func init() {
+	other := append((table[:0]), Entry{Key: "b"})
+	_ = other
+}
+`,
+			check: func(r *snib.Run) {
+				r.Unique("u", snib.Side{Name: "t", Items: r.ArrayKeys("p", "table", "Key", snib.Value)})
+			},
+			line: 5, col: 11,
+		},
+		{
+			name: "direct dereference assignment mutates ArrayKeys",
+			src: `package p
+type Row struct{ ID string }
+var tabs = []*Row{{ID: "a"}}
+func init() {
+	*tabs[0] = Row{ID: "b"}
+}
+`,
+			check: func(r *snib.Run) {
+				r.Unique("u", snib.Side{Name: "t", Items: r.ArrayKeys("p", "tabs", "ID", snib.Value)})
+			},
+			line: 5, col: 2,
+		},
+		{
+			name: "parenthesized dereference field assignment mutates ArrayKeys",
+			src: `package p
+type Row struct{ ID string }
+var tabs = []*Row{{ID: "a"}}
+func init() {
+	(*tabs[0]).ID = "b"
+}
+`,
+			check: func(r *snib.Run) {
+				r.Unique("u", snib.Side{Name: "t", Items: r.ArrayKeys("p", "tabs", "ID", snib.Value)})
+			},
+			line: 5, col: 2,
+		},
+		{
+			name: "pointer element field assignment mutates ArrayKeys",
+			src: `package p
+type Row struct{ ID string }
+var tabs = []*Row{{ID: "a"}}
+func init() {
+	tabs[0].ID = "b"
+}
+`,
+			check: func(r *snib.Run) {
+				r.Unique("u", snib.Side{Name: "t", Items: r.ArrayKeys("p", "tabs", "ID", snib.Value)})
+			},
+			line: 5, col: 2,
+		},
+		{
+			name: "direct dereference range assignment mutates ArrayKeys",
+			src: `package p
+type Row struct{ ID string }
+var tabs = []*Row{{ID: "a"}}
+var src = []Row{{ID: "b"}}
+func init() {
+	for _, *tabs[0] = range src {
+	}
+}
+`,
+			check: func(r *snib.Run) {
+				r.Unique("u", snib.Side{Name: "t", Items: r.ArrayKeys("p", "tabs", "ID", snib.Value)})
+			},
+			line: 6, col: 9,
+		},
 	}
 
 	for _, tc := range cases {
@@ -973,6 +1087,373 @@ var list = []string{prefix + "a", "b"}
 		if !slices.Equal(got, []string{"pre:a", "b"}) {
 			t.Fatalf("Strings = %v, want [pre:a b]", got)
 		}
+	})
+
+	t.Run("capacity-limited append and shadowed append controls pass for Strings and ArrayKeys", func(t *testing.T) {
+		t.Parallel()
+		src := `package p
+
+type Entry struct{ Key string }
+
+var names = []string{"a"}
+var table = []Entry{{Key: "a"}}
+
+func init() {
+	_ = append(names[:0:0], "b")
+	i, j := 0, 0
+	_ = append(names[i:j:j], "b")
+	_ = append(table[:0:0], Entry{Key: "b"})
+	_ = append(table[i:j:j], Entry{Key: "b"})
+}
+
+func shadowed() {
+	append := func(s []string, x ...string) []string { return s }
+	_ = append(names[:0], "b")
+}
+
+func shadowedTable() {
+	append := func(s []Entry, x ...Entry) []Entry { return s }
+	_ = append(table[:0], Entry{Key: "b"})
+}
+`
+		c := Fixture(t, snib.Layout{}, "", map[string]string{"p/p.go": src})
+		defer c.Close()
+		var gotStrings, gotRows []string
+		rule := snib.Invariant{
+			Name:    "append-controls",
+			Claim:   "Capacity-limited and shadowed append do not mutate evidence.",
+			Anchors: []snib.Anchor{snib.Package("p")},
+			Check: func(r *snib.Run) {
+				for _, item := range r.Strings("p", "names") {
+					gotStrings = append(gotStrings, item.Key())
+				}
+				for _, item := range r.ArrayKeys("p", "table", "Key", snib.Value) {
+					gotRows = append(gotRows, item.Key())
+				}
+			},
+		}
+		Expect(t, snib.Evaluate(c, rule), Passes, 0)
+		if !slices.Equal(gotStrings, []string{"a"}) {
+			t.Fatalf("Strings = %v, want [a]", gotStrings)
+		}
+		if !slices.Equal(gotRows, []string{"a"}) {
+			t.Fatalf("ArrayKeys = %v, want [a]", gotRows)
+		}
+	})
+
+	t.Run("explicit pointer elements pass ArrayKeys when only read", func(t *testing.T) {
+		t.Parallel()
+		src := `package p
+
+type Row struct{ ID string }
+
+var tabs = []*Row{
+	{ID: "a"},
+	&Row{ID: "b"},
+}
+
+func readOnly() string {
+	copyRow := *tabs[0]
+	return copyRow.ID + (*tabs[0]).ID + tabs[1].ID
+}
+`
+		c := Fixture(t, snib.Layout{}, "", map[string]string{"p/p.go": src})
+		defer c.Close()
+		var got []string
+		rule := snib.Invariant{
+			Name:    "ptr-elements-control",
+			Claim:   "Read-only dereferences of pointer elements do not mark ArrayKeys unresolved.",
+			Anchors: []snib.Anchor{snib.Package("p")},
+			Check: func(r *snib.Run) {
+				for _, item := range r.ArrayKeys("p", "tabs", "ID", snib.Value) {
+					got = append(got, item.Key())
+				}
+			},
+		}
+		Expect(t, snib.Evaluate(c, rule), Passes, 0)
+		if !slices.Equal(got, []string{"a", "b"}) {
+			t.Fatalf("ArrayKeys = %v, want [a b]", got)
+		}
+	})
+
+	t.Run("invalid cgo constant types fail StringConstants as unresolved", func(t *testing.T) {
+		t.Parallel()
+		cgoCases := []struct {
+			name string
+			src  string
+			line int
+			col  int
+		}{
+			{
+				name: "conversion of C selector",
+				src: `package p
+
+/*
+#include <stdlib.h>
+*/
+import "C"
+
+type Kind string
+
+const (
+	Alpha Kind = "alpha"
+	Bad        = Kind(C.NAME)
+)
+
+var handlers = map[Kind]int{
+	Alpha: 1,
+}
+`,
+				line: 12, col: 2,
+			},
+			{
+				name: "untyped C selector constant",
+				src: `package p
+
+/*
+#include <stdlib.h>
+*/
+import "C"
+
+type Kind string
+
+const (
+	Alpha Kind = "alpha"
+	Bad        = C.NAME
+)
+
+var handlers = map[Kind]int{
+	Alpha: 1,
+}
+`,
+				line: 12, col: 2,
+			},
+			{
+				name: "typed C selector constant",
+				src: `package p
+
+/*
+#include <stdlib.h>
+*/
+import "C"
+
+type Kind string
+
+const (
+	Alpha Kind = "alpha"
+	Bad   Kind = C.NAME
+)
+
+var handlers = map[Kind]int{
+	Alpha: 1,
+}
+`,
+				line: 12, col: 2,
+			},
+		}
+
+		for _, tc := range cgoCases {
+			tc := tc
+			t.Run(tc.name, func(t *testing.T) {
+				t.Parallel()
+				c := Fixture(t, snib.Layout{}, "", map[string]string{"p/p.go": tc.src})
+				defer c.Close()
+				rule := snib.Invariant{
+					Name:    "cgo-invalid-const",
+					Claim:   "Invalid cgo constant types must not silently disappear from StringConstants.",
+					Anchors: []snib.Anchor{snib.Package("p")},
+					Check: func(r *snib.Run) {
+						r.ExactCoverage("cov",
+							snib.Side{Name: "declared", Items: r.StringConstants("p", "Kind", snib.Value)},
+							snib.Side{Name: "registered", Items: r.MapKeys("p", "handlers", snib.Value)},
+						)
+					},
+				}
+				res := snib.Evaluate(c, rule)
+				Expect(t, res, Unresolved, 1)
+				ExpectSite(t, res.Unresolved, "p/p.go", tc.line, tc.col, snib.ID{})
+			})
+		}
+
+		// Control: cgo package with valid constants resolves cleanly.
+		controlSrc := `package p
+
+/*
+#include <stdlib.h>
+*/
+import "C"
+
+type Kind string
+
+const (
+	Alpha Kind = "alpha"
+	Other      = 42
+)
+
+var handlers = map[Kind]int{
+	Alpha: 1,
+}
+
+func useCgo() {
+	_ = C.malloc(1)
+}
+`
+		cControl := Fixture(t, snib.Layout{}, "", map[string]string{"p/p.go": controlSrc})
+		defer cControl.Close()
+		controlRule := snib.Invariant{
+			Name:    "cgo-valid-const",
+			Claim:   "Valid constants in a cgo package resolve cleanly.",
+			Anchors: []snib.Anchor{snib.Package("p")},
+			Check: func(r *snib.Run) {
+				r.ExactCoverage("cov",
+					snib.Side{Name: "declared", Items: r.StringConstants("p", "Kind", snib.Value)},
+					snib.Side{Name: "registered", Items: r.MapKeys("p", "handlers", snib.Value)},
+				)
+			},
+		}
+		Expect(t, snib.Evaluate(cControl, controlRule), Passes, 0)
+	})
+
+	t.Run("ByIdentity rejects external constants while accepting local module constants and Value mode", func(t *testing.T) {
+		t.Parallel()
+		const mod = "module example.org/m\n\ngo 1.23.0\n"
+		localRuntime := `package runtime
+
+type OS string
+
+const GOOS OS = "local"
+`
+		stdlibUse := `package use
+
+import "runtime"
+
+var m = map[string]int{
+	runtime.GOOS: 1,
+}
+`
+		localUse := `package use
+
+import "example.org/m/runtime"
+
+var m = map[runtime.OS]int{
+	runtime.GOOS: 1,
+}
+`
+		valueUse := `package use
+
+import "runtime"
+
+var m = map[string]int{
+	runtime.GOOS: 1,
+}
+
+var list = []string{runtime.GOOS}
+`
+		idRule := snib.Invariant{
+			Name:    "by-identity-module-boundary",
+			Claim:   "ByIdentity must not conflate external constants with local module packages.",
+			Anchors: []snib.Anchor{snib.Package("runtime"), snib.Package("use")},
+			Check: func(r *snib.Run) {
+				r.EquivalentSets("eq",
+					snib.Side{Name: "declared", Items: r.StringConstants("runtime", "OS", snib.ByIdentity)},
+					snib.Side{Name: "registered", Items: r.MapKeys("use", "m", snib.ByIdentity)},
+				)
+			},
+		}
+
+		// Stdlib runtime.GOOS must be unresolved under ByIdentity, not conflated with example.org/m/runtime.GOOS.
+		cExt := Fixture(t, snib.Layout{}, mod, map[string]string{
+			"runtime/runtime.go": localRuntime,
+			"use/use.go":         stdlibUse,
+		})
+		defer cExt.Close()
+		resExt := snib.Evaluate(cExt, idRule)
+		Expect(t, resExt, Unresolved, 1)
+		ExpectSite(t, resExt.Unresolved, "use/use.go", 6, 2, snib.ID{})
+
+		// Local example.org/m/runtime.GOOS passes under ByIdentity.
+		cLocal := Fixture(t, snib.Layout{}, mod, map[string]string{
+			"runtime/runtime.go": localRuntime,
+			"use/use.go":         localUse,
+		})
+		defer cLocal.Close()
+		Expect(t, snib.Evaluate(cLocal, idRule), Passes, 0)
+
+		// Value projection still resolves external constants.
+		cVal := Fixture(t, snib.Layout{}, mod, map[string]string{
+			"use/use.go": valueUse,
+		})
+		defer cVal.Close()
+		valRule := snib.Invariant{
+			Name:    "value-external-const",
+			Claim:   "Value projection resolves external string constants.",
+			Anchors: []snib.Anchor{snib.Package("use")},
+			Check: func(r *snib.Run) {
+				r.EquivalentSets("eq",
+					snib.Side{Name: "map", Items: r.MapKeys("use", "m", snib.Value)},
+					snib.Side{Name: "list", Items: r.Strings("use", "list")},
+				)
+			},
+		}
+		Expect(t, snib.Evaluate(cVal, valRule), Passes, 0)
+	})
+
+	t.Run("ByIdentity rejects external nested module with same prefix while Value accepts it", func(t *testing.T) {
+		t.Parallel()
+		const nestedMod = `module example.org/m
+
+go 1.23.0
+
+require example.org/m/other v1.0.0
+
+replace example.org/m/other => ./other
+`
+		const otherMod = "module example.org/m/other\n\ngo 1.23.0\n"
+		const otherSrc = `package other
+
+const Key = "nested"
+`
+		const useSrc = `package use
+
+import "example.org/m/other"
+
+var m = map[string]int{
+	other.Key: 1,
+}
+
+var list = []string{other.Key}
+`
+		c := Fixture(t, snib.Layout{}, nestedMod, map[string]string{
+			"other/go.mod":   otherMod,
+			"other/other.go": otherSrc,
+			"use/use.go":     useSrc,
+		})
+		defer c.Close()
+
+		idRule := snib.Invariant{
+			Name:    "by-identity-nested-module",
+			Claim:   "ByIdentity must reject constants from an external nested module.",
+			Anchors: []snib.Anchor{snib.Package("use")},
+			Check: func(r *snib.Run) {
+				r.Unique("u", snib.Side{Name: "registered", Items: r.MapKeys("use", "m", snib.ByIdentity)})
+			},
+		}
+		resID := snib.Evaluate(c, idRule)
+		Expect(t, resID, Unresolved, 1)
+		ExpectSite(t, resID.Unresolved, "use/use.go", 6, 2, snib.ID{})
+
+		valRule := snib.Invariant{
+			Name:    "value-nested-module",
+			Claim:   "Value projection resolves constants from an external nested module.",
+			Anchors: []snib.Anchor{snib.Package("use")},
+			Check: func(r *snib.Run) {
+				r.EquivalentSets("eq",
+					snib.Side{Name: "map", Items: r.MapKeys("use", "m", snib.Value)},
+					snib.Side{Name: "list", Items: r.Strings("use", "list")},
+				)
+			},
+		}
+		Expect(t, snib.Evaluate(c, valRule), Passes, 0)
 	})
 }
 
@@ -1062,4 +1543,38 @@ func TestReportMissingAnchorAndRecordUnresolved(t *testing.T) {
 		Expect(t, res, Unresolved, 1)
 		ExpectSite(t, res.Unresolved, "data.yaml", 1, 8, snib.ID{})
 	})
+}
+
+func TestFamilyRuleRenameRejectedAndBarePreserved(t *testing.T) {
+	t.Parallel()
+
+	src := `package kinds
+
+type Kind string
+
+const (
+	Alpha Kind = "alpha"
+)
+
+var handlers = map[Kind]int{
+	Alpha: 1,
+}
+`
+	c := Fixture(t, snib.Layout{}, "", map[string]string{"kinds/kinds.go": src})
+	defer c.Close()
+
+	selected := Rule(t, collections, "exact-coverage")
+
+	// Control: Bare preserves family/boundName and evaluates cleanly.
+	bare := Bare(selected)
+	Expect(t, snib.Evaluate(c, bare), Passes, 0)
+
+	// Renaming a Family.Rule-selected invariant before Evaluate must fail with Err != nil.
+	renamed := selected
+	renamed.Name = "unique"
+	res := snib.Evaluate(c, renamed)
+	Expect(t, res, Fails, 0)
+	if res.Err == nil {
+		t.Fatalf("expected non-nil Err for renamed family rule")
+	}
 }

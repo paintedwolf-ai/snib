@@ -1,3 +1,5 @@
+//go:build crosslang
+
 package tsfacts_test
 
 import (
@@ -70,6 +72,16 @@ const acceptanceTSExtraGhost = `export const TRIGGERS = [
   { id: "timer", label: "Timer" },
   { id: "done", label: "Finished" },
   { id: "ghost", label: "Ghost" },
+] as const;
+
+export type WaitTrigger = (typeof TRIGGERS)[number]["id"];
+`
+
+const acceptanceTSRepeatedTimer = `export const TRIGGERS = [
+  { id: "message", label: "New message" },
+  { id: "timer", label: "Timer" },
+  { id: "done", label: "Finished" },
+  { id: "timer", label: "Timer duplicate" },
 ] as const;
 
 export type WaitTrigger = (typeof TRIGGERS)[number]["id"];
@@ -188,6 +200,28 @@ func TestAcceptanceGoSide(t *testing.T) {
 		snibtest.ExpectSite(t, regRes.Violations, "web/src/wait/triggers.ts", 5, 9, snib.ID{
 			Call: "presentation", Finding: "only_in_registered", Key: "ghost",
 		})
+	})
+
+	t.Run("repeated registry row passes derived union and fails ExactCoverage with duplicate_in_registered", func(t *testing.T) {
+		t.Parallel()
+		dir := writeAcceptanceRepo(t, acceptanceGoComplete, acceptanceTSRepeatedTimer)
+		corpus := snib.Load(dir, snib.Layout{ModuleSubdir: "server"})
+		defer corpus.Close()
+
+		// Derived typeof union merges duplicates so EquivalentSets passes.
+		snibtest.Expect(t, snib.Evaluate(corpus, acceptanceUnionRule(proj)), snibtest.Passes, 0)
+
+		// Registry ArrayKeys preserves multiplicity so ExactCoverage reports duplicate_in_registered
+		// at the second occurrence with the first occurrence as supporting evidence.
+		regRes := snib.Evaluate(corpus, acceptanceRegistryRule(proj, nil))
+		snibtest.Expect(t, regRes, snibtest.Violates, 1)
+		snibtest.ExpectSite(t, regRes.Violations, "web/src/wait/triggers.ts", 5, 9, snib.ID{
+			Call: "presentation", Finding: "duplicate_in_registered", Key: "timer",
+		})
+		if len(regRes.Violations[0].Evidence) != 1 ||
+			regRes.Violations[0].Evidence[0] != (snib.InputSite{File: "web/src/wait/triggers.ts", Line: 3, Column: 9, Key: "timer"}) {
+			t.Fatalf("expected supporting evidence at web/src/wait/triggers.ts:3:9, got %+v", regRes.Violations[0].Evidence)
+		}
 	})
 
 	t.Run("directional exemption does not mask reverse discrepancy", func(t *testing.T) {

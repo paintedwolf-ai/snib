@@ -6,6 +6,9 @@ import {
   fixture,
   invariant,
   open,
+  type Invariant,
+  type Item,
+  type Run,
 } from "../src/index.js";
 import { RunImpl } from "../src/run.js";
 import { withTempFixture } from "./helpers.js";
@@ -308,5 +311,416 @@ describe("async fail-closed and fixtures API", () => {
         );
       },
     );
+  });
+
+  it("scopes SnibAbortError suppression to the Run that recorded it", async () => {
+    await withTempFixture(
+      {
+        "bad.yaml": `vals: [8080]\n`,
+      },
+      async (dir) => {
+        const snib = await open({ root: dir });
+        try {
+          let cached: Promise<readonly Item[]> | undefined;
+          const rule = invariant({
+            name: "reused-abort",
+            claim: "Cached data evidence rejection must fail every evaluation.",
+            anchors: ["bad.yaml"],
+            async check(r) {
+              cached ??= Promise.resolve(r.data.values("bad.yaml", "vals[*]"));
+              await cached;
+            },
+          });
+
+          const r1 = await snib.evaluate(rule);
+          const r2 = await snib.evaluate(rule);
+          assert.equal(r1.passed, false, "first evaluation must fail");
+          assert.equal(r1.findings.some((f) => f.kind === "error"), true);
+          assert.equal(r2.passed, false, "second evaluation with foreign cached SnibAbortError must fail");
+          assert.equal(r2.findings.some((f) => f.kind === "error"), true);
+        } finally {
+          await snib.close();
+        }
+      },
+    );
+  });
+
+  it("settles synchronous callbacks inline so microtasks cannot consume stale exemptions, while preserving async callbacks", async () => {
+    await withTempFixture(
+      {
+        "a.ts": `export const A = ["x"] as const;\n`,
+      },
+      async (dir) => {
+        const snib = await open({ root: dir });
+        try {
+          const ex = { call: "c", finding: "f", key: "k" };
+          let lateError: unknown;
+          let microtaskDone!: () => void;
+          const microtaskPromise = new Promise<void>((resolve) => {
+            microtaskDone = resolve;
+          });
+
+          const syncRule = invariant({
+            name: "sync-microtask-exempt",
+            claim: "Sync callback settles before queued microtasks run.",
+            anchors: ["a.ts"],
+            exempt: [{ ...ex, reason: "stale unless consumed" }],
+            check(r) {
+              queueMicrotask(() => {
+                try {
+                  r.exempt(ex);
+                } catch (err) {
+                  lateError = err;
+                } finally {
+                  microtaskDone();
+                }
+              });
+            },
+          });
+
+          const syncRes = await snib.evaluate(syncRule);
+          await microtaskPromise;
+          assert.equal(syncRes.passed, false);
+          assert.equal(syncRes.findings.length, 1);
+          assert.equal(syncRes.findings[0]!.kind, "stale_exemption");
+          assert.ok(lateError instanceof Error, "expected post-settle exempt() in microtask to throw");
+
+          // Paired control: legitimate async callback awaiting a Promise works normally.
+          const asyncRule = invariant({
+            name: "async-exempt",
+            claim: "Legitimate async callback can consume exemption after await.",
+            anchors: ["a.ts"],
+            exempt: [{ ...ex, reason: "consumed after await" }],
+            async check(r) {
+              await Promise.resolve();
+              assert.equal(r.exempt(ex), true);
+            },
+          });
+          const asyncRes = await snib.evaluate(asyncRule);
+          assert.equal(asyncRes.passed, true);
+          assert.equal(asyncRes.findings.length, 0);
+        } finally {
+          await snib.close();
+        }
+      },
+    );
+  });
+
+  it("binds enrolled provenance to the fixture rule object and rejects empty rules, blank names, and session.evaluate results", async () => {
+    await withTempFixture(
+      {
+        "tabs.ts": `export type Tab = "general" | "editor";\n`,
+        "menu.ts": `export const MENU = ["general"] as const;\n`,
+      },
+      async (dir) => {
+        const settingsRule = invariant({
+          name: "registered",
+          claim: "Settings tabs are registered.",
+          anchors: ["tabs.ts", "menu.ts"],
+          check(r) {
+            r.exactCoverage(
+              "menu",
+              { name: "tabs", items: r.ts.stringUnion("tabs.ts", "Tab") },
+              { name: "menu", items: r.ts.stringArray("menu.ts", "MENU") },
+            );
+          },
+        });
+
+        const menuRule = invariant({
+          name: "registered",
+          claim: "Menu tabs are registered (never violates).",
+          anchors: ["tabs.ts"],
+          check() {},
+        });
+
+        const settingsFixRes = await fixture(settingsRule, dir);
+        assert.equal(settingsFixRes.passed, false);
+
+        // Same-name different rule in a separate enrolled call must NOT be credited.
+        enrolled([settingsRule], [settingsFixRes]);
+        assert.throws(
+          () => enrolled([menuRule], [settingsFixRes]),
+          /missing a violating fixture/i,
+        );
+
+        // Spread copy with a different check cannot credit the original rule.
+        const forgedCopy = invariant({
+          ...menuRule,
+          check: settingsRule.check,
+        });
+        const forgedRes = await fixture(forgedCopy, dir);
+        assert.throws(
+          () => enrolled([menuRule], [forgedRes]),
+          /missing a violating fixture/i,
+        );
+
+        // Ordinary session.evaluate result cannot credit enrolled.
+        const snib = await open({ root: dir });
+        try {
+          const evalRes = await snib.evaluate(settingsRule);
+          assert.equal(evalRes.passed, false);
+          assert.throws(
+            () => enrolled([settingsRule], [evalRes]),
+            /missing a violating fixture/i,
+          );
+        } finally {
+          await snib.close();
+        }
+
+        // Empty rules list must throw.
+        assert.throws(
+          () => enrolled([], [settingsFixRes]),
+          /at least one rule/i,
+        );
+
+        // Blank rule name must throw.
+        const blankRule = invariant({
+          name: "   ",
+          claim: "Blank name.",
+          anchors: ["tabs.ts"],
+          check() {},
+        });
+        assert.throws(
+          () => enrolled([blankRule], [settingsFixRes]),
+          /nonblank name/i,
+        );
+      },
+    );
+  });
+
+  it("snapshots rule metadata, anchors, and exemptions before validation and across await", async () => {
+    await withTempFixture(
+      {
+        "tabs.ts": `export type Tab = "general" | "editor";\n`,
+        "menu.ts": `export const MENU = ["general"] as const;\n`,
+      },
+      async (dir) => {
+        const snib = await open({ root: dir });
+        try {
+          const mutableAnchors = ["tabs.ts", "menu.ts"];
+          const mutableExempt = [
+            {
+              call: "menu",
+              finding: "only_in_declared",
+              key: "editor",
+              reason: "original valid reason",
+            },
+          ];
+          const mutableRule = {
+            name: "original-name",
+            claim: "Original claim.",
+            anchors: mutableAnchors,
+            exempt: mutableExempt,
+            async check(r: Parameters<Parameters<typeof invariant>[0]["check"]>[0]) {
+              await Promise.resolve();
+              // Mutate after await as well.
+              mutableRule.name = "mutated-name";
+              mutableAnchors.splice(0, mutableAnchors.length, "nonexistent.ts");
+              mutableExempt[0]!.key = "mutated-key";
+              mutableExempt[0]!.finding = "only_in_registered";
+              r.exactCoverage(
+                "menu",
+                { name: "tabs", items: r.ts.stringUnion("tabs.ts", "Tab") },
+                { name: "menu", items: r.ts.stringArray("menu.ts", "MENU") },
+              );
+            },
+          };
+
+          const evalPromise = snib.evaluate(mutableRule);
+          // Mutate immediately after evaluate starts (before anchor read settles).
+          mutableRule.name = "mutated-early";
+          mutableAnchors.push("missing-anchor.ts");
+          mutableExempt[0]!.key = "mutated-early-key";
+          mutableExempt[0]!.reason = "   ";
+
+          const res = await evalPromise;
+          assert.equal(res.passed, true, `expected pass using snapshot, got: ${JSON.stringify(res.findings)}`);
+          assert.equal(res.rule, "original-name");
+          assert.equal(res.claim, "Original claim.");
+          assert.deepEqual(res.consumedExemptions, [
+            { call: "menu", finding: "only_in_declared", key: "editor" },
+          ]);
+        } finally {
+          await snib.close();
+        }
+      },
+    );
+  });
+
+  it("records error before throwing when program/checker/path fails to load, even if caught", async () => {
+    await withTempFixture(
+      {
+        "a.ts": `export const A = ["x"] as const;\n`,
+      },
+      async (dir) => {
+        const snib = await open({ root: dir, tsconfig: "missing-tsconfig.json" });
+        try {
+          const swallowedProgram = invariant({
+            name: "swallowed-program-error",
+            claim: "Catching r.program load error must still fail evaluation.",
+            anchors: ["a.ts"],
+            check(r) {
+              try {
+                void r.program;
+              } catch {
+                // Swallow load failure.
+              }
+            },
+          });
+          const r1 = await snib.evaluate(swallowedProgram);
+          assert.equal(r1.passed, false);
+          assert.equal(r1.findings.length, 1);
+          assert.equal(r1.findings[0]!.kind, "error");
+
+          const swallowedChecker = invariant({
+            name: "swallowed-checker-error",
+            claim: "Catching r.checker load error must still fail evaluation.",
+            anchors: ["a.ts"],
+            check(r) {
+              try {
+                void r.checker;
+              } catch {
+                // Swallow load failure.
+              }
+            },
+          });
+          const r2 = await snib.evaluate(swallowedChecker);
+          assert.equal(r2.passed, false);
+          assert.equal(r2.findings.length, 1);
+          assert.equal(r2.findings[0]!.kind, "error");
+
+          const swallowedPath = invariant({
+            name: "swallowed-path-error",
+            claim: "Catching r.path load error must still fail evaluation.",
+            anchors: ["a.ts"],
+            check(r) {
+              try {
+                void r.path("a.ts");
+              } catch {
+                // Swallow load failure.
+              }
+            },
+          });
+          const r3 = await snib.evaluate(swallowedPath);
+          assert.equal(r3.passed, false);
+          assert.equal(r3.findings.length, 1);
+          assert.equal(r3.findings[0]!.kind, "error");
+        } finally {
+          await snib.close();
+        }
+      },
+      { includeTsconfig: false },
+    );
+  });
+
+  it("rejects evaluate/assert after close and defers cache clearing while an evaluation is active", async () => {
+    await withTempFixture(
+      {
+        "a.ts": `export type A = "x" | "y";\n`,
+        "data.yaml": `vals: ["x", "y"]\n`,
+      },
+      async (dir) => {
+        const snib = await open({ root: dir });
+        let releaseCheck!: () => void;
+        const gate = new Promise<void>((resolve) => {
+          releaseCheck = resolve;
+        });
+        let enteredCheck!: () => void;
+        const entered = new Promise<void>((resolve) => {
+          enteredCheck = resolve;
+        });
+
+        const rule = invariant({
+          name: "in-flight-close",
+          claim: "Closing during active evaluation does not corrupt or repopulate caches.",
+          anchors: ["a.ts", "data.yaml"],
+          async check(r) {
+            const progBefore = r.program;
+            const beforeItems = await r.data.values("data.yaml", "vals[*]");
+            enteredCheck();
+            await gate;
+            const progAfter = r.program;
+            const afterItems = await r.data.values("data.yaml", "vals[*]");
+            assert.equal(progBefore, progAfter, "in-flight evaluation must keep same Program");
+            r.equivalentSets(
+              "eq",
+              { name: "before", items: beforeItems },
+              { name: "after", items: afterItems },
+            );
+          },
+        });
+
+        const evalPromise = snib.evaluate(rule);
+        await entered;
+
+        // Close while evaluation is active.
+        await snib.close();
+
+        // New evaluate/assert calls must reject immediately.
+        await assert.rejects(() => snib.evaluate(rule), /closed session/i);
+        await assert.rejects(() => snib.assert(rule), /closed session/i);
+
+        // Let in-flight evaluation finish cleanly.
+        releaseCheck();
+        const res = await evalPromise;
+        assert.equal(res.passed, true);
+
+        // Still closed after in-flight finishes.
+        await assert.rejects(() => snib.evaluate(rule), /closed session/i);
+      },
+    );
+  });
+
+  it("preserves the original rule receiver for method-based Invariant instances in evaluate and fixture", async () => {
+    class MethodRule implements Invariant {
+      readonly name = "method-rule";
+      readonly claim = "Class-based invariant preserves its receiver in evaluate and fixture.";
+      readonly anchors = ["a.ts"] as const;
+      enabled = true;
+
+      check(r: Run): void {
+        if (this.enabled) {
+          r.report(
+            {
+              call: "a",
+              finding: "bad",
+              key: "k",
+              file: "a.ts",
+              line: 1,
+              column: 1,
+            },
+            "bad",
+          );
+        }
+      }
+    }
+
+    await withTempFixture({ "a.ts": `export const X = 1;\n` }, async (dir) => {
+      const rule = new MethodRule();
+
+      const snib = await open({ root: dir });
+      try {
+        const evalRes = await snib.evaluate(rule);
+        assert.equal(evalRes.passed, false);
+        assert.equal(evalRes.findings.length, 1);
+        assert.equal(evalRes.findings[0]!.kind, "violation");
+        assert.equal(evalRes.findings[0]!.call, "a");
+        assert.equal(evalRes.findings[0]!.finding, "bad");
+      } finally {
+        await snib.close();
+      }
+
+      const fixRes = await fixture(rule, dir);
+      assert.equal(fixRes.passed, false);
+      expectViolation(fixRes, {
+        call: "a",
+        finding: "bad",
+        key: "k",
+        file: "a.ts",
+        line: 1,
+        column: 1,
+      });
+      enrolled([rule], [fixRes]);
+    });
   });
 });
