@@ -191,29 +191,34 @@ jobs:
             git diff tsfacts/exporter.mjs
             exit 1
           }
-      - name: Go tests and 4-mode conformance with Node present (offline)
+      - name: Go and TypeScript tests and 4-mode conformance (offline)
         env:
           GOPROXY: "off"
           GOSUMDB: "off"
+          npm_config_offline: "true"
         run: |
-          if [ "$(uname -s)" = "Linux" ] && command -v unshare >/dev/null 2>&1 && unshare -rn true 2>/dev/null; then
-            echo "Running Go cross-language suite inside network-isolated namespace (unshare -rn)"
-            unshare -rn go test -tags=crosslang -race -count=1 ./...
+          if [ "$(uname -s)" = "Linux" ]; then
+            echo "Enforcing Linux kernel network namespace isolation (sudo unshare -rn)"
+            sudo unshare -rn -- sudo -E -u "$USER" env "PATH=$PATH" bash -euo pipefail -c '
+              echo "Network interfaces inside namespace:"
+              ip -brief link show
+              if ip route show | grep -q .; then
+                echo "Expected no network routes inside isolated namespace"
+                exit 1
+              fi
+              go test -tags=crosslang -race -count=1 ./...
+              cd ts
+              npm test
+              npm run test:vitest
+              npm run test:crosslang
+              npm run test:vitest:crosslang
+            '
           else
-            echo "Running Go cross-language suite with GOPROXY=off GOSUMDB=off"
+            echo "Running macOS offline suite with per-process env isolation (GOPROXY=off GOSUMDB=off npm_config_offline=true)"
             go test -tags=crosslang -race -count=1 ./...
-          fi
-      - name: TypeScript cross-language tests and 4-mode conformance with Go present (offline)
-        working-directory: ts
-        env:
-          GOPROXY: "off"
-          GOSUMDB: "off"
-        run: |
-          if [ "$(uname -s)" = "Linux" ] && command -v unshare >/dev/null 2>&1 && unshare -rn true 2>/dev/null; then
-            echo "Running TypeScript cross-language suite inside network-isolated namespace (unshare -rn)"
-            unshare -rn bash -c 'npm run test:crosslang && npm run test:vitest:crosslang'
-          else
-            echo "Running TypeScript cross-language suite with GOPROXY=off GOSUMDB=off"
+            cd ts
+            npm test
+            npm run test:vitest
             npm run test:crosslang
             npm run test:vitest:crosslang
           fi
@@ -225,14 +230,25 @@ jobs:
         with:
           fetch-depth: 0
           persist-credentials: false
-      - name: Check Signed-off-by
+      - name: Check Signed-off-by on every commit
         run: |
           if [ "${{ github.event_name }}" = "pull_request" ]; then
             RANGE="${{ github.event.pull_request.base.sha }}..${{ github.event.pull_request.head.sha }}"
           else
             RANGE="HEAD~1..HEAD"
           fi
-          git log --format='%H %s%n%b' "$RANGE" | grep -q 'Signed-off-by:' || {
-            echo "Missing Signed-off-by trailer"
+          COMMITS="$(git rev-list "$RANGE")"
+          if [ -z "$COMMITS" ]; then
+            echo "No commits found in range $RANGE"
             exit 1
-          }
+          fi
+          MISSING=0
+          for sha in $COMMITS; do
+            if ! git log -1 --format='%B' "$sha" | grep -Eq '^Signed-off-by: .+ <.+>$'; then
+              echo "Missing Signed-off-by trailer on commit $sha"
+              MISSING=1
+            fi
+          done
+          if [ "$MISSING" -ne 0 ]; then
+            exit 1
+          fi
