@@ -1,0 +1,14 @@
+{
+  "findings": [
+    {
+      "kind": "violation",
+      "rule": "yaml-lf-site",
+      "call": "vals",
+      "finding": "not_allowed",
+      "key": "x",
+      "file": "data.yaml",
+      "line": 2,
+      "column": 4
+    }
+  ]
+}

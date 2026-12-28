@@ -1,0 +1,32 @@
+{
+  "name": "json-escaped-tab",
+  "claim": "Escaped tab sequence \\t in a JSON string parses cleanly.",
+  "anchors": [
+    "data.json"
+  ],
+  "check": {
+    "kind": "exact_coverage",
+    "call": "vals",
+    "sides": [
+      {
+        "name": "actual",
+        "query": {
+          "kind": "data_values",
+          "file": "data.json",
+          "path": "k"
+        }
+      },
+      {
+        "name": "expected",
+        "items": [
+          {
+            "key": "a\tb",
+            "file": "expected.txt",
+            "line": 1,
+            "column": 1
+          }
+        ]
+      }
+    ]
+  }
+}

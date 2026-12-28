@@ -1,0 +1,11 @@
+{
+  "id?": "literal_opt",
+  "id": "plain",
+  "*": "literal_star",
+  "a[*]": "literal_seq",
+  "a.b": "literal_dot",
+  "a": {
+    "b": "nested_wrong"
+  },
+  "$defs": "literal_defs"
+}

@@ -13,7 +13,26 @@ import (
 	"gopkg.in/yaml.v3"
 )
 
+func findLoneCR(raw []byte, li *lineIndex) (int, int, bool) {
+	for i := 0; i < len(raw); i++ {
+		if raw[i] == '\r' && (i+1 >= len(raw) || raw[i+1] != '\n') {
+			line, col := li.offsetToLineCol(i)
+			return line, col, true
+		}
+	}
+	return 0, 0, false
+}
+
 func parseYAML(file string, raw []byte, li *lineIndex) (*dataNode, error) {
+	if line, col, ok := findLoneCR(raw, li); ok {
+		return nil, &snib.SiteError{
+			File:    file,
+			Line:    line,
+			Column:  col,
+			Message: "standalone CR line break is not allowed in YAML",
+		}
+	}
+
 	masked, hasMasked := maskSurrogateEscapes(raw)
 
 	// Parse masked bytes (exact same byte length and offsets as raw) to obtain

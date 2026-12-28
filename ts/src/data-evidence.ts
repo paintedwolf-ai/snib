@@ -127,7 +127,7 @@ const RESERVED_YAML_PLAIN = new Set([
   "~",
 ]);
 
-function parseSegment(raw: string, strictName: boolean): PathSeg | string {
+function parseSegment(raw: string): PathSeg | string {
   if (raw === "") {
     return "empty path segment";
   }
@@ -154,8 +154,8 @@ function parseSegment(raw: string, strictName: boolean): PathSeg | string {
   if (s === "") {
     return `invalid path segment "${raw}"`;
   }
-  if (strictName && !PATH_NAME_RE.test(s)) {
-    return `invalid path segment "${raw}": pass an array of segments for keys outside [A-Za-z0-9_-]`;
+  if (!PATH_NAME_RE.test(s)) {
+    return `invalid path segment "${raw}": pass an array of literal segments for keys outside [A-Za-z0-9_-]`;
   }
   return { kind: "field", name: s, optional, expandSeq };
 }
@@ -168,7 +168,7 @@ function parsePath(pathSpec: string | readonly string[]): PathSeg[] | string {
     const parts = pathSpec.split(".");
     const out: PathSeg[] = [];
     for (const part of parts) {
-      const seg = parseSegment(part, true);
+      const seg = parseSegment(part);
       if (typeof seg === "string") {
         return `invalid data path "${pathSpec}": ${seg}`;
       }
@@ -181,11 +181,10 @@ function parsePath(pathSpec: string | readonly string[]): PathSeg[] | string {
   }
   const out: PathSeg[] = [];
   for (const raw of pathSpec) {
-    const seg = parseSegment(raw, false);
-    if (typeof seg === "string") {
-      return `invalid data path segment "${raw}": ${seg}`;
+    if (raw === "") {
+      return `invalid data path segment "${raw}": empty path segment`;
     }
-    out.push(seg);
+    out.push({ kind: "field", name: raw, optional: false, expandSeq: false });
   }
   return out;
 }
@@ -364,7 +363,23 @@ function findPropTokenOffset(
   return undefined;
 }
 
+function findLoneCrOffset(text: string): number {
+  for (let i = 0; i < text.length; i++) {
+    if (text.charCodeAt(i) === 0x0d && text.charCodeAt(i + 1) !== 0x0a) {
+      return i;
+    }
+  }
+  return -1;
+}
+
 function parseStrictYaml(file: string, text: string): DataNode {
+  const li = new TextLineIndex(text);
+  const loneCrOff = findLoneCrOffset(text);
+  if (loneCrOff !== -1) {
+    const { line, col } = li.offsetToLineCol(loneCrOff);
+    throw new DataSiteError(file, line, col, "standalone CR line break is not allowed in YAML");
+  }
+
   const docs = parseAllDocuments(text, {
     strict: true,
     uniqueKeys: false,
@@ -380,7 +395,6 @@ function parseStrictYaml(file: string, text: string): DataNode {
   }
 
   const doc = docs[0]!;
-  const li = new TextLineIndex(text);
 
   if (doc.errors.length > 0) {
     const err = doc.errors[0]!;

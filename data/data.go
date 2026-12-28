@@ -47,6 +47,9 @@ func (n *dataNode) lookup(name string) (*dataNode, bool) {
 }
 
 // Values selects string scalar values from file at the dot-separated path.
+// Dot-paths support field names in [A-Za-z0-9_-] along with '.', '?', '*', and
+// '[*]' path operators. Use ValuesAt to traverse literal mapping keys that
+// contain dots, operator characters, or other characters outside [A-Za-z0-9_-].
 func Values(r *snib.Run, file string, path string) []snib.Item {
 	segs, err := parsePathString(path)
 	if err != nil {
@@ -55,8 +58,10 @@ func Values(r *snib.Run, file string, path string) []snib.Item {
 	return queryData(r, file, segs, false)
 }
 
-// ValuesAt selects string scalar values from file using explicit path segments
-// (for keys outside [A-Za-z0-9_-], such as "$defs").
+// ValuesAt selects string scalar values from file using explicit literal
+// mapping-key segments. Every segment is matched verbatim as a required mapping
+// key with no operator parsing ('?', '*', '[*]', '.', and '$defs' are all
+// treated as literal key names).
 func ValuesAt(r *snib.Run, file string, segments ...string) []snib.Item {
 	segs, err := parsePathSegments(segments)
 	if err != nil {
@@ -66,6 +71,9 @@ func ValuesAt(r *snib.Run, file string, segments ...string) []snib.Item {
 }
 
 // Keys selects mapping keys from file at the dot-separated path.
+// Dot-paths support field names in [A-Za-z0-9_-] along with '.', '?', '*', and
+// '[*]' path operators. Use KeysAt to traverse literal mapping keys that
+// contain dots, operator characters, or other characters outside [A-Za-z0-9_-].
 func Keys(r *snib.Run, file string, path string) []snib.Item {
 	segs, err := parsePathString(path)
 	if err != nil {
@@ -74,8 +82,10 @@ func Keys(r *snib.Run, file string, path string) []snib.Item {
 	return queryData(r, file, segs, true)
 }
 
-// KeysAt selects mapping keys from file using explicit path segments
-// (for keys outside [A-Za-z0-9_-], such as "$defs").
+// KeysAt selects mapping keys from file using explicit literal mapping-key
+// segments. Every segment is matched verbatim as a required mapping key with no
+// operator parsing ('?', '*', '[*]', '.', and '$defs' are all treated as
+// literal key names).
 func KeysAt(r *snib.Run, file string, segments ...string) []snib.Item {
 	segs, err := parsePathSegments(segments)
 	if err != nil {
