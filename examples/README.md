@@ -111,7 +111,8 @@ var triggers = snib.Invariant{
 ```
 
 Or in the web suite, if the client is the side that must keep up (open the
-session with `go: { module: "server" }`):
+session with `go: { module: "server", queries }` — omitting `queries` binds the
+session to a single Go query; pass `"value"` or `"identity"` as the projection):
 
 ```ts
 import { invariant, open } from "@paintedwolf/snib";
@@ -134,7 +135,12 @@ const triggers = invariant({
 const snib = await open({
   root: "..",
   tsconfig: "web/tsconfig.json",
-  go: { module: "server" },
+  go: {
+    module: "server",
+    queries: [
+      { kind: "string_constants", pkg: "internal/wait", type: "Trigger", projection: "value" },
+    ],
+  },
 });
 try {
   await snib.assert(triggers);

@@ -25,7 +25,8 @@ order.
 | `Result.StaleExemptions []string` | `Result.StaleExemptions []snib.ID`; `Result` also gains `ConsumedExemptions []snib.ID` and `Unexamined []string` |
 | `Result.MissingAnchors []string` | `Result.MissingAnchors []snib.Finding` (with `File`, `Line`, `Column`, `Message`); use `(*Run).ReportMissingAnchor` for located missing anchors |
 | Located Go errors (previously unlocated `error`) | Located Go errors now expose `*snib.SiteError` (`Call`, `File`, `Line`, `Column`, `Message`) via `errors.As` |
-| `Layout.GoEnv []string` | Replaced by `Layout.Contexts []snib.BuildContext` and `Layout.Unexamined []snib.UnexaminedFile` |
+| `Layout.GoEnv []string` | Replaced by `Layout.Contexts []snib.BuildContext` and `Layout.Unexamined []snib.UnexaminedFile`. Move `GOOS`, `GOARCH`, and build tags into `BuildContext{GOOS, GOARCH, Tags, Cgo}`; set `Cgo: true` explicitly if cgo is required (explicit contexts default to `CGO_ENABLED=0`). Other Go environment variables come from the process environment |
+| `Finding.File` with `Layout.ModuleSubdir` set | Go finding `File` sites are now corpus-relative (prefixed with `ModuleSubdir` when set), while `GoFile.Site` and `arch` finding keys remain module-relative |
 | `GoFile.Site(pos)` returning `file:Name` for methods | `GoFile.Site(pos)` now includes the receiver (`file:T.Name` or `file:(*T).Name`) and `file:<package>` for package-level sites; update method exemption keys accordingly |
 | `snibtest.ExpectSite(t, findings, file, line, key)` | `snibtest.ExpectSite(t, findings, file, line, column, snib.ID{Call: call, Finding: finding, Key: key})` |
 | `snibtest.ExpectSites(t, findings, want)` | Now asserts `Call`, `Name`, `File`, `Line`, `Column`, `Key`, and `Evidence` in order |

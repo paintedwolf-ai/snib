@@ -17,9 +17,11 @@ Every finding carries four identity fields:
   built-in check or supplied by a custom finding.
 - **key**: exact string key (blank keys are an `error`).
 
-**Sites** use corpus-relative paths with forward slashes, 1-based line numbers,
-and 1-based UTF-8 byte columns (`0` means unknown). Findings sort by rule,
-call, file, line, column, finding name, and key using UTF-8 byte order.
+**Sites** use corpus-relative paths with forward slashes (including
+`Layout.ModuleSubdir` when set in Go), 1-based line numbers, and 1-based UTF-8
+byte columns (`0` means unknown). In Go, `GoFile.Site(pos)` and `snib/arch`
+finding keys remain module-relative. Findings sort by rule, call, file, line,
+column, finding name, and key using UTF-8 byte order.
 
 **Exemptions** require all four fields `{Call, Finding, Key, Reason}` (or
 `{call, finding, key, reason}` in TypeScript). One exemption matches every
@@ -29,7 +31,11 @@ exemptions are an `error`; unused exemptions are `stale_exemption`.
 **Fixture enrollment** (`snibtest.Run` in Go, `enrolled` in TypeScript) tracks
 coverage per rule by design: any matched violation site credits the rule. When
 two checks need independent failing-fixture proof, place each check in its own
-rule.
+rule. In TypeScript, `enrolled(rules, fixtures)` matches by exact `Invariant`
+object identity (pass the same rule object passed to `fixture()`).
+
+**Run scoping:** Do not reuse evidence lists across rules. In TypeScript, await
+complete async chains before returning from `check(r)`.
 
 ## Collection checks
 
@@ -88,18 +94,22 @@ packages across every configured build context in `Layout.Contexts`.
 | `arch.ConstructionBoundary(r, id, scope, typ, owners...)` | Every construction of `typ` in `scope` lies in an owner | `construction` | The construction | `file:Func:<type-identity>` |
 | `arch.Precedes(r, id, within, first, second)` | In each function, both calls occur and the earliest `first` starts before the earliest `second` | `no_first`, `no_second`, `out_of_order` | Function declaration | `file:Func` |
 
-`file:Func` includes the receiver for methods (`file:(*T).Name` or
-`file:T.Name`) and uses `file:<package>` for package-level sites.
+`file:Func` is module-relative, includes the receiver for methods
+(`file:(*T).Name` or `file:T.Name`), and uses `file:<package>` for
+package-level sites. Finding `File` sites themselves are corpus-relative
+(prefixed with `Layout.ModuleSubdir` when set).
 
 ### Scopes, paths, targets, owners, and build contexts
 
 - **Scopes and paths:** `arch.Packages(patterns...)` selects main-module
-  packages by module-relative directory (`.` for root, `/...` for subtrees,
-  exact segment matching). `arch.External(paths...)` selects external import
-  paths with the same `/...` form. Both support `.Except(patterns...)`. A scope
-  that matches zero packages (before or after `Except`) is an `error`.
-  `ForbidImports` matches import specs by path even if the forbidden path is
-  not in `go.mod`; `RequireImports` targets must resolve.
+  packages only (comparing `Module.Path` against the selected main module,
+  including inside `go.work` workspaces) by module-relative directory (`.` for
+  root, `/...` for subtrees, exact segment matching). `arch.External(paths...)`
+  selects import paths outside the main module (including nested modules and
+  workspace siblings) with the same `/...` form. Both support
+  `.Except(patterns...)`. A scope that matches zero packages (before or after
+  `Except`) is an `error`. `ForbidImports` matches import specs by path even if
+  the forbidden path is not in `go.mod`; `RequireImports` targets must resolve.
 - **Targets:** Canonical `snib.Identity{Pkg, Recv, Name}`. Main-module targets
   must be declared; external targets must exist in export data. Failures are
   `invalid_target`. `ForbidReferences` and `ExclusiveOwner` accept functions,
@@ -108,8 +118,10 @@ packages across every configured build context in `Layout.Contexts`.
 - **References vs. direct calls:** A reference includes direct calls and value
   uses (passing a function as a value, reading a variable). Forbidding and
   owning cover all references; requiring and ordering cover direct calls only.
-  A call through an interface has the interface method's identity — Snib does
-  not infer concrete types.
+  `RequireCalls` and `Precedes` inspect direct calls in the function body and
+  ignore nested `FuncLit` closures, while `ExclusiveOwner` counts references
+  inside nested closures. A call through an interface has the interface
+  method's identity — Snib does not infer concrete types.
 - **Constructions:** Composite literals of the type (with or without `&`,
   including elided element types), `new(T)`, or `var` declarations with no
   initializer. Type aliases resolve to their target type.
@@ -121,54 +133,74 @@ packages across every configured build context in `Layout.Contexts`.
   checks evaluate every context in `Layout.Contexts` (default: host `go env`;
   explicit contexts have cgo off unless `Cgo: true`) and merge findings.
   Exemption identity (`{Call, Finding, Key}`) is shared across build contexts.
-  Architecture coverage examines non-test `.go` files under the configured
-  `Layout.GoRoots` and `Layout.Contexts` only, excluding standard non-source
-  directories (`.git`, `node_modules`, `vendor`, `testdata`) and test files.
-  Any non-test Go file in scope compiled by no context fails the check with an
-  `error` listing the files unless declared in `Layout.Unexamined` with a
-  reason. An entry in `Layout.Unexamined` for a file compiled by at least one
-  context is a `stale_exemption`.
+  `Layout.GoRoots` entries are validated without trimming whitespace and reject
+  missing or symlinked roots. Architecture coverage examines non-test `.go`
+  files under the configured `Layout.GoRoots` and `Layout.Contexts` only,
+  excluding standard non-source directories (`.git`, `node_modules`, `vendor`,
+  `testdata`) and test files. Any non-test Go file in scope compiled by no
+  context fails the check with an `error` listing the files unless declared in
+  `Layout.Unexamined` with a module-relative path and a nonblank reason. An
+  entry in `Layout.Unexamined` for a file compiled by at least one context is a
+  `stale_exemption`.
+
+### Go argument and value-use policy findings
+
+In custom Go rules using `r.CallsTo` or `r.StringValue` with
+`snib.ReportUse(message)`:
+
+- `r.CallsTo` reports value uses with `snib.ID{Call: "calls_to", Finding: "value_use", Key: f.Site(pos)}`.
+- `r.StringValue` reports non-constant strings with `snib.ID{Call: "string_value", Finding: "not_constant", Key: f.Site(pos)}`.
 
 ## Evidence readers
 
-Every evidence reader returns complete located items, or records a finding and
-returns nothing. None returns a partial list.
+Each evidence reader either returns the located items established from the
+source it inspects or records a finding and returns nothing; none returns a
+partial list. Evidence readers describe declared source/literal structure and
+do not prove runtime values.
 
 ### Go evidence (`*snib.Run`)
 
 `pkg` is a module-relative directory. `proj` is `snib.Value` or
-`snib.ByIdentity`.
+`snib.ByIdentity`. Go collection evidence inspects the requested package in the
+primary build context per `Types` (only `snib/arch` checks span all
+`Layout.Contexts`).
 
 | Method | Extracts | Refuses |
 |---|---|---|
-| `r.StringConstants(pkg, typeName, proj)` | Every package-level constant of that named string type | Missing package/type (`missing_anchor`/`invalid_target`), non-string named type, dynamic/non-constant value (`unresolved`) |
-| `r.ArrayKeys(pkg, symbol, field, proj)` | One item per element of a package-level `var` initialized with a slice or array literal of keyed struct literals | Unkeyed struct literal, missing or repeated field, direct mutation or `append` to the variable in a package `init`, non-constant value (or literal under `ByIdentity`) (`unresolved`) |
-| `r.MapKeys(pkg, symbol, proj)` | One item per key of a package-level `var` initialized with a map literal | Non-literal initializer, direct mutation of the variable in a package `init`, non-constant key (or literal under `ByIdentity`) (`unresolved`) |
-| `r.Strings(pkg, symbol)` | One item per element of a package-level `var` initialized with a `[]string` or string array literal | Non-literal initializer, non-constant element, direct mutation or `append` to the variable in a package `init` (`unresolved`) |
+| `r.StringConstants(pkg, typeName, proj)` | Every package-level constant of that named string type | Missing package or type (`missing_anchor`), non-string named type, dynamic/non-constant value (`unresolved`) |
+| `r.ArrayKeys(pkg, symbol, field, proj)` | One item per element of a package-level `var` initialized with a slice or array literal of keyed struct literals | Missing package or symbol (`missing_anchor`), unkeyed struct literal, missing or repeated field, direct mutation or `append` to the variable in a package `init`, non-constant value (or literal under `ByIdentity`) (`unresolved`) |
+| `r.MapKeys(pkg, symbol, proj)` | One item per key of a package-level `var` initialized with a map literal | Missing package or symbol (`missing_anchor`), non-literal initializer, direct mutation of the variable in a package `init`, non-constant key (or literal under `ByIdentity`) (`unresolved`) |
+| `r.Strings(pkg, symbol)` | One item per element of a package-level `var` initialized with a `[]string` or string array literal | Missing package or symbol (`missing_anchor`), non-literal initializer, non-constant element, direct mutation or `append` to the variable in a package `init` (`unresolved`) |
 
 - `snib.Value` reads the constant string value from the Go type checker
   (literals, named constants, and constant concatenations).
 - `snib.ByIdentity` requires a named constant and produces `<pkg>.<Name>`; a
   bare string literal is `unresolved`.
-- **Mutation detection limits:** `ArrayKeys`, `MapKeys`, and `Strings` detect
-  direct writes, index assignments, and `append` calls targeting the package-level
-  variable inside `init` functions of the declaring package. Mutations performed
-  through an alias (such as a pointer or copied slice/map header) or from
-  another package are not tracked.
+- **Declaration-only and mutation detection limits:** Go collection evidence
+  describes declarations and rejects detected direct writes, index assignments,
+  and `append` calls targeting the package-level variable inside `init`
+  functions of the declaring package. It does **not** guarantee final runtime
+  values: mutations through aliases (such as pointers or copied slice/map
+  headers), writes from other packages, and interprocedural effects are out of
+  scope.
 
 ### TypeScript evidence (`r.ts` and `tsfacts`)
 
 `file` is a corpus-relative path with forward slashes. There is no project-wide
-symbol search.
+symbol search. TypeScript evidence reads declared literal evidence only: it
+provides no runtime or later-mutation guarantee, and TypeScript project
+references and generated declaration files must be up to date.
 
 | Function | Extracts | Refuses |
 |---|---|---|
 | `stringUnion(file, symbol)` | Members of a top-level type alias resolving to a string literal or union of string literals | Missing symbol (`missing_anchor`); type parameters, non-string-literal members, `any`/error types, syntax errors in `file` (`unresolved`) |
-| `arrayKeys(file, symbol, field)` | Value of `field` in each element of a top-level `const` array of object literals | `let`/`var`, spreads, holes, non-object elements, computed property names not reducible to one string, missing or repeated `field`, non-literal/non-singleton-string values, arrays wrapped in a call (`unresolved`) |
-| `stringArray(file, symbol)` | Each element of a top-level `const` array of strings | `let`/`var`, spreads, holes, elements whose type is not a single string literal, arrays wrapped in a call (`unresolved`) |
-| `objectKeys(file, symbol)` | Each property name of a top-level `const` object literal | `let`/`var`, spreads, computed property names not reducible to one string, objects wrapped in a call (`unresolved`) |
+| `arrayKeys(file, symbol, field)` | Value of `field` in each element of a top-level `const` array of object literals | `let`/`var`, spreads, holes, non-object elements, computed property names not reducible to one string, missing or repeated `field`, non-literal/non-singleton-string values, arrays wrapped in a call, arbitrary `as T` or `<const>` assertions (`unresolved`) |
+| `stringArray(file, symbol)` | Each element of a top-level `const` array of strings | `let`/`var`, spreads, holes, elements whose type is not a single string literal, arrays wrapped in a call, arbitrary `as T` or `<const>` assertions (`unresolved`) |
+| `objectKeys(file, symbol)` | Each property name of a top-level `const` object literal | `let`/`var`, spreads, computed property names not reducible to one string, objects wrapped in a call, arbitrary `as T` or `<const>` assertions (`unresolved`) |
 
-- **Accepted wrappers:** `as`, `satisfies`, parentheses, `export`, `declare`.
+- **Accepted wrappers:** `as const`, `satisfies`, parentheses, `export`, and
+  `declare`. Arbitrary `as T` type assertions and angle-bracket `<const>`
+  assertions are unsupported and rejected as `unresolved`.
 - **Type-checker resolution:** Imported aliases, indexed access (`T["k"]`),
   `typeof` derivations, and `const` object lookups (`id: TAB.editor`) resolve
   through the TypeScript type checker.
@@ -207,10 +239,14 @@ What both readers refuse:
   strings only if they match `^[A-Za-z_][A-Za-z0-9_./:-]*$` and are not `null`,
   `true`, `false`, `yes`, `no`, `on`, `off`, or `~` in any case. Anything else
   is an `error` asking to quote it. JSON values must be JSON strings.
-- **YAML restrictions:** Exactly one document. Duplicate keys anywhere in the
-  file, anchors, aliases, merge keys (`<<`), explicit tags, and standalone
-  carriage returns (`\r` not followed by `\n`; LF and CRLF are supported) are
-  `error`.
+- **YAML portable subset restrictions:** Exactly one document. Duplicate keys
+  anywhere in the file, anchors, aliases, merge keys (`<<`), explicit tags,
+  leading UTF-8 BOM, standalone carriage returns (`\r` not followed by `\n`; LF
+  and CRLF are supported), raw `U+0085`/`U+2028`/`U+2029` line separators, raw
+  C0/DEL/C1 control characters, prolog `%` directives, ambiguous flow plain
+  scalars ending with `:`, and non-portable double-quoted `\/` and `\'` escapes
+  are all `error`. For malformed YAML syntax errors, `yaml.v3` may report site
+  `0:0`.
 - **JSON restrictions:** Duplicate keys anywhere in the file and trailing
   content are `error`.
 - **Text encoding:** Files must be valid UTF-8. Unpaired UTF-16 surrogate

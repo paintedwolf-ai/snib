@@ -18,9 +18,16 @@ No shell is invoked and nothing is downloaded. TypeScript runs `go run` with
 `GOWORK=off`, `GOTOOLCHAIN=local`, `GOPROXY=off`, `GONOPROXY=none`,
 `GOSUMDB=off`, and `GOFLAGS=-mod=readonly`. Because `GOWORK=off` and
 `-mod=readonly` are enforced, `go.module` must be a standalone Go module
-containing its own `go.mod` that explicitly requires
-`github.com/paintedwolf-ai/snib` at the matching release version (and any
-dependencies already present in the local Go module cache).
+containing its own `go.mod` and `go.sum` that explicitly requires
+`github.com/paintedwolf-ai/snib` at the matching release version:
+
+```sh
+go get github.com/paintedwolf-ai/snib/cmd/snib-facts@v0.4.0
+```
+
+Retain the requirement against `go mod tidy` (for example with a Go `tool`
+directive in `go.mod` or a blank test import), commit `go.sum`, and prime the
+module cache with `go mod download` before running offline CI jobs.
 
 A missing tool is always an `error`, never a skip. The cross-language seam
 carries only the four TypeScript functions and four Go methods; a rule needing
