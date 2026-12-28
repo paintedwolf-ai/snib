@@ -1,0 +1,4 @@
+doc: |
+  has an unclosed " quote
+vals:
+  - "\uD83D\uDE00"

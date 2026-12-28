@@ -1,0 +1,2 @@
+# comment with " and '
+vals: ["\uD83D\uDE00", "\\uD800", "café", "miss"]

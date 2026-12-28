@@ -6,7 +6,6 @@ import (
 	"errors"
 	"fmt"
 	"io/fs"
-	"os"
 	"path/filepath"
 	"strings"
 
@@ -117,7 +116,7 @@ func loadDocument(c *snib.Corpus, file string) parsedDocument {
 			}, nil
 		}
 
-		raw, err := os.ReadFile(c.Path(file))
+		raw, err := c.ReadFile(file)
 		if err != nil {
 			if errors.Is(err, fs.ErrNotExist) {
 				return parsedDocument{

@@ -37,6 +37,14 @@ interface CstToken {
   readonly items?: readonly CstToken[];
 }
 
+export type FileSnapshot =
+  | { readonly ok: true; readonly bytes: Buffer }
+  | {
+      readonly ok: false;
+      readonly reason: "missing" | "not_file" | "error";
+      readonly message: string;
+    };
+
 export type ParsedDocOutcome =
   | { readonly ok: true; readonly root: DataNode; readonly isYaml: boolean }
   | {
@@ -47,23 +55,62 @@ export type ParsedDocOutcome =
     };
 
 /**
- * Per-session cache of read, validated, and parsed YAML/JSON documents
- * (including cached failures) so repeated queries across paths and rules
- * observe a single consistent snapshot.
+ * Per-session cache of raw file snapshots and parsed YAML/JSON documents
+ * (including cached failures) so anchors and data queries across paths and
+ * rules always observe a single consistent snapshot.
  */
 export class DataCache {
+  private readonly files = new Map<string, Promise<FileSnapshot>>();
   private readonly docs = new Map<string, Promise<ParsedDocOutcome>>();
+
+  readFile(root: string, file: string): Promise<FileSnapshot> {
+    const existing = this.files.get(file);
+    if (existing) return existing;
+    const promise = readFileSnapshot(root, file);
+    this.files.set(file, promise);
+    return promise;
+  }
 
   load(root: string, file: string): Promise<ParsedDocOutcome> {
     const existing = this.docs.get(file);
     if (existing) return existing;
-    const promise = loadAndParseFile(root, file);
+    const promise = loadAndParseFile(this, root, file);
     this.docs.set(file, promise);
     return promise;
   }
 
   clear(): void {
+    this.files.clear();
     this.docs.clear();
+  }
+}
+
+async function readFileSnapshot(root: string, file: string): Promise<FileSnapshot> {
+  const abs = path.resolve(root, file);
+  let stat: Awaited<ReturnType<typeof fs.stat>>;
+  try {
+    stat = await fs.stat(abs);
+  } catch (err) {
+    const code = (err as NodeJS.ErrnoException)?.code;
+    if (code === "ENOENT" || code === "ENOTDIR") {
+      return { ok: false, reason: "missing", message: `file "${file}" does not exist` };
+    }
+    const msg = err instanceof Error ? err.message : String(err);
+    return { ok: false, reason: "error", message: `stat "${file}": ${msg}` };
+  }
+  if (!stat.isFile()) {
+    return { ok: false, reason: "not_file", message: `"${file}" is not a regular file` };
+  }
+  try {
+    const bytes = await fs.readFile(abs);
+    return { ok: true, bytes };
+  } catch (err) {
+    const code = (err as NodeJS.ErrnoException)?.code;
+    if (code === "ENOENT") {
+      return { ok: false, reason: "missing", message: `file "${file}" does not exist` };
+    }
+    const msg = err instanceof Error ? err.message : String(err);
+    return { ok: false, reason: "error", message: `read "${file}": ${msg}` };
   }
 }
 
@@ -581,7 +628,11 @@ function checkStringScalar(file: string, n: DataNode, isYaml: boolean): DataSite
   return new DataSiteError(file, n.line, n.col, "expected a JSON string");
 }
 
-async function loadAndParseFile(root: string, file: string): Promise<ParsedDocOutcome> {
+async function loadAndParseFile(
+  cache: DataCache,
+  root: string,
+  file: string,
+): Promise<ParsedDocOutcome> {
   const ext = path.posix.extname(file).toLowerCase();
   const isYaml = ext === ".yaml" || ext === ".yml";
   const isJson = ext === ".json";
@@ -594,28 +645,16 @@ async function loadAndParseFile(root: string, file: string): Promise<ParsedDocOu
     };
   }
 
-  const abs = path.resolve(root, file);
-  let raw: Buffer;
-  try {
-    raw = await fs.readFile(abs);
-  } catch (err) {
-    const code = (err as NodeJS.ErrnoException)?.code;
-    if (code === "ENOENT") {
-      return {
-        ok: false,
-        kind: "missing_anchor",
-        site: { file, line: 0, column: 0 },
-        message: `file "${file}" does not exist`,
-      };
-    }
-    const msg = err instanceof Error ? err.message : String(err);
+  const snap = await cache.readFile(root, file);
+  if (!snap.ok) {
     return {
       ok: false,
-      kind: "error",
+      kind: snap.reason === "missing" || snap.reason === "not_file" ? "missing_anchor" : "error",
       site: { file, line: 0, column: 0 },
-      message: `read "${file}": ${msg}`,
+      message: snap.message,
     };
   }
+  const raw = snap.bytes;
 
   if (raw.length === 0) {
     return {

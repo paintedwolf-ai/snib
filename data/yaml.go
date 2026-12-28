@@ -7,24 +7,16 @@ import (
 	"io"
 	"strconv"
 	"strings"
+	"unicode/utf8"
 
 	"github.com/paintedwolf-ai/snib"
 	"gopkg.in/yaml.v3"
 )
 
-type colDelta struct {
-	line        int
-	normRuneCol int // 1-based rune column in normalized text where delta begins
-	delta       int // runes to add to map normalized rune col back to raw rune col
-}
-
 func parseYAML(file string, raw []byte, li *lineIndex) (*dataNode, error) {
-	norm, deltas, err := preprocessYAMLSurrogates(file, raw, li)
-	if err != nil {
-		return nil, err
-	}
+	masked, hasMasked := maskSurrogateEscapes(raw)
 
-	dec := yaml.NewDecoder(bytes.NewReader(norm))
+	dec := yaml.NewDecoder(bytes.NewReader(masked))
 
 	var doc1 yaml.Node
 	if err := dec.Decode(&doc1); err != nil {
@@ -42,38 +34,71 @@ func parseYAML(file string, raw []byte, li *lineIndex) (*dataNode, error) {
 	if doc1.Kind != yaml.DocumentNode || len(doc1.Content) == 0 {
 		return nil, &snib.SiteError{File: file, Message: "empty YAML document"}
 	}
-	if err := checkNoYAMLAliases(file, li, deltas, doc1.Content[0]); err != nil {
+	if err := checkNoYAMLAliases(file, li, doc1.Content[0]); err != nil {
 		return nil, err
 	}
-	return convertYAMLNode(file, raw, li, deltas, doc1.Content[0])
+	return convertYAMLNode(file, raw, li, hasMasked, doc1.Content[0])
 }
 
-func adjustRuneCol(line, normCol int, deltas []colDelta) int {
-	col := normCol
-	for _, d := range deltas {
-		if d.line == line && normCol >= d.normRuneCol {
-			col += d.delta
+// maskSurrogateEscapes replaces any \uD800..\uDFFF (6 bytes) with \u005F (6 bytes)
+// and any \U0000D800..\U0000DFFF (10 bytes) with \U0000005F (10 bytes) in a scratch
+// copy of raw so yaml.v3 can parse the full document AST with exact byte offsets,
+// lines, and columns preserved. Actual double-quoted scalars are then decoded from
+// the original raw bytes using yaml.v3's parser-derived positions.
+func maskSurrogateEscapes(raw []byte) ([]byte, bool) {
+	if !bytes.Contains(raw, []byte(`\u`)) && !bytes.Contains(raw, []byte(`\U`)) {
+		return raw, false
+	}
+	var out []byte
+	for i := 0; i < len(raw); i++ {
+		if raw[i] != '\\' || i+1 >= len(raw) {
+			continue
+		}
+		switch raw[i+1] {
+		case 'u':
+			if i+6 <= len(raw) {
+				if code, err := strconv.ParseUint(string(raw[i+2:i+6]), 16, 16); err == nil && code >= 0xD800 && code <= 0xDFFF {
+					if out == nil {
+						out = append([]byte(nil), raw...)
+					}
+					copy(out[i:i+6], `\u005F`)
+					i += 5
+				}
+			}
+		case 'U':
+			if i+10 <= len(raw) {
+				if code, err := strconv.ParseUint(string(raw[i+2:i+10]), 16, 32); err == nil && code >= 0xD800 && code <= 0xDFFF {
+					if out == nil {
+						out = append([]byte(nil), raw...)
+					}
+					copy(out[i:i+10], `\U0000005F`)
+					i += 9
+				}
+			}
 		}
 	}
-	return col
+	if out == nil {
+		return raw, false
+	}
+	return out, true
 }
 
-func checkNoYAMLAliases(file string, li *lineIndex, deltas []colDelta, n *yaml.Node) error {
+func checkNoYAMLAliases(file string, li *lineIndex, n *yaml.Node) error {
 	if n.Kind == yaml.AliasNode {
-		col := li.runeColToByteCol(n.Line, adjustRuneCol(n.Line, n.Column, deltas))
+		col := li.runeColToByteCol(n.Line, n.Column)
 		return &snib.SiteError{File: file, Line: n.Line, Column: col, Message: "YAML aliases are not allowed"}
 	}
 	for _, child := range n.Content {
-		if err := checkNoYAMLAliases(file, li, deltas, child); err != nil {
+		if err := checkNoYAMLAliases(file, li, child); err != nil {
 			return err
 		}
 	}
 	return nil
 }
 
-func convertYAMLNode(file string, raw []byte, li *lineIndex, deltas []colDelta, n *yaml.Node) (*dataNode, error) {
+func convertYAMLNode(file string, raw []byte, li *lineIndex, hasMasked bool, n *yaml.Node) (*dataNode, error) {
 	line := n.Line
-	col := li.runeColToByteCol(line, adjustRuneCol(line, n.Column, deltas))
+	col := li.runeColToByteCol(line, n.Column)
 
 	if n.Kind == yaml.AliasNode {
 		return nil, &snib.SiteError{File: file, Line: line, Column: col, Message: "YAML aliases are not allowed"}
@@ -97,11 +122,11 @@ func convertYAMLNode(file string, raw []byte, li *lineIndex, deltas []colDelta, 
 			kRaw := n.Content[i]
 			vRaw := n.Content[i+1]
 			kLine := kRaw.Line
-			kCol := li.runeColToByteCol(kLine, adjustRuneCol(kLine, kRaw.Column, deltas))
+			kCol := li.runeColToByteCol(kLine, kRaw.Column)
 			if kRaw.Kind == yaml.ScalarNode && kRaw.Style == 0 && (kRaw.Tag == "!!merge" || kRaw.Value == "<<") {
 				return nil, &snib.SiteError{File: file, Line: kLine, Column: kCol, Message: "YAML merge keys are not allowed"}
 			}
-			kNode, err := convertYAMLNode(file, raw, li, deltas, kRaw)
+			kNode, err := convertYAMLNode(file, raw, li, hasMasked, kRaw)
 			if err != nil {
 				return nil, err
 			}
@@ -112,7 +137,7 @@ func convertYAMLNode(file string, raw []byte, li *lineIndex, deltas []colDelta, 
 				return nil, &snib.SiteError{File: file, Line: kLine, Column: kCol, Message: fmt.Sprintf("duplicate YAML key %q", kNode.value)}
 			}
 			seen[kNode.value] = true
-			vNode, err := convertYAMLNode(file, raw, li, deltas, vRaw)
+			vNode, err := convertYAMLNode(file, raw, li, hasMasked, vRaw)
 			if err != nil {
 				return nil, err
 			}
@@ -123,7 +148,7 @@ func convertYAMLNode(file string, raw []byte, li *lineIndex, deltas []colDelta, 
 	case yaml.SequenceNode:
 		node := &dataNode{kind: nodeSequence, line: line, col: col}
 		for _, elem := range n.Content {
-			child, err := convertYAMLNode(file, raw, li, deltas, elem)
+			child, err := convertYAMLNode(file, raw, li, hasMasked, elem)
 			if err != nil {
 				return nil, err
 			}
@@ -137,13 +162,22 @@ func convertYAMLNode(file string, raw []byte, li *lineIndex, deltas []colDelta, 
 		isSingleQuoted := style == yaml.SingleQuotedStyle
 		isPlain := style == 0
 
-		isNull := isPlain && isYAMLNull(n.Value)
-		isString := isDoubleQuoted || isSingleQuoted || (isPlain && isValidYAMLPlainString(n.Value))
+		val := n.Value
+		if hasMasked && isDoubleQuoted && off < len(raw) && raw[off] == '"' {
+			decoded, err := decodeYAMLDoubleQuoted(raw[off:])
+			if err != nil {
+				return nil, &snib.SiteError{File: file, Line: line, Column: col, Message: err.Error()}
+			}
+			val = decoded
+		}
+
+		isNull := isPlain && isYAMLNull(val)
+		isString := isDoubleQuoted || isSingleQuoted || (isPlain && isValidYAMLPlainString(val))
 		return &dataNode{
 			kind:        nodeScalar,
 			line:        line,
 			col:         col,
-			value:       n.Value,
+			value:       val,
 			isString:    isString,
 			isNull:      isNull,
 			plainScalar: isPlain,
@@ -152,6 +186,183 @@ func convertYAMLNode(file string, raw []byte, li *lineIndex, deltas []colDelta, 
 	default:
 		return nil, &snib.SiteError{File: file, Line: line, Column: col, Message: fmt.Sprintf("unsupported YAML node kind %v", n.Kind)}
 	}
+}
+
+// decodeYAMLDoubleQuoted decodes a YAML double-quoted scalar starting at raw[0] == '"'
+// from the original source bytes, supporting UTF-16 surrogate pairs (\uD800..\uDBFF\uDC00..\uDFFF)
+// and rejecting unpaired surrogate escapes.
+func decodeYAMLDoubleQuoted(raw []byte) (string, error) {
+	if len(raw) < 2 || raw[0] != '"' {
+		return "", fmt.Errorf("invalid double-quoted YAML scalar")
+	}
+	var b strings.Builder
+	for i := 1; i < len(raw); {
+		ch := raw[i]
+		if ch == '"' {
+			return b.String(), nil
+		}
+		if ch == '\\' {
+			i++
+			if i >= len(raw) {
+				return "", fmt.Errorf("unterminated escape in YAML string")
+			}
+			switch raw[i] {
+			case '0':
+				b.WriteByte(0)
+				i++
+			case 'a':
+				b.WriteByte('\a')
+				i++
+			case 'b':
+				b.WriteByte('\b')
+				i++
+			case 't', '\t':
+				b.WriteByte('\t')
+				i++
+			case 'n':
+				b.WriteByte('\n')
+				i++
+			case 'v':
+				b.WriteByte('\v')
+				i++
+			case 'f':
+				b.WriteByte('\f')
+				i++
+			case 'r':
+				b.WriteByte('\r')
+				i++
+			case 'e':
+				b.WriteByte(0x1b)
+				i++
+			case ' ':
+				b.WriteByte(' ')
+				i++
+			case '"':
+				b.WriteByte('"')
+				i++
+			case '/':
+				b.WriteByte('/')
+				i++
+			case '\\':
+				b.WriteByte('\\')
+				i++
+			case 'N':
+				b.WriteRune(0x85)
+				i++
+			case '_':
+				b.WriteRune(0xA0)
+				i++
+			case 'L':
+				b.WriteRune(0x2028)
+				i++
+			case 'P':
+				b.WriteRune(0x2029)
+				i++
+			case 'x':
+				if i+3 > len(raw) {
+					return "", fmt.Errorf("incomplete \\x escape in YAML string")
+				}
+				code, err := strconv.ParseUint(string(raw[i+1:i+3]), 16, 8)
+				if err != nil {
+					return "", fmt.Errorf("invalid \\x escape in YAML string")
+				}
+				b.WriteRune(rune(code))
+				i += 3
+			case 'u':
+				if i+5 > len(raw) {
+					return "", fmt.Errorf("incomplete \\u escape in YAML string")
+				}
+				code, err := strconv.ParseUint(string(raw[i+1:i+5]), 16, 16)
+				if err != nil {
+					return "", fmt.Errorf("invalid \\u escape in YAML string")
+				}
+				i += 5
+				if code >= 0xD800 && code <= 0xDBFF {
+					if i+6 > len(raw) || raw[i] != '\\' || raw[i+1] != 'u' {
+						return "", fmt.Errorf("unpaired high surrogate escape \\u%04X", code)
+					}
+					low, err := strconv.ParseUint(string(raw[i+2:i+6]), 16, 16)
+					if err != nil || low < 0xDC00 || low > 0xDFFF {
+						return "", fmt.Errorf("unpaired high surrogate escape \\u%04X", code)
+					}
+					cp := rune(0x10000 + ((code - 0xD800) << 10) + (low - 0xDC00))
+					b.WriteRune(cp)
+					i += 6
+				} else if code >= 0xDC00 && code <= 0xDFFF {
+					return "", fmt.Errorf("unpaired low surrogate escape \\u%04X", code)
+				} else {
+					b.WriteRune(rune(code))
+				}
+			case 'U':
+				if i+9 > len(raw) {
+					return "", fmt.Errorf("incomplete \\U escape in YAML string")
+				}
+				code, err := strconv.ParseUint(string(raw[i+1:i+9]), 16, 32)
+				if err != nil {
+					return "", fmt.Errorf("invalid \\U escape in YAML string")
+				}
+				if code >= 0xD800 && code <= 0xDFFF {
+					return "", fmt.Errorf("surrogate code point escape \\U%08X", code)
+				}
+				if code > utf8.MaxRune {
+					return "", fmt.Errorf("out-of-range unicode escape \\U%08X", code)
+				}
+				b.WriteRune(rune(code))
+				i += 9
+			case '\r', '\n':
+				// Escaped line break: skip newline and leading indentation.
+				if raw[i] == '\r' && i+1 < len(raw) && raw[i+1] == '\n' {
+					i += 2
+				} else {
+					i++
+				}
+				for i < len(raw) && (raw[i] == ' ' || raw[i] == '\t') {
+					i++
+				}
+			default:
+				return "", fmt.Errorf("invalid escape sequence \\%c in YAML string", raw[i])
+			}
+			continue
+		}
+		if ch == '\r' || ch == '\n' {
+			// YAML double-quoted line folding: trim trailing spaces before newline,
+			// fold single newline to space, multiple newlines to (n-1) newlines.
+			s := b.String()
+			trimmed := strings.TrimRight(s, " \t")
+			if len(trimmed) != len(s) {
+				b.Reset()
+				b.WriteString(trimmed)
+			}
+			newlines := 0
+			for i < len(raw) && (raw[i] == '\r' || raw[i] == '\n' || raw[i] == ' ' || raw[i] == '\t') {
+				if raw[i] == '\r' {
+					if i+1 < len(raw) && raw[i+1] == '\n' {
+						i += 2
+					} else {
+						i++
+					}
+					newlines++
+				} else if raw[i] == '\n' {
+					i++
+					newlines++
+				} else {
+					i++
+				}
+			}
+			if newlines == 1 {
+				b.WriteByte(' ')
+			} else {
+				for k := 1; k < newlines; k++ {
+					b.WriteByte('\n')
+				}
+			}
+			continue
+		}
+		r, size := utf8.DecodeRune(raw[i:])
+		b.WriteRune(r)
+		i += size
+	}
+	return "", fmt.Errorf("unterminated double-quoted YAML scalar")
 }
 
 func isYAMLNull(s string) bool {
@@ -183,166 +394,4 @@ func isValidYAMLPlainString(s string) bool {
 		return false
 	}
 	return true
-}
-
-// preprocessYAMLSurrogates validates double-quoted YAML unicode escapes before
-// yaml.v3 parses them:
-//   - Valid UTF-16 surrogate pairs (\uD800..\uDBFF\uDC00..\uDFFF) are rewritten
-//     to 32-bit \U00XXXXXX escapes so yaml.v3 decodes them to one character.
-//   - Unpaired surrogate escapes (\uD800..\uDFFF or \U0000D800..\U0000DFFF) fail
-//     at the string's exact (line, byteCol) instead of becoming U+FFFD.
-func preprocessYAMLSurrogates(file string, raw []byte, li *lineIndex) ([]byte, []colDelta, error) {
-	if !bytes.Contains(raw, []byte(`\u`)) && !bytes.Contains(raw, []byte(`\U`)) {
-		return raw, nil, nil
-	}
-
-	var out bytes.Buffer
-	out.Grow(len(raw))
-	var deltas []colDelta
-
-	inSingle := false
-	inDouble := false
-	strLine, strCol := 0, 0
-	curLine := 1
-	normRuneCol := 1
-
-	for i := 0; i < len(raw); {
-		b := raw[i]
-
-		if !inSingle && !inDouble {
-			// Skip YAML comments (# preceded by start-of-line or whitespace).
-			if b == '#' && (i == 0 || raw[i-1] == ' ' || raw[i-1] == '\t' || raw[i-1] == '\n' || raw[i-1] == '\r') {
-				for i < len(raw) && raw[i] != '\n' {
-					out.WriteByte(raw[i])
-					i++
-				}
-				continue
-			}
-			if b == '\'' {
-				inSingle = true
-				out.WriteByte(b)
-				normRuneCol++
-				i++
-				continue
-			}
-			if b == '"' {
-				inDouble = true
-				strLine, strCol = li.offsetToLineCol(i)
-				out.WriteByte(b)
-				normRuneCol++
-				i++
-				continue
-			}
-			out.WriteByte(b)
-			if b == '\n' {
-				curLine++
-				normRuneCol = 1
-			} else if (b & 0xc0) != 0x80 {
-				normRuneCol++
-			}
-			i++
-			continue
-		}
-
-		if inSingle {
-			out.WriteByte(b)
-			if b == '\n' {
-				curLine++
-				normRuneCol = 1
-			} else if (b & 0xc0) != 0x80 {
-				normRuneCol++
-			}
-			i++
-			if b == '\'' {
-				if i < len(raw) && raw[i] == '\'' {
-					out.WriteByte(raw[i])
-					normRuneCol++
-					i++
-				} else {
-					inSingle = false
-				}
-			}
-			continue
-		}
-
-		// Inside double-quoted string.
-		if b == '"' {
-			inDouble = false
-			out.WriteByte(b)
-			normRuneCol++
-			i++
-			continue
-		}
-		if b == '\\' && i+1 < len(raw) {
-			esc := raw[i+1]
-			if esc == 'u' && i+6 <= len(raw) {
-				code, err := strconv.ParseUint(string(raw[i+2:i+6]), 16, 16)
-				if err == nil {
-					if code >= 0xD800 && code <= 0xDBFF {
-						if i+12 <= len(raw) && raw[i+6] == '\\' && raw[i+7] == 'u' {
-							low, lerr := strconv.ParseUint(string(raw[i+8:i+12]), 16, 16)
-							if lerr == nil && low >= 0xDC00 && low <= 0xDFFF {
-								cp := 0x10000 + ((code - 0xD800) << 10) + (low - 0xDC00)
-								fmt.Fprintf(&out, "\\U%08X", cp)
-								normRuneCol += 10
-								deltas = append(deltas, colDelta{
-									line:        curLine,
-									normRuneCol: normRuneCol,
-									delta:       2,
-								})
-								i += 12
-								continue
-							}
-						}
-						return nil, nil, &snib.SiteError{
-							File:    file,
-							Line:    strLine,
-							Column:  strCol,
-							Message: fmt.Sprintf("unpaired high surrogate escape \\u%04X", code),
-						}
-					}
-					if code >= 0xDC00 && code <= 0xDFFF {
-						return nil, nil, &snib.SiteError{
-							File:    file,
-							Line:    strLine,
-							Column:  strCol,
-							Message: fmt.Sprintf("unpaired low surrogate escape \\u%04X", code),
-						}
-					}
-				}
-			} else if esc == 'U' && i+10 <= len(raw) {
-				code, err := strconv.ParseUint(string(raw[i+2:i+10]), 16, 32)
-				if err == nil && code >= 0xD800 && code <= 0xDFFF {
-					return nil, nil, &snib.SiteError{
-						File:    file,
-						Line:    strLine,
-						Column:  strCol,
-						Message: fmt.Sprintf("surrogate code point escape \\U%08X", code),
-					}
-				}
-			}
-			// Copy backslash + escaped byte verbatim.
-			out.WriteByte(raw[i])
-			out.WriteByte(raw[i+1])
-			if esc == '\n' {
-				curLine++
-				normRuneCol = 1
-			} else {
-				normRuneCol += 2
-			}
-			i += 2
-			continue
-		}
-
-		out.WriteByte(b)
-		if b == '\n' {
-			curLine++
-			normRuneCol = 1
-		} else if (b & 0xc0) != 0x80 {
-			normRuneCol++
-		}
-		i++
-	}
-
-	return out.Bytes(), deltas, nil
 }

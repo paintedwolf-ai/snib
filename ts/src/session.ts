@@ -93,7 +93,11 @@ function validateRuleAndExemptions(rule: Invariant): Finding[] {
   return errors;
 }
 
-function checkAnchors(root: string, rule: Invariant): Finding[] {
+async function checkAnchors(
+  root: string,
+  rule: Invariant,
+  dataCache: DataCache,
+): Promise<Finding[]> {
   const findings: Finding[] = [];
   for (const anchor of rule.anchors) {
     const norm = normalizeCorpusRel(anchor);
@@ -111,13 +115,10 @@ function checkAnchors(root: string, rule: Invariant): Finding[] {
       });
       continue;
     }
-    const abs = path.resolve(root, norm);
-    let stat: fs.Stats;
-    try {
-      stat = fs.statSync(abs);
-    } catch {
+    const snap = await dataCache.readFile(root, norm);
+    if (!snap.ok) {
       findings.push({
-        kind: "missing_anchor",
+        kind: snap.reason === "missing" || snap.reason === "not_file" ? "missing_anchor" : "error",
         rule: rule.name,
         call: "",
         finding: "",
@@ -125,25 +126,16 @@ function checkAnchors(root: string, rule: Invariant): Finding[] {
         file: norm,
         line: 0,
         column: 0,
-        message: `anchor file "${norm}" does not exist`,
+        message:
+          snap.reason === "missing"
+            ? `anchor file "${norm}" does not exist`
+            : snap.reason === "not_file"
+              ? `anchor "${norm}" is not a regular file`
+              : snap.message,
       });
       continue;
     }
-    if (!stat.isFile()) {
-      findings.push({
-        kind: "missing_anchor",
-        rule: rule.name,
-        call: "",
-        finding: "",
-        key: "",
-        file: norm,
-        line: 0,
-        column: 0,
-        message: `anchor "${norm}" is not a regular file`,
-      });
-      continue;
-    }
-    if (stat.size === 0) {
+    if (snap.bytes.length === 0) {
       findings.push({
         kind: "missing_anchor",
         rule: rule.name,
@@ -217,7 +209,7 @@ class SessionImpl implements Session {
       };
     }
 
-    const anchorFindings = checkAnchors(this.root, rule);
+    const anchorFindings = await checkAnchors(this.root, rule, this.dataCache);
     if (anchorFindings.length > 0) {
       const sorted = sortFindings(anchorFindings);
       return {
