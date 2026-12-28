@@ -1,0 +1,14 @@
+{
+  "findings": [
+    {
+      "kind": "error",
+      "rule": "field-optional-null-yaml",
+      "call": "",
+      "finding": "",
+      "key": "",
+      "file": "data.yaml",
+      "line": 3,
+      "column": 10
+    }
+  ]
+}

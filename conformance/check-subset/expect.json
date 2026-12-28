@@ -1,0 +1,14 @@
+{
+  "findings": [
+    {
+      "kind": "violation",
+      "rule": "check-subset",
+      "call": "sub",
+      "finding": "not_allowed",
+      "key": "x",
+      "file": "members.yaml",
+      "line": 3,
+      "column": 5
+    }
+  ]
+}

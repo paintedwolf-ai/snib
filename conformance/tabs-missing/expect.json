@@ -1,0 +1,14 @@
+{
+  "findings": [
+    {
+      "kind": "violation",
+      "rule": "tabs-missing",
+      "call": "menu",
+      "finding": "only_in_declared",
+      "key": "editor",
+      "file": "tabs.yaml",
+      "line": 3,
+      "column": 5
+    }
+  ]
+}

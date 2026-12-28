@@ -1,0 +1,30 @@
+{
+  "name": "text-unpaired-surrogate-json",
+  "claim": "An unpaired surrogate escape is an error and never equals U+FFFD.",
+  "anchors": [
+    "data.json",
+    "ref.yaml"
+  ],
+  "check": {
+    "kind": "exact_coverage",
+    "call": "vals",
+    "sides": [
+      {
+        "name": "json",
+        "query": {
+          "kind": "data_values",
+          "file": "data.json",
+          "path": "vals[*]"
+        }
+      },
+      {
+        "name": "yaml",
+        "query": {
+          "kind": "data_values",
+          "file": "ref.yaml",
+          "path": "vals[*]"
+        }
+      }
+    ]
+  }
+}

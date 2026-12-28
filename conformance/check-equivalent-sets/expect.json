@@ -1,0 +1,24 @@
+{
+  "findings": [
+    {
+      "kind": "violation",
+      "rule": "check-equivalent-sets",
+      "call": "eq",
+      "finding": "only_in_left",
+      "key": "a",
+      "file": "left.yaml",
+      "line": 2,
+      "column": 5
+    },
+    {
+      "kind": "violation",
+      "rule": "check-equivalent-sets",
+      "call": "eq",
+      "finding": "only_in_right",
+      "key": "c",
+      "file": "right.json",
+      "line": 4,
+      "column": 5
+    }
+  ]
+}

@@ -1,0 +1,14 @@
+{
+  "findings": [
+    {
+      "kind": "missing_anchor",
+      "rule": "field-required-missing-json",
+      "call": "",
+      "finding": "",
+      "key": "",
+      "file": "data.json",
+      "line": 4,
+      "column": 5
+    }
+  ]
+}

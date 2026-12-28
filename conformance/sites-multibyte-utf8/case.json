@@ -1,0 +1,30 @@
+{
+  "name": "sites-multibyte-utf8",
+  "claim": "Sites report 1-based UTF-8 byte columns after multi-byte characters on the same line.",
+  "anchors": [
+    "data.yaml",
+    "data.json"
+  ],
+  "check": {
+    "kind": "exact_coverage",
+    "call": "vals",
+    "sides": [
+      {
+        "name": "yaml_vals",
+        "query": {
+          "kind": "data_values",
+          "file": "data.yaml",
+          "path": "items.*"
+        }
+      },
+      {
+        "name": "json_keys",
+        "query": {
+          "kind": "data_keys",
+          "file": "data.json",
+          "path": "items"
+        }
+      }
+    ]
+  }
+}

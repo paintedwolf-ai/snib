@@ -1,0 +1,29 @@
+{
+  "name": "path-segments-yaml",
+  "claim": "Combined path segments in YAML extract matching keys and values.",
+  "anchors": [
+    "catalog.yaml"
+  ],
+  "check": {
+    "kind": "exact_coverage",
+    "call": "ids",
+    "sides": [
+      {
+        "name": "items",
+        "query": {
+          "kind": "data_values",
+          "file": "catalog.yaml",
+          "path": "groups.*.items[*].id"
+        }
+      },
+      {
+        "name": "expected",
+        "query": {
+          "kind": "data_keys",
+          "file": "catalog.yaml",
+          "path": "expected"
+        }
+      }
+    ]
+  }
+}

@@ -1,0 +1,30 @@
+{
+  "name": "yaml-strict-alias",
+  "claim": "Strict YAML/JSON rules reject disallowed constructs anywhere in the document.",
+  "anchors": [
+    "data.yaml",
+    "ref.json"
+  ],
+  "check": {
+    "kind": "exact_coverage",
+    "call": "vals",
+    "sides": [
+      {
+        "name": "data",
+        "query": {
+          "kind": "data_values",
+          "file": "data.yaml",
+          "path": "vals[*]"
+        }
+      },
+      {
+        "name": "ref",
+        "query": {
+          "kind": "data_values",
+          "file": "ref.json",
+          "path": "vals[*]"
+        }
+      }
+    ]
+  }
+}

@@ -1,0 +1,13 @@
+groups:
+  core:
+    items:
+      - id: alpha
+        alias: a
+      - id: beta
+  extra:
+    items:
+      - id: gamma
+expected:
+  alpha: one
+  beta: two
+  gamma: three

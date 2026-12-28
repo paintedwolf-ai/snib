@@ -1,0 +1,14 @@
+{
+  "findings": [
+    {
+      "kind": "violation",
+      "rule": "tabs-extra",
+      "call": "menu",
+      "finding": "only_in_registered",
+      "key": "search",
+      "file": "menu.json",
+      "line": 5,
+      "column": 5
+    }
+  ]
+}

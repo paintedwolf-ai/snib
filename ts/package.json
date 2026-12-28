@@ -20,6 +20,9 @@
     "LICENSE",
     "README.md"
   ],
+  "dependencies": {
+    "yaml": "^2.7.0"
+  },
   "peerDependencies": {
     "typescript": "^6.0.0"
   },

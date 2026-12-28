@@ -1,0 +1,24 @@
+{
+  "findings": [
+    {
+      "kind": "stale_exemption",
+      "rule": "sort-order-utf8",
+      "call": "vals",
+      "finding": "only_in_declared",
+      "key": "",
+      "file": "",
+      "line": 0,
+      "column": 0
+    },
+    {
+      "kind": "stale_exemption",
+      "rule": "sort-order-utf8",
+      "call": "vals",
+      "finding": "only_in_declared",
+      "key": "😀",
+      "file": "",
+      "line": 0,
+      "column": 0
+    }
+  ]
+}

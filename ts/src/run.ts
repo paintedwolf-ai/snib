@@ -7,9 +7,11 @@ import {
   runSubset,
   runUnique,
 } from "./checks.js";
+import { queryDataEvidence } from "./data-evidence.js";
 import { isValidIdentifier, sortFindingIds, sortFindings } from "./findings.js";
 import type { EvidenceResult, TsProject } from "./ts-evidence.js";
 import type {
+  DataEvidence,
   Exemption,
   Finding,
   FindingId,
@@ -51,6 +53,7 @@ function exemptionKey(call: string, finding: string, key: string): string {
 
 export class RunImpl implements Run {
   private readonly ruleName: string;
+  private readonly corpusRoot: string;
   private readonly getTsProject: () => TsProject;
   private readonly exemptions = new Map<string, ExemptionState>();
   private readonly builtInCalls = new Set<string>();
@@ -60,13 +63,16 @@ export class RunImpl implements Run {
   private settled = false;
 
   readonly ts: TsEvidence;
+  readonly data: DataEvidence;
 
   constructor(
     ruleName: string,
+    corpusRoot: string,
     exemptions: readonly Exemption[],
     getTsProject: () => TsProject,
   ) {
     this.ruleName = ruleName;
+    this.corpusRoot = corpusRoot;
     this.getTsProject = getTsProject;
 
     for (const ex of exemptions) {
@@ -81,6 +87,40 @@ export class RunImpl implements Run {
       stringArray: (file, symbol) => this.runTsEvidence((proj) => proj.stringArray(file, symbol)),
       objectKeys: (file, symbol) => this.runTsEvidence((proj) => proj.objectKeys(file, symbol)),
     };
+
+    this.data = {
+      values: (file, pathSpec) =>
+        this.runDataEvidence("data.values", file, pathSpec, false),
+      keys: (file, pathSpec) =>
+        this.runDataEvidence("data.keys", file, pathSpec, true),
+    };
+  }
+
+  private runDataEvidence(
+    label: string,
+    file: string,
+    pathSpec: string | readonly string[],
+    wantKeys: boolean,
+  ): PromiseLike<readonly Item[]> {
+    this.assertActive(label);
+    const work = queryDataEvidence(this.corpusRoot, file, pathSpec, wantKeys).then((res) => {
+      if (this.settled) {
+        return this.makeScopedFailedEvidence("check callback already settled");
+      }
+      if (!res.ok) {
+        this.recordFinding(
+          res.failure.kind,
+          "",
+          "",
+          "",
+          res.failure.site,
+          res.failure.message,
+        );
+        return this.makeScopedFailedEvidence(res.failure.message);
+      }
+      return res.items;
+    });
+    return this.trackAsync(label, work);
   }
 
   private assertActive(action: string): void {

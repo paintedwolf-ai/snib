@@ -1,0 +1,30 @@
+{
+  "name": "side-blank-label",
+  "claim": "A blank side label is rejected as an error.",
+  "anchors": [
+    "a.json",
+    "b.json"
+  ],
+  "check": {
+    "kind": "exact_coverage",
+    "call": "vals",
+    "sides": [
+      {
+        "name": "",
+        "query": {
+          "kind": "data_values",
+          "file": "a.json",
+          "path": "vals[*]"
+        }
+      },
+      {
+        "name": "b",
+        "query": {
+          "kind": "data_values",
+          "file": "b.json",
+          "path": "vals[*]"
+        }
+      }
+    ]
+  }
+}

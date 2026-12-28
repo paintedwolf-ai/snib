@@ -228,7 +228,7 @@ class SessionImpl implements Session {
       };
     }
 
-    const run = new RunImpl(rule.name, rule.exempt ?? [], () => this.getTsProject());
+    const run = new RunImpl(rule.name, this.root, rule.exempt ?? [], () => this.getTsProject());
     let outcome: CallbackOutcome = { failed: false };
     try {
       await rule.check(run);

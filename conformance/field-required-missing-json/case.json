@@ -1,0 +1,30 @@
+{
+  "name": "field-required-missing-json",
+  "claim": "Missing required field in JSON reports missing_anchor at parent mapping.",
+  "anchors": [
+    "data.json",
+    "ref.json"
+  ],
+  "check": {
+    "kind": "exact_coverage",
+    "call": "names",
+    "sides": [
+      {
+        "name": "data",
+        "query": {
+          "kind": "data_values",
+          "file": "data.json",
+          "path": "items[*].name"
+        }
+      },
+      {
+        "name": "ref",
+        "query": {
+          "kind": "data_values",
+          "file": "ref.json",
+          "path": "names[*]"
+        }
+      }
+    ]
+  }
+}

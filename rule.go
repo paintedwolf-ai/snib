@@ -802,7 +802,7 @@ type resolvedItem struct {
 
 func (r *Run) resolveSide(callID string, side Side) ([]resolvedItem, bool) {
 	if strings.TrimSpace(side.Name) == "" {
-		r.Fatalf("comparison needs a side name")
+		r.Fatal(&SiteError{Call: callID, Message: "comparison needs a side name"})
 	}
 	if len(side.Items) == 0 {
 		if strings.TrimSpace(side.AllowEmptyReason) != "" {
@@ -811,22 +811,24 @@ func (r *Run) resolveSide(callID string, side Side) ([]resolvedItem, bool) {
 		if side.Items == nil && r.evidenceFailed {
 			return nil, false
 		}
-		r.Fatalf("empty comparison side %q", side.Name)
+		r.Fatal(&SiteError{Call: callID, Message: fmt.Sprintf("empty comparison side %q", side.Name)})
 	}
 	out := make([]resolvedItem, 0, len(side.Items))
 	for _, item := range side.Items {
 		var site InputSite
 		if item.pos.IsValid() {
 			if r.Corpus == nil {
-				r.Fatalf("invalid Go item %q in %s: no corpus", item.site.Key, side.Name)
+				r.Fatal(&SiteError{Call: callID, Message: fmt.Sprintf("invalid Go item %q in %s: no corpus", item.site.Key, side.Name)})
 			}
 			file, line, col := r.Go().fileLineCol(item.pos)
 			if file == "" || line <= 0 {
-				r.Fatalf("invalid Go item %q in %s: position outside corpus", item.site.Key, side.Name)
+				r.Fatal(&SiteError{Call: callID, Message: fmt.Sprintf("invalid Go item %q in %s: position outside corpus", item.site.Key, side.Name)})
 			}
 			site = InputSite{File: file, Line: line, Column: col, Key: item.site.Key}
 		} else {
-			r.validateInputSite(item.site)
+			if !fs.ValidPath(item.site.File) || item.site.File == "." || strings.Contains(item.site.File, `\`) || !filepath.IsLocal(item.site.File) || item.site.Line < 0 || item.site.Column < 0 {
+				r.Fatal(&SiteError{Call: callID, Message: fmt.Sprintf("invalid input site %+v", item.site)})
+			}
 			site = item.site
 		}
 		if strings.TrimSpace(site.Key) == "" {
@@ -866,12 +868,12 @@ func (r *Run) checkProjections(callID string, sides ...[]resolvedItem) {
 	}
 }
 
-func (r *Run) validateTwoSideNames(left, right Side) {
+func (r *Run) validateTwoSideNames(callID string, left, right Side) {
 	if strings.TrimSpace(left.Name) == "" || strings.TrimSpace(right.Name) == "" {
-		r.Fatalf("comparison needs a side name")
+		r.Fatal(&SiteError{Call: callID, Message: "comparison needs a side name"})
 	}
 	if strings.TrimSpace(left.Name) == strings.TrimSpace(right.Name) {
-		r.Fatalf("comparison needs distinct side names, got %q and %q", left.Name, right.Name)
+		r.Fatal(&SiteError{Call: callID, Message: fmt.Sprintf("comparison needs distinct side names, got %q and %q", left.Name, right.Name)})
 	}
 }
 
@@ -879,7 +881,7 @@ func (r *Run) validateTwoSideNames(left, right Side) {
 // both sides hold the same keys.
 func (r *Run) ExactCoverage(callID string, declared, registered Side) {
 	r.registerBuiltinCall(callID)
-	r.validateTwoSideNames(declared, registered)
+	r.validateTwoSideNames(callID, declared, registered)
 	declItems, ok1 := r.resolveSide(callID, declared)
 	regItems, ok2 := r.resolveSide(callID, registered)
 	if !ok1 || !ok2 {
@@ -947,7 +949,7 @@ func (r *Run) ExactCoverage(callID string, declared, registered Side) {
 // Repetition and order are ignored.
 func (r *Run) EquivalentSets(callID string, left, right Side) {
 	r.registerBuiltinCall(callID)
-	r.validateTwoSideNames(left, right)
+	r.validateTwoSideNames(callID, left, right)
 	leftItems, ok1 := r.resolveSide(callID, left)
 	rightItems, ok2 := r.resolveSide(callID, right)
 	if !ok1 || !ok2 {
@@ -987,7 +989,7 @@ func (r *Run) EquivalentSets(callID string, left, right Side) {
 // Subset checks that every member key appears in allowed.
 func (r *Run) Subset(callID string, members, allowed Side) {
 	r.registerBuiltinCall(callID)
-	r.validateTwoSideNames(members, allowed)
+	r.validateTwoSideNames(callID, members, allowed)
 	memberItems, ok1 := r.resolveSide(callID, members)
 	allowedItems, ok2 := r.resolveSide(callID, allowed)
 	if !ok1 || !ok2 {

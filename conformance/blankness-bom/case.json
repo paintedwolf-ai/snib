@@ -1,0 +1,30 @@
+{
+  "name": "blankness-bom",
+  "claim": "U+FEFF is not Unicode White_Space and is accepted as a non-blank key.",
+  "anchors": [
+    "data.json",
+    "ref.json"
+  ],
+  "check": {
+    "kind": "exact_coverage",
+    "call": "vals",
+    "sides": [
+      {
+        "name": "data",
+        "query": {
+          "kind": "data_values",
+          "file": "data.json",
+          "path": "vals[*]"
+        }
+      },
+      {
+        "name": "ref",
+        "query": {
+          "kind": "data_values",
+          "file": "ref.json",
+          "path": "vals[*]"
+        }
+      }
+    ]
+  }
+}

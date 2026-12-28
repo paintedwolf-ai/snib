@@ -1,0 +1,14 @@
+{
+  "findings": [
+    {
+      "kind": "error",
+      "rule": "wrong-type-field-on-seq",
+      "call": "",
+      "finding": "",
+      "key": "",
+      "file": "data.json",
+      "line": 2,
+      "column": 10
+    }
+  ]
+}

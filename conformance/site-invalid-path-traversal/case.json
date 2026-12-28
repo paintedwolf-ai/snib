@@ -1,0 +1,24 @@
+{
+  "name": "site-invalid-path-traversal",
+  "claim": "An item site with path traversal is rejected as an error.",
+  "anchors": [
+    "a.json"
+  ],
+  "check": {
+    "kind": "unique",
+    "call": "items",
+    "sides": [
+      {
+        "name": "members",
+        "items": [
+          {
+            "key": "ok",
+            "file": "../escape.yaml",
+            "line": 1,
+            "column": 1
+          }
+        ]
+      }
+    ]
+  }
+}

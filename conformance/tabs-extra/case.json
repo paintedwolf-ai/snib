@@ -1,0 +1,30 @@
+{
+  "name": "tabs-extra",
+  "claim": "Each declared tab appears exactly once in the menu, and the menu has no other entry.",
+  "anchors": [
+    "tabs.yaml",
+    "menu.json"
+  ],
+  "check": {
+    "kind": "exact_coverage",
+    "call": "menu",
+    "sides": [
+      {
+        "name": "tabs",
+        "query": {
+          "kind": "data_values",
+          "file": "tabs.yaml",
+          "path": "tabs[*]"
+        }
+      },
+      {
+        "name": "menu",
+        "query": {
+          "kind": "data_values",
+          "file": "menu.json",
+          "path": "ids[*]"
+        }
+      }
+    ]
+  }
+}

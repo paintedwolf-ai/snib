@@ -1,0 +1,6 @@
+{
+  "$defs": {
+    "user": { "kind": "entity" },
+    "role": { "kind": "entity" }
+  }
+}

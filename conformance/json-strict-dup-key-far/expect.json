@@ -1,0 +1,14 @@
+{
+  "findings": [
+    {
+      "kind": "error",
+      "rule": "json-strict-dup-key-far",
+      "call": "",
+      "finding": "",
+      "key": "",
+      "file": "data.json",
+      "line": 5,
+      "column": 5
+    }
+  ]
+}

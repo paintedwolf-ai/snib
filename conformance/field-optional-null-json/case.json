@@ -1,0 +1,30 @@
+{
+  "name": "field-optional-null-json",
+  "claim": "Optional field present as null in JSON is an error.",
+  "anchors": [
+    "data.json",
+    "ref.json"
+  ],
+  "check": {
+    "kind": "exact_coverage",
+    "call": "tags",
+    "sides": [
+      {
+        "name": "data",
+        "query": {
+          "kind": "data_values",
+          "file": "data.json",
+          "path": "items[*].tag?"
+        }
+      },
+      {
+        "name": "ref",
+        "query": {
+          "kind": "data_values",
+          "file": "ref.json",
+          "path": "tags[*]"
+        }
+      }
+    ]
+  }
+}

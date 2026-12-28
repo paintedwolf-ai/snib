@@ -1,0 +1,34 @@
+{
+  "name": "path-segments-list",
+  "claim": "List-of-segments path form supports keys like $defs in both JSON and YAML.",
+  "anchors": [
+    "schema.json",
+    "schema.yaml"
+  ],
+  "check": {
+    "kind": "exact_coverage",
+    "call": "defs",
+    "sides": [
+      {
+        "name": "json_defs",
+        "query": {
+          "kind": "data_keys",
+          "file": "schema.json",
+          "segments": [
+            "$defs"
+          ]
+        }
+      },
+      {
+        "name": "yaml_defs",
+        "query": {
+          "kind": "data_keys",
+          "file": "schema.yaml",
+          "segments": [
+            "$defs"
+          ]
+        }
+      }
+    ]
+  }
+}

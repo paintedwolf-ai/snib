@@ -1,0 +1,29 @@
+{
+  "name": "path-segments-json",
+  "claim": "Combined path segments in JSON extract matching keys and values.",
+  "anchors": [
+    "catalog.json"
+  ],
+  "check": {
+    "kind": "exact_coverage",
+    "call": "ids",
+    "sides": [
+      {
+        "name": "items",
+        "query": {
+          "kind": "data_values",
+          "file": "catalog.json",
+          "path": "groups.*.items[*].id"
+        }
+      },
+      {
+        "name": "expected",
+        "query": {
+          "kind": "data_keys",
+          "file": "catalog.json",
+          "path": "expected"
+        }
+      }
+    ]
+  }
+}

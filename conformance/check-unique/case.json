@@ -1,0 +1,21 @@
+{
+  "name": "check-unique",
+  "claim": "Unique reports duplicate with first occurrence as evidence.",
+  "anchors": [
+    "members.yaml"
+  ],
+  "check": {
+    "kind": "unique",
+    "call": "uniq",
+    "sides": [
+      {
+        "name": "members",
+        "query": {
+          "kind": "data_values",
+          "file": "members.yaml",
+          "path": "vals[*]"
+        }
+      }
+    ]
+  }
+}

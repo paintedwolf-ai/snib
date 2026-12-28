@@ -1,0 +1,24 @@
+{
+  "name": "site-invalid-negative-line",
+  "claim": "An item site with a negative line number is rejected as an error.",
+  "anchors": [
+    "a.json"
+  ],
+  "check": {
+    "kind": "unique",
+    "call": "items",
+    "sides": [
+      {
+        "name": "members",
+        "items": [
+          {
+            "key": "ok",
+            "file": "a.json",
+            "line": -1,
+            "column": 1
+          }
+        ]
+      }
+    ]
+  }
+}
