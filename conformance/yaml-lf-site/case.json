@@ -1,0 +1,32 @@
+{
+  "name": "yaml-lf-site",
+  "claim": "YAML with LF line endings reports exact line and byte column 2:4.",
+  "anchors": [
+    "data.yaml"
+  ],
+  "check": {
+    "kind": "subset",
+    "call": "vals",
+    "sides": [
+      {
+        "name": "actual",
+        "query": {
+          "kind": "data_values",
+          "file": "data.yaml",
+          "path": "b"
+        }
+      },
+      {
+        "name": "allowed",
+        "items": [
+          {
+            "key": "other",
+            "file": "expected.txt",
+            "line": 1,
+            "column": 1
+          }
+        ]
+      }
+    ]
+  }
+}

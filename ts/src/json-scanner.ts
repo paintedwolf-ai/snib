@@ -263,8 +263,8 @@ class JsonScanner {
       if (b < 0x20) {
         throw new DataSiteError(
           this.file,
-          this.line,
-          this.col,
+          startLine,
+          startCol,
           "unescaped control character in JSON string",
         );
       }
