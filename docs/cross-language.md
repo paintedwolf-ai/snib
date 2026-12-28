@@ -14,20 +14,27 @@ other.
 | Go reading TypeScript facts | `tsfacts.StringUnion`, `ArrayKeys`, `StringArray`, `ObjectKeys` | `node <scratch>/tsfacts-exporter.mjs` (bundled script embedded in `github.com/paintedwolf-ai/snib/tsfacts`) | Node.js 20 or later on `PATH`, and `typescript` 6.0 installed in the target project's `node_modules` |
 | TypeScript reading Go facts | `r.go.stringConstants`, `arrayKeys`, `mapKeys`, `strings` | `go run github.com/paintedwolf-ai/snib/cmd/snib-facts` inside `go.module` | Go 1.23 or later on `PATH`, and `go.mod` requiring `github.com/paintedwolf-ai/snib` at the exact version of `@paintedwolf/snib` |
 
-No shell is invoked and nothing is downloaded. TypeScript runs `go run` with
-`GOWORK=off`, `GOTOOLCHAIN=local`, `GOPROXY=off`, `GONOPROXY=none`,
-`GOSUMDB=off`, and `GOFLAGS=-mod=readonly`. Because `GOWORK=off` and
-`-mod=readonly` are enforced, `go.module` must be a standalone Go module
-containing its own `go.mod` and `go.sum` that explicitly requires
-`github.com/paintedwolf-ai/snib` at the matching release version:
+No shell is invoked and nothing is downloaded. TypeScript runs
+`go run -mod=readonly github.com/paintedwolf-ai/snib/cmd/snib-facts` with
+`GOTOOLCHAIN=local`, `GOPROXY=off`, `GONOPROXY=none`, and `GOSUMDB=off`
+(ambient `GOFLAGS` is preserved when `buildContext` is omitted).
+
+**Go module and workspace behavior:** `go.module` must contain its own `go.mod`
+and `go.sum` explicitly requiring `github.com/paintedwolf-ai/snib` at the
+matching release version:
 
 ```sh
 go get github.com/paintedwolf-ai/snib/cmd/snib-facts@v0.4.0
 ```
 
-Retain the requirement against `go mod tidy` (for example with a Go `tool`
-directive in `go.mod` or a blank test import), commit `go.sum`, and prime the
-module cache with `go mod download` before running offline CI jobs.
+Retain the requirement against `go mod tidy` using either a Go `tool` directive
+in `go.mod` (Go 1.24+) or a blank import of a library package such as
+`_ "github.com/paintedwolf-ai/snib"` in a Go test file (do not blank-import
+`cmd/snib-facts`, which is `package main`). Commit `go.sum` and prime the
+module cache with `go mod download` before running offline CI jobs. If an
+active `go.work` file or explicit `GOWORK` environment variable is present,
+the exporter fails clearly unless `GOWORK=off` is explicitly set for standalone
+module mode.
 
 A missing tool is always an `error`, never a skip. The cross-language seam
 carries only the four TypeScript functions and four Go methods; a rule needing

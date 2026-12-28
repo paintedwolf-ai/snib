@@ -198,8 +198,8 @@ jobs:
           npm_config_offline: "true"
         run: |
           if [ "$(uname -s)" = "Linux" ]; then
-            echo "Enforcing Linux kernel network namespace isolation (sudo unshare -rn)"
-            sudo unshare -rn -- sudo -E -u "$USER" env "PATH=$PATH" bash -euo pipefail -c '
+            echo "Enforcing Linux kernel network namespace isolation (sudo unshare --net)"
+            sudo unshare --net -- sudo -E -u "$USER" env "PATH=$PATH" "HOME=$HOME" bash -euo pipefail -c '
               echo "Network interfaces inside namespace:"
               ip -brief link show
               if ip route show | grep -q .; then
