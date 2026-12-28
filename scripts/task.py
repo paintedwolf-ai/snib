@@ -1,11 +1,9 @@
 #!/usr/bin/env python3
-"""Standalone verification and task runner for snib.
-
-Shared between local development and GitHub Actions CI.
-"""
+"""Standalone verification and task runner for snib (shared with CI)."""
 
 from __future__ import annotations
 
+import difflib
 import json
 import os
 from pathlib import Path
@@ -27,19 +25,19 @@ import snib_scheduler as sched
 GO_ISOLATED_TOOLS = (
     "go", "gofmt", "sh", "bash", "env", "dirname", "basename", "cat", "cp",
     "rm", "mv", "mkdir", "mktemp", "uname", "git", "cc", "gcc", "clang",
-    "ld", "ar", "nm",
+    "c++", "g++", "as", "ld", "ar", "nm", "ranlib", "strip", "objcopy", "xcrun",
 )
 TS_ISOLATED_TOOLS = (
     "node", "npm", "npx", "sh", "bash", "env", "dirname", "basename", "cat",
     "cp", "rm", "mv", "mkdir", "mktemp", "uname",
 )
-
 VERSION_SOURCE_FILES = (
     "ts/src/go-evidence.ts",
     "ts/src/exporter.ts",
     "tsfacts/tsfacts.go",
     "cmd/snib-facts/main.go",
 )
+PACK_PRIMED_PACKAGES = ("typescript", "@types/node", "yaml")
 
 CONSUMER_VERIFY_TS = """\
 import assert from "node:assert/strict";
@@ -59,11 +57,7 @@ const tabs = invariant({
 });
 
 const snib = await open({ root: "fixtures/complete" });
-try {
-  await snib.assert(tabs);
-} finally {
-  await snib.close();
-}
+try { await snib.assert(tabs); } finally { await snib.close(); }
 
 const missing = await fixture(tabs, "fixtures/missing");
 expectViolation(missing, { call: "menu", finding: "only_in_declared", key: "editor", file: "tabs.yaml", line: 3, column: 5 });
@@ -96,24 +90,14 @@ class ExecutionContext:
         self.base_env["SNIB_TASK_TICKET"] = str(lease.entry.get("ticket", ""))
         self.base_env["GOMAXPROCS"] = str(self.workers)
 
-    def run(
-        self,
-        cmd: list[str],
-        *,
-        cwd: Path | None = None,
-        env: dict[str, str] | None = None,
-        capture: bool = False,
-    ) -> subprocess.CompletedProcess:
-        run_env = self.base_env if env is None else env
+    def run(self, cmd: list[str], *, cwd: Path | None = None,
+            env: dict[str, str] | None = None, capture: bool = False) -> subprocess.CompletedProcess:
+        # Inherit only the flock lease FD so the kernel keeps admission held until the child retires.
         proc = subprocess.Popen(
-            cmd,
-            cwd=str(cwd or self.root),
-            env=run_env,
-            start_new_session=True,
-            close_fds=True,
+            cmd, cwd=str(cwd or self.root), env=self.base_env if env is None else env,
+            start_new_session=True, close_fds=True, pass_fds=(self.lease.lease_fd(),),
             stdout=subprocess.PIPE if capture else None,
-            stderr=subprocess.PIPE if capture else None,
-            text=True,
+            stderr=subprocess.PIPE if capture else None, text=True,
         )
         self.lease.set_child(proc)
         try:
@@ -122,66 +106,58 @@ class ExecutionContext:
             self.lease.set_child(None)
         return subprocess.CompletedProcess(cmd, proc.returncode, stdout, stderr)
 
-    def check_run(
-        self,
-        cmd: list[str],
-        *,
-        cwd: Path | None = None,
-        env: dict[str, str] | None = None,
-    ) -> None:
-        result = self.run(cmd, cwd=cwd, env=env, capture=False)
-        if result.returncode != 0:
-            raise TaskFailure(f"command failed ({result.returncode}): {shlex.join(cmd)}", result.returncode)
+    def check_run(self, cmd: list[str], *, cwd: Path | None = None, env: dict[str, str] | None = None) -> None:
+        res = self.run(cmd, cwd=cwd, env=env)
+        if res.returncode != 0:
+            raise TaskFailure(f"command failed ({res.returncode}): {shlex.join(cmd)}", res.returncode)
 
 
 def require_tools(tools: tuple[str, ...], env: dict[str, str] | None = None) -> None:
-    search_path = (env or os.environ).get("PATH", "")
-    missing = [tool for tool in tools if shutil.which(tool, path=search_path) is None]
+    search = (env or os.environ).get("PATH", "")
+    missing = [t for t in tools if shutil.which(t, path=search) is None]
     if missing:
-        raise TaskFailure(
-            f"missing prerequisite(s) in PATH: {', '.join(missing)}",
-            exit_code=2,
-        )
+        raise TaskFailure(f"missing prerequisite(s) in PATH: {', '.join(missing)}", exit_code=2)
 
 
 def require_ts_deps(root: Path) -> None:
     if not (root / "ts" / "node_modules").is_dir():
-        raise TaskFailure(
-            "TypeScript dependencies are not installed in ts/node_modules; run ./task setup:ts first",
-            exit_code=2,
-        )
+        raise TaskFailure("TypeScript dependencies missing in ts/node_modules; run ./task setup:ts first", exit_code=2)
 
 
-def build_isolated_path(tools: tuple[str, ...], forbidden: str, base_path: str) -> tuple[str, str]:
-    """Create a temporary PATH directory containing only `tools`, proving `forbidden` is absent."""
+def _installed_ts_version(root: Path, pkg: str) -> str:
+    pj = root / "ts" / "node_modules" / Path(*pkg.split("/")) / "package.json"
+    if not pj.is_file():
+        raise TaskFailure(f"missing installed package {pkg} in ts/node_modules; run ./task setup:ts first", exit_code=2)
+    ver = json.loads(pj.read_text(encoding="utf-8")).get("version", "")
+    if not ver:
+        raise TaskFailure(f"missing version in {pj}", exit_code=1)
+    return ver
+
+
+def build_isolated_path(tools: tuple[str, ...], forbidden: str, base_path: str) -> str:
     tmp_bin = tempfile.mkdtemp(prefix="snib-clean-path-")
     for tool in tools:
         found = shutil.which(tool, path=base_path)
-        if found:
-            link = Path(tmp_bin) / tool
-            if not link.exists():
-                os.symlink(found, link)
+        if found and not (Path(tmp_bin) / tool).exists():
+            os.symlink(found, Path(tmp_bin) / tool)
     if shutil.which(forbidden, path=tmp_bin) is not None:
         shutil.rmtree(tmp_bin, ignore_errors=True)
         raise TaskFailure(f"{forbidden} unexpectedly present in isolated PATH", exit_code=1)
-    return tmp_bin, tmp_bin
+    return tmp_bin
 
 
-def _offline_go_env(ctx: ExecutionContext, clean_path: str | None = None) -> dict[str, str]:
-    env = dict(ctx.base_env)
-    env["GOPROXY"] = "off"
-    env["GOSUMDB"] = "off"
-    if clean_path is not None:
-        env["PATH"] = clean_path
+def _offline_go_env(ctx: ExecutionContext, path: str | None = None) -> dict[str, str]:
+    env = {**ctx.base_env, "GOPROXY": "off", "GOSUMDB": "off"}
+    if path is not None:
+        env["PATH"] = path
     return env
 
 
-def _offline_ts_env(ctx: ExecutionContext, clean_path: str | None = None, expect_no_go: bool = False) -> dict[str, str]:
-    env = dict(ctx.base_env)
-    env["npm_config_offline"] = "true"
-    if clean_path is not None:
-        env["PATH"] = clean_path
-    if expect_no_go:
+def _offline_ts_env(ctx: ExecutionContext, path: str | None = None, no_go: bool = False) -> dict[str, str]:
+    env = {**ctx.base_env, "npm_config_offline": "true"}
+    if path is not None:
+        env["PATH"] = path
+    if no_go:
         env["SNIB_EXPECT_NO_GO"] = "1"
     return env
 
@@ -190,7 +166,7 @@ def _vitest_workers(workers: int) -> str:
     return str(max(1, min(4, workers)))
 
 
-# --- Setup tasks (online dependency priming, separate from offline verification) ---
+# --- Setup (online dependency priming, separate from offline verification) ---
 
 def task_setup_go(ctx: ExecutionContext) -> None:
     require_tools(("go",), ctx.base_env)
@@ -200,6 +176,14 @@ def task_setup_go(ctx: ExecutionContext) -> None:
 def task_setup_ts(ctx: ExecutionContext) -> None:
     require_tools(("node", "npm"), ctx.base_env)
     ctx.check_run(["npm", "ci"], cwd=ctx.root / "ts")
+    specs = [f"{pkg}@{_installed_ts_version(ctx.root, pkg)}" for pkg in PACK_PRIMED_PACKAGES]
+    prime = Path(tempfile.mkdtemp(prefix="snib-npm-prime-"))
+    try:
+        ctx.check_run(["npm", "init", "-y"], cwd=prime, env=ctx.base_env)
+        ctx.check_run(["npm", "install", "--no-audit", "--no-fund", "--ignore-scripts", *specs],
+                      cwd=prime, env=ctx.base_env)
+    finally:
+        shutil.rmtree(prime, ignore_errors=True)
 
 
 def task_setup(ctx: ExecutionContext) -> None:
@@ -207,40 +191,37 @@ def task_setup(ctx: ExecutionContext) -> None:
     task_setup_ts(ctx)
 
 
-# --- Focused Go tasks (runnable with Node absent) ---
+# --- Go isolated tasks (Node absent, offline) ---
 
 def task_go_fmt(ctx: ExecutionContext) -> None:
     require_tools(("gofmt",), ctx.base_env)
-    result = ctx.run(["gofmt", "-l", "."], capture=True)
-    if result.returncode != 0:
-        if result.stderr:
-            sys.stderr.write(result.stderr)
-        raise TaskFailure(f"gofmt failed ({result.returncode})", result.returncode)
-    unformatted = [line for line in (result.stdout or "").splitlines() if line.strip()]
-    if unformatted:
-        sys.stderr.write("Unformatted Go files:\n" + "\n".join(unformatted) + "\n")
+    res = ctx.run(["gofmt", "-l", "."], capture=True)
+    if res.returncode != 0:
+        if res.stderr:
+            sys.stderr.write(res.stderr)
+        raise TaskFailure(f"gofmt failed ({res.returncode})", res.returncode)
+    bad = [line for line in (res.stdout or "").splitlines() if line.strip()]
+    if bad:
+        sys.stderr.write("Unformatted Go files:\n" + "\n".join(bad) + "\n")
         raise TaskFailure("gofmt check failed", exit_code=1)
 
 
 def task_go_vet(ctx: ExecutionContext) -> None:
     require_tools(("go",), ctx.base_env)
-    env = _offline_go_env(ctx)
-    targets = ctx.extra_args or ["./..."]
-    ctx.check_run(["go", "vet", *targets], env=env)
+    ctx.check_run(["go", "vet", *(ctx.extra_args or ["./..."])], env=_offline_go_env(ctx))
 
 
 def task_go_test(ctx: ExecutionContext) -> None:
     require_tools(("go",), ctx.base_env)
-    tmp_bin, clean_path = build_isolated_path(GO_ISOLATED_TOOLS, "node", ctx.base_env.get("PATH", ""))
+    clean = build_isolated_path(GO_ISOLATED_TOOLS, "node", ctx.base_env.get("PATH", ""))
     try:
-        env = _offline_go_env(ctx, clean_path=clean_path)
-        targets = ctx.extra_args or ["./..."]
         ctx.check_run(
-            ["go", "test", "-race", "-count=1", f"-p={ctx.workers}", *targets],
-            env=env,
+            ["go", "test", "-race", "-count=1", f"-p={ctx.workers}", f"-parallel={ctx.workers}",
+             *(ctx.extra_args or ["./..."])],
+            env=_offline_go_env(ctx, path=clean),
         )
     finally:
-        shutil.rmtree(tmp_bin, ignore_errors=True)
+        shutil.rmtree(clean, ignore_errors=True)
 
 
 def task_go_isolated(ctx: ExecutionContext) -> None:
@@ -251,117 +232,88 @@ def task_go_isolated(ctx: ExecutionContext) -> None:
     task_go_test(ctx)
 
 
-# --- Focused TypeScript tasks (runnable with Go absent) ---
+# --- TypeScript isolated tasks (Go absent, offline) ---
 
 def task_ts_typecheck(ctx: ExecutionContext) -> None:
     require_tools(("node", "npm"), ctx.base_env)
     require_ts_deps(ctx.root)
-    tmp_bin, clean_path = build_isolated_path(TS_ISOLATED_TOOLS, "go", ctx.base_env.get("PATH", ""))
+    clean = build_isolated_path(TS_ISOLATED_TOOLS, "go", ctx.base_env.get("PATH", ""))
     try:
-        env = _offline_ts_env(ctx, clean_path=clean_path)
-        ctx.check_run(["npm", "run", "typecheck"], cwd=ctx.root / "ts", env=env)
+        ctx.check_run(["npm", "run", "typecheck"], cwd=ctx.root / "ts", env=_offline_ts_env(ctx, path=clean))
     finally:
-        shutil.rmtree(tmp_bin, ignore_errors=True)
+        shutil.rmtree(clean, ignore_errors=True)
 
 
 def task_ts_test(ctx: ExecutionContext) -> None:
     require_tools(("node", "npm"), ctx.base_env)
     require_ts_deps(ctx.root)
-    tmp_bin, clean_path = build_isolated_path(TS_ISOLATED_TOOLS, "go", ctx.base_env.get("PATH", ""))
+    clean = build_isolated_path(TS_ISOLATED_TOOLS, "go", ctx.base_env.get("PATH", ""))
     try:
-        env = _offline_ts_env(ctx, clean_path=clean_path, expect_no_go=True)
-        ctx.check_run(["npm", "test"], cwd=ctx.root / "ts", env=env)
+        ctx.check_run(["npm", "test", "--", f"--test-concurrency={ctx.workers}"],
+                      cwd=ctx.root / "ts", env=_offline_ts_env(ctx, path=clean, no_go=True))
     finally:
-        shutil.rmtree(tmp_bin, ignore_errors=True)
+        shutil.rmtree(clean, ignore_errors=True)
 
 
 def task_ts_vitest(ctx: ExecutionContext) -> None:
     require_tools(("node", "npm"), ctx.base_env)
     require_ts_deps(ctx.root)
-    tmp_bin, clean_path = build_isolated_path(TS_ISOLATED_TOOLS, "go", ctx.base_env.get("PATH", ""))
+    clean = build_isolated_path(TS_ISOLATED_TOOLS, "go", ctx.base_env.get("PATH", ""))
     try:
-        env = _offline_ts_env(ctx, clean_path=clean_path, expect_no_go=True)
-        ctx.check_run(
-            ["npm", "run", "test:vitest", "--", f"--maxWorkers={_vitest_workers(ctx.workers)}"],
-            cwd=ctx.root / "ts",
-            env=env,
-        )
+        ctx.check_run(["npm", "run", "test:vitest", "--", f"--maxWorkers={_vitest_workers(ctx.workers)}"],
+                      cwd=ctx.root / "ts", env=_offline_ts_env(ctx, path=clean, no_go=True))
     finally:
-        shutil.rmtree(tmp_bin, ignore_errors=True)
+        shutil.rmtree(clean, ignore_errors=True)
 
 
 def task_ts_pack(ctx: ExecutionContext) -> None:
     require_tools(("node", "npm", "npx"), ctx.base_env)
     require_ts_deps(ctx.root)
-    pkg_json_path = ctx.root / "ts" / "package.json"
-    pkg_data = json.loads(pkg_json_path.read_text(encoding="utf-8"))
-    pkg_version = pkg_data.get("version", "")
+    pkg_version = json.loads((ctx.root / "ts" / "package.json").read_text(encoding="utf-8")).get("version", "")
     if not pkg_version:
         raise TaskFailure("missing version in ts/package.json", exit_code=1)
-
-    expected_token = f'"{pkg_version}"'
+    token = f'"{pkg_version}"'
     for rel in VERSION_SOURCE_FILES:
-        src_path = ctx.root / rel
-        if not src_path.is_file():
-            raise TaskFailure(f"missing versioned source file: {rel}", exit_code=1)
-        if expected_token not in src_path.read_text(encoding="utf-8"):
-            raise TaskFailure(
-                f"release version mismatch in {rel} (expected {expected_token})",
-                exit_code=1,
-            )
+        src = ctx.root / rel
+        if not src.is_file() or token not in src.read_text(encoding="utf-8"):
+            raise TaskFailure(f"release version mismatch in {rel} (expected {token})", exit_code=1)
 
-    tmp_dir = Path(tempfile.mkdtemp(prefix="snib-pack-verify-"))
+    ts_ver = _installed_ts_version(ctx.root, "typescript")
+    types_ver = _installed_ts_version(ctx.root, "@types/node")
+    env = _offline_ts_env(ctx)
+    tmp = Path(tempfile.mkdtemp(prefix="snib-pack-verify-"))
     try:
-        pack_res = ctx.run(
-            ["npm", "pack", "--silent", "--pack-destination", str(tmp_dir)],
-            cwd=ctx.root / "ts",
-            env=ctx.base_env,
-            capture=True,
-        )
-        if pack_res.returncode != 0:
-            if pack_res.stderr:
-                sys.stderr.write(pack_res.stderr)
-            raise TaskFailure(f"npm pack failed ({pack_res.returncode})", pack_res.returncode)
-        tarball_name = (pack_res.stdout or "").strip().splitlines()[-1].strip()
-        tarball_path = tmp_dir / tarball_name
-        if not tarball_path.is_file():
-            raise TaskFailure(f"packed tarball not found: {tarball_path}", exit_code=1)
-
-        with tarfile.open(tarball_path, "r:gz") as tf:
-            names = tf.getnames()
-            if "package/LICENSE" not in names:
+        pack = ctx.run(["npm", "pack", "--silent", "--pack-destination", str(tmp)],
+                       cwd=ctx.root / "ts", env=env, capture=True)
+        if pack.returncode != 0:
+            if pack.stderr:
+                sys.stderr.write(pack.stderr)
+            raise TaskFailure(f"npm pack failed ({pack.returncode})", pack.returncode)
+        tarball_name = (pack.stdout or "").strip().splitlines()[-1].strip()
+        tarball = tmp / tarball_name
+        with tarfile.open(tarball, "r:gz") as tf:
+            if "package/LICENSE" not in tf.getnames():
                 raise TaskFailure("packed tarball is missing package/LICENSE", exit_code=1)
 
-        shutil.copytree(ctx.root / "examples" / "fixtures", tmp_dir / "fixtures")
-        ctx.check_run(["npm", "init", "-y"], cwd=tmp_dir, env=ctx.base_env)
-        ctx.check_run(["npm", "pkg", "set", "type=module"], cwd=tmp_dir, env=ctx.base_env)
-
-        install_cmd = ["npm", "install", "--prefer-offline", f"./{tarball_name}", "typescript@^6.0.3", "@types/node@^22.0.0"]
-        if ctx.base_env.get("npm_config_offline", "").lower() in {"1", "true", "yes"}:
-            install_cmd.insert(2, "--offline")
-        ctx.check_run(install_cmd, cwd=tmp_dir, env=ctx.base_env)
-
-        (tmp_dir / "tsconfig.json").write_text(
-            json.dumps({
-                "compilerOptions": {
-                    "target": "ES2022",
-                    "module": "NodeNext",
-                    "moduleResolution": "NodeNext",
-                    "strict": True,
-                    "types": ["node"],
-                    "noEmit": True,
-                },
-                "include": ["verify-examples.ts"],
-            }) + "\n",
-            encoding="utf-8",
+        shutil.copytree(ctx.root / "examples" / "fixtures", tmp / "fixtures")
+        ctx.check_run(["npm", "init", "-y"], cwd=tmp, env=env)
+        ctx.check_run(["npm", "pkg", "set", "type=module"], cwd=tmp, env=env)
+        ctx.check_run(
+            ["npm", "install", "--offline", "--no-audit", "--no-fund", "--ignore-scripts",
+             f"./{tarball_name}", f"typescript@{ts_ver}", f"@types/node@{types_ver}"],
+            cwd=tmp, env=env,
         )
-        (tmp_dir / "verify-examples.ts").write_text(CONSUMER_VERIFY_TS, encoding="utf-8")
-
-        ctx.check_run(["npx", "tsc", "--noEmit"], cwd=tmp_dir, env=ctx.base_env)
-        ctx.check_run(["npx", "tsc", "-p", "tsconfig.json", "--noEmit", "false"], cwd=tmp_dir, env=ctx.base_env)
-        ctx.check_run(["node", "verify-examples.js"], cwd=tmp_dir, env=ctx.base_env)
+        (tmp / "tsconfig.json").write_text(json.dumps({
+            "compilerOptions": {"target": "ES2022", "module": "NodeNext", "moduleResolution": "NodeNext",
+                                "strict": True, "types": ["node"], "noEmit": True},
+            "include": ["verify-examples.ts"],
+        }) + "\n", encoding="utf-8")
+        (tmp / "verify-examples.ts").write_text(CONSUMER_VERIFY_TS, encoding="utf-8")
+        ctx.check_run(["npx", "tsc", "--noEmit"], cwd=tmp, env=env)
+        ctx.check_run(["npx", "tsc", "-p", "tsconfig.json", "--noEmit", "false"], cwd=tmp, env=env)
+        ctx.check_run(["node", "verify-examples.js"], cwd=tmp, env=env)
     finally:
-        shutil.rmtree(tmp_dir, ignore_errors=True)
+        shutil.rmtree(tmp, ignore_errors=True)
 
 
 def task_ts_isolated(ctx: ExecutionContext) -> None:
@@ -380,59 +332,53 @@ def task_exporter_check(ctx: ExecutionContext) -> None:
     require_ts_deps(ctx.root)
     exporter = ctx.root / "tsfacts" / "exporter.mjs"
     ctx.check_run(["git", "ls-files", "--error-unmatch", "tsfacts/exporter.mjs"])
-    original = exporter.read_bytes()
+    if not exporter.is_file():
+        raise TaskFailure("tsfacts/exporter.mjs is missing from the working tree", exit_code=1)
+    tmp = Path(tempfile.mkdtemp(prefix="snib-exporter-check-"))
     try:
-        ctx.check_run(["npm", "--prefix", "ts", "run", "build:exporter"])
-        rebuilt = exporter.read_bytes()
-        if rebuilt != original:
-            diff = ctx.run(["git", "diff", "tsfacts/exporter.mjs"], capture=True)
-            if diff.stdout:
-                sys.stderr.write(diff.stdout)
+        out = tmp / "exporter.mjs"
+        ctx.check_run(["npm", "--prefix", "ts", "run", "build:exporter", "--", f"--outfile={out}"],
+                      env=_offline_ts_env(ctx))
+        if not out.is_file():
+            raise TaskFailure(f"build:exporter did not produce {out}", exit_code=1)
+        committed, rebuilt = exporter.read_bytes(), out.read_bytes()
+        if rebuilt != committed:
+            sys.stderr.writelines(difflib.unified_diff(
+                committed.decode("utf-8", errors="replace").splitlines(keepends=True),
+                rebuilt.decode("utf-8", errors="replace").splitlines(keepends=True),
+                fromfile="tsfacts/exporter.mjs (working tree)", tofile="tsfacts/exporter.mjs (rebuilt)",
+            ))
             raise TaskFailure("tsfacts/exporter.mjs differs from rebuilt bundle", exit_code=1)
     finally:
-        # Always restore the original bytes if rebuild diverged or failed so user files stay untouched.
-        if exporter.exists() and exporter.read_bytes() != original:
-            exporter.write_bytes(original)
+        shutil.rmtree(tmp, ignore_errors=True)
 
 
 def task_crosslang_go(ctx: ExecutionContext) -> None:
     require_tools(("go", "node"), ctx.base_env)
-    env = _offline_go_env(ctx)
-    env["npm_config_offline"] = "true"
-    targets = ctx.extra_args or ["./..."]
-    ctx.check_run(
-        ["go", "test", "-tags=crosslang", "-race", "-count=1", f"-p={ctx.workers}", *targets],
-        env=env,
-    )
+    env = {**_offline_go_env(ctx), "npm_config_offline": "true"}
+    ctx.check_run(["go", "test", "-tags=crosslang", "-race", "-count=1",
+                   f"-p={ctx.workers}", f"-parallel={ctx.workers}", *(ctx.extra_args or ["./..."])], env=env)
 
 
 def task_crosslang_ts(ctx: ExecutionContext) -> None:
     require_tools(("go", "node", "npm"), ctx.base_env)
     require_ts_deps(ctx.root)
-    env = _offline_ts_env(ctx)
-    env["GOPROXY"] = "off"
-    env["GOSUMDB"] = "off"
-    ts_dir = ctx.root / "ts"
-    vw = _vitest_workers(ctx.workers)
-    ctx.check_run(["npm", "test"], cwd=ts_dir, env=env)
+    env = {**_offline_ts_env(ctx), "GOPROXY": "off", "GOSUMDB": "off"}
+    ts_dir, vw = ctx.root / "ts", _vitest_workers(ctx.workers)
+    ctx.check_run(["npm", "test", "--", f"--test-concurrency={ctx.workers}"], cwd=ts_dir, env=env)
     ctx.check_run(["npm", "run", "test:vitest", "--", f"--maxWorkers={vw}"], cwd=ts_dir, env=env)
-    ctx.check_run(["npm", "run", "test:crosslang"], cwd=ts_dir, env=env)
+    ctx.check_run(["npm", "run", "test:crosslang", "--", f"--test-concurrency={ctx.workers}"], cwd=ts_dir, env=env)
     ctx.check_run(["npm", "run", "test:vitest:crosslang", "--", f"--maxWorkers={vw}"], cwd=ts_dir, env=env)
 
 
 def _can_sudo_unshare_net(env: dict[str, str]) -> bool:
     if platform.system() != "Linux":
         return False
-    if not shutil.which("sudo", path=env.get("PATH", "")) or not shutil.which("unshare", path=env.get("PATH", "")):
+    p = env.get("PATH", "")
+    if not shutil.which("sudo", path=p) or not shutil.which("unshare", path=p):
         return False
-    probe = subprocess.run(
-        ["sudo", "-n", "unshare", "--net", "--", "true"],
-        stdin=subprocess.DEVNULL,
-        capture_output=True,
-        env=env,
-        timeout=10,
-    )
-    return probe.returncode == 0
+    return subprocess.run(["sudo", "-n", "unshare", "--net", "--", "true"],
+                          stdin=subprocess.DEVNULL, capture_output=True, env=env, timeout=10).returncode == 0
 
 
 def task_crosslang(ctx: ExecutionContext) -> None:
@@ -442,11 +388,7 @@ def task_crosslang(ctx: ExecutionContext) -> None:
     require_ts_deps(ctx.root)
     task_exporter_check(ctx)
 
-    env = dict(ctx.base_env)
-    env["GOPROXY"] = "off"
-    env["GOSUMDB"] = "off"
-    env["npm_config_offline"] = "true"
-
+    env = {**ctx.base_env, "GOPROXY": "off", "GOSUMDB": "off", "npm_config_offline": "true"}
     net_mode = env.get("SNIB_TASK_NET_ISOLATE", "auto").strip().lower()
     if net_mode not in {"auto", "require", "off"}:
         raise TaskFailure("SNIB_TASK_NET_ISOLATE must be 'auto', 'require', or 'off'", exit_code=2)
@@ -456,10 +398,7 @@ def task_crosslang(ctx: ExecutionContext) -> None:
         if _can_sudo_unshare_net(env):
             use_unshare = True
         elif net_mode == "require":
-            raise TaskFailure(
-                "SNIB_TASK_NET_ISOLATE=require set, but passwordless `sudo unshare --net` is unavailable",
-                exit_code=2,
-            )
+            raise TaskFailure("SNIB_TASK_NET_ISOLATE=require set, but passwordless `sudo unshare --net` is unavailable", 2)
 
     if use_unshare:
         user = env.get("USER") or os.environ.get("USER") or ""
@@ -470,39 +409,26 @@ def task_crosslang(ctx: ExecutionContext) -> None:
             "set -euo pipefail\n"
             "echo 'Network interfaces inside namespace:'\n"
             "ip -brief link show\n"
-            "if ip route show | grep -q .; then\n"
-            "  echo 'Expected no network routes inside isolated namespace' >&2\n"
-            "  exit 1\n"
-            "fi\n"
-            f"go test -tags=crosslang -race -count=1 -p={ctx.workers} ./...\n"
+            "if ip route show | grep -q .; then echo 'Expected no network routes' >&2; exit 1; fi\n"
+            f"go test -tags=crosslang -race -count=1 -p={ctx.workers} -parallel={ctx.workers} ./...\n"
             "cd ts\n"
-            "npm test\n"
+            f"npm test -- --test-concurrency={ctx.workers}\n"
             f"npm run test:vitest -- --maxWorkers={vw}\n"
-            "npm run test:crosslang\n"
+            f"npm run test:crosslang -- --test-concurrency={ctx.workers}\n"
             f"npm run test:vitest:crosslang -- --maxWorkers={vw}\n"
         )
         print("snib task: enforcing Linux kernel network namespace isolation (sudo unshare --net)", flush=True)
         ctx.check_run(
-            [
-                "sudo", "-n", "unshare", "--net", "--",
-                "sudo", "-E", "-u", user,
-                "env",
-                f"PATH={env.get('PATH', '')}",
-                f"HOME={env.get('HOME', '')}",
-                f"GOMAXPROCS={ctx.workers}",
-                "GOPROXY=off",
-                "GOSUMDB=off",
-                "npm_config_offline=true",
-                "bash", "-euo", "pipefail", "-c", inner,
-            ],
+            ["sudo", "-n", "unshare", "--net", "--", "sudo", "-E", "-u", user, "env",
+             f"PATH={env.get('PATH', '')}", f"HOME={env.get('HOME', '')}",
+             f"GOMAXPROCS={ctx.workers}", f"SNIB_TASK_WORKERS={ctx.workers}",
+             "GOPROXY=off", "GOSUMDB=off", "npm_config_offline=true",
+             "bash", "-euo", "pipefail", "-c", inner],
             env=env,
         )
     else:
-        print(
-            "snib task: running offline cross-language suite with per-process env isolation "
-            "(GOPROXY=off GOSUMDB=off npm_config_offline=true)",
-            flush=True,
-        )
+        print("snib task: running offline cross-language suite with per-process env isolation "
+              "(GOPROXY=off GOSUMDB=off npm_config_offline=true)", flush=True)
         task_crosslang_go(ctx)
         task_crosslang_ts(ctx)
 
@@ -514,25 +440,21 @@ def task_dco(ctx: ExecutionContext) -> None:
     if len(ctx.extra_args) > 1:
         raise TaskFailure("usage: ./task dco [-- <git-rev-range>]", exit_code=2)
     rev_range = ctx.extra_args[0] if ctx.extra_args else ctx.base_env.get("SNIB_DCO_RANGE", "HEAD~1..HEAD")
-    rev_res = ctx.run(["git", "rev-list", rev_range], capture=True)
-    if rev_res.returncode != 0:
-        if rev_res.stderr:
-            sys.stderr.write(rev_res.stderr)
-        raise TaskFailure(f"git rev-list {rev_range} failed", rev_res.returncode)
-    commits = [line.strip() for line in (rev_res.stdout or "").splitlines() if line.strip()]
+    rev = ctx.run(["git", "rev-list", rev_range], capture=True)
+    if rev.returncode != 0:
+        if rev.stderr:
+            sys.stderr.write(rev.stderr)
+        raise TaskFailure(f"git rev-list {rev_range} failed", rev.returncode)
+    commits = [c.strip() for c in (rev.stdout or "").splitlines() if c.strip()]
     if not commits:
         raise TaskFailure(f"no commits found in range {rev_range}", exit_code=1)
-
     missing = []
     for sha in commits:
         body = ctx.run(["git", "log", "-1", "--format=%B", sha], capture=True)
         if body.returncode != 0:
             raise TaskFailure(f"git log failed for {sha}", body.returncode)
-        has_dco = any(
-            line.startswith("Signed-off-by: ") and " <" in line and line.endswith(">")
-            for line in (body.stdout or "").splitlines()
-        )
-        if not has_dco:
+        if not any(l.startswith("Signed-off-by: ") and " <" in l and l.endswith(">")
+                   for l in (body.stdout or "").splitlines()):
             missing.append(sha)
     if missing:
         for sha in missing:
@@ -544,10 +466,7 @@ def task_self_test(ctx: ExecutionContext) -> None:
     test_dir = ctx.root / "scripts" / "task_tests"
     if not test_dir.is_dir():
         raise TaskFailure(f"missing task test directory: {test_dir}", exit_code=1)
-    ctx.check_run(
-        [sys.executable, "-m", "unittest", "discover", "-s", str(test_dir), "-v"],
-        env=ctx.base_env,
-    )
+    ctx.check_run([sys.executable, "-m", "unittest", "discover", "-s", str(test_dir), "-v"], env=ctx.base_env)
 
 
 def task_verify(ctx: ExecutionContext) -> None:
@@ -559,10 +478,9 @@ def task_verify(ctx: ExecutionContext) -> None:
     task_self_test(ctx)
 
 
-# Task catalog: (handler, checkout_lock, workers_requested, summary)
 TASKS: dict[str, tuple] = {
     "setup:go": (task_setup_go, "shared", 2, "Prime Go module cache (online: go mod download)"),
-    "setup:ts": (task_setup_ts, "exclusive", 2, "Install TypeScript dependencies (online: npm --prefix ts ci)"),
+    "setup:ts": (task_setup_ts, "exclusive", 2, "Install TS deps and prime offline pack cache (online)"),
     "setup": (task_setup, "exclusive", 2, "Prime both Go and TypeScript dependencies (online)"),
     "go:fmt": (task_go_fmt, "shared", 1, "Check Go formatting (gofmt -l .)"),
     "go:vet": (task_go_vet, "shared", 2, "Run offline go vet (optional package args after --)"),
@@ -571,9 +489,9 @@ TASKS: dict[str, tuple] = {
     "ts:typecheck": (task_ts_typecheck, "shared", 2, "Run TypeScript typecheck with Go absent"),
     "ts:test": (task_ts_test, "exclusive", 2, "Run node:test TypeScript suite offline with Go absent"),
     "ts:vitest": (task_ts_vitest, "exclusive", 2, "Run Vitest TypeScript suite offline with Go absent"),
-    "ts:pack": (task_ts_pack, "exclusive", 2, "Verify version consistency, npm pack LICENSE, and consumer examples"),
-    "ts:isolated": (task_ts_isolated, "exclusive", 2, "Run full isolated TypeScript lane (typecheck, both runners, pack)"),
-    "exporter:check": (task_exporter_check, "exclusive", 2, "Verify committed tsfacts/exporter.mjs matches rebuilt bundle"),
+    "ts:pack": (task_ts_pack, "exclusive", 2, "Verify version consistency, npm pack LICENSE, and consumer examples offline"),
+    "ts:isolated": (task_ts_isolated, "exclusive", 2, "Run full isolated TypeScript lane (typecheck, both runners, offline pack)"),
+    "exporter:check": (task_exporter_check, "exclusive", 2, "Verify committed tsfacts/exporter.mjs matches rebuilt bundle without mutating it"),
     "crosslang:go": (task_crosslang_go, "shared", None, "Run offline Go crosslang race tests (both toolchains present)"),
     "crosslang:ts": (task_crosslang_ts, "exclusive", 2, "Run all 4 offline TypeScript test modes (both toolchains present)"),
     "crosslang": (task_crosslang, "exclusive", None, "Run exporter check + offline cross-language Go and 4-mode TS suite"),
@@ -589,20 +507,12 @@ CONTROL_HELP = (
 
 
 def print_help() -> None:
-    lines = [
-        "Usage: ./task <command> [-- <extra-args>...]",
-        "",
-        "Scheduler controls:",
-    ]
-    for name, desc in CONTROL_HELP:
-        lines.append(f"  {name:<42} {desc}")
-    lines.append("")
-    lines.append("Tasks:")
-    for name, (_, lock_mode, _, desc) in TASKS.items():
-        lines.append(f"  {name:<18} [{lock_mode:<9}] {desc}")
+    lines = ["Usage: ./task <command> [-- <extra-args>...]", "", "Scheduler controls:"]
+    lines.extend(f"  {n:<42} {d}" for n, d in CONTROL_HELP)
+    lines.extend(["", "Tasks:"])
+    lines.extend(f"  {n:<18} [{m:<9}] {d}" for n, (_, m, _, d) in TASKS.items())
     lines.extend([
-        "",
-        "Environment:",
+        "", "Environment:",
         "  SNIB_TASK_STATE_DIR   Override cross-checkout scheduler state directory",
         "  SNIB_TASK_CAPACITY    Override worker capacity (positive integer)",
         "  SNIB_TASK_HOST        'shared' (default) or 'dedicated' (CI)",
@@ -613,33 +523,33 @@ def print_help() -> None:
 
 
 def parse_cancel_args(args: list[str]) -> tuple[str, str]:
-    ticket: str | None = None
-    reason: str | None = None
-    idx = 0
-    while idx < len(args):
-        arg = args[idx]
+    usage = 'usage: ./task test:cancel -- <ticket> --reason "<why>"'
+    ticket = reason = None
+    i = 0
+    while i < len(args):
+        arg = args[i]
         if arg == "--":
-            idx += 1
+            i += 1
             continue
         if arg == "--reason":
-            idx += 1
-            if idx >= len(args) or not args[idx].strip():
-                raise ValueError('usage: ./task test:cancel -- <ticket> --reason "<why>"')
-            reason = args[idx]
+            i += 1
+            if i >= len(args) or not args[i].strip():
+                raise ValueError(usage)
+            reason = args[i]
         elif arg.startswith("--reason="):
             val = arg.split("=", 1)[1]
             if not val.strip():
-                raise ValueError('usage: ./task test:cancel -- <ticket> --reason "<why>"')
+                raise ValueError(usage)
             reason = val
         elif arg.startswith("-"):
-            raise ValueError(f"unsupported option {arg!r}; usage: ./task test:cancel -- <ticket> --reason \"<why>\"")
+            raise ValueError(f"unsupported option {arg!r}; {usage}")
         elif ticket is None:
             ticket = arg
         else:
-            raise ValueError('cancel accepts exactly one ticket; usage: ./task test:cancel -- <ticket> --reason "<why>"')
-        idx += 1
+            raise ValueError(f"cancel accepts exactly one ticket; {usage}")
+        i += 1
     if not ticket or not reason:
-        raise ValueError('both <ticket> and --reason "<why>" are required; usage: ./task test:cancel -- <ticket> --reason "<why>"')
+        raise ValueError(f'both <ticket> and --reason "<why>" are required; {usage}')
     return ticket, reason
 
 
@@ -648,55 +558,41 @@ def main(argv: list[str]) -> int:
         print_help()
         print("\nsnib task: no command specified", file=sys.stderr)
         return 2
-
-    cmd = argv[0]
-    rest = argv[1:]
-
+    cmd, rest = argv[0], argv[1:]
     if cmd in {"--help", "-h", "help", "--list", "-l"}:
         print_help()
         return 0
-
     if cmd == "test:status":
         if rest:
             print("snib task: test:status does not take arguments", file=sys.stderr)
             return 2
         try:
-            queue = sched.Queue()
-            print(json.dumps(queue.status(), indent=2, sort_keys=True))
+            print(json.dumps(sched.Queue().status(), indent=2, sort_keys=True))
             return 0
         except Exception as exc:
             print(f"snib task: status failed: {exc}", file=sys.stderr)
             return 1
-
     if cmd == "test:cancel":
         try:
             ticket, reason = parse_cancel_args(rest)
-            queue = sched.Queue()
-            result = queue.cancel(ticket, reason)
+            result = sched.Queue().cancel(ticket, reason)
             print(json.dumps(result, indent=2, sort_keys=True))
             return 0 if result.get("released") else 2
         except Exception as exc:
             print(f"snib task: cancel failed: {exc}", file=sys.stderr)
             return 2
-
     if cmd not in TASKS:
         print(f"snib task: unknown command {cmd!r}; run ./task --help for supported commands", file=sys.stderr)
         return 2
-
-    extra_args: list[str] = []
+    extra: list[str] = []
     if rest:
         if rest[0] == "--":
-            extra_args = rest[1:]
+            extra = rest[1:]
         else:
-            print(
-                f"snib task: unexpected argument(s) {rest!r}; pass extra tool arguments after '--' or run ./task --help",
-                file=sys.stderr,
-            )
+            print(f"snib task: unexpected argument(s) {rest!r}; pass extra args after '--' or run ./task --help", file=sys.stderr)
             return 2
 
     handler, checkout_lock, workers_requested, _ = TASKS[cmd]
-
-    # Never fall back to unscheduled execution on scheduler error.
     try:
         queue = sched.Queue()
         sched.sample_host_pressure(env=queue.env)
@@ -705,14 +601,9 @@ def main(argv: list[str]) -> int:
         return 2
 
     try:
-        with sched.scheduled_lease(
-            queue,
-            cmd,
-            REPO_ROOT,
-            checkout_lock=checkout_lock,
-            workers_requested=workers_requested,
-        ) as (lease, workers):
-            ctx = ExecutionContext(REPO_ROOT, lease, workers, extra_args)
+        with sched.scheduled_lease(queue, cmd, REPO_ROOT, checkout_lock=checkout_lock,
+                                   workers_requested=workers_requested) as (lease, workers):
+            ctx = ExecutionContext(REPO_ROOT, lease, workers, extra)
             try:
                 handler(ctx)
             except TaskFailure as exc:
@@ -730,7 +621,6 @@ def main(argv: list[str]) -> int:
             lease.finalize("passed", 0)
             return 0
     except InterruptedError as exc:
-        # Interrupted while queued before admission.
         print(f"snib task: {cmd}: {exc}", file=sys.stderr)
         return 130
     except Exception as exc:

@@ -3,6 +3,7 @@
 
 from __future__ import annotations
 
+import fcntl
 import json
 import os
 from pathlib import Path
@@ -122,7 +123,6 @@ class SnibTaskSchedulerBehaviorTest(unittest.TestCase):
                 text=True,
             )
             try:
-                # Status visible from both checkouts shows A active and B waiting on worker budget.
                 def both_visible():
                     st_a = _status(self.checkout_a, env_a)
                     st_b = _status(self.checkout_b, env_b)
@@ -135,7 +135,6 @@ class SnibTaskSchedulerBehaviorTest(unittest.TestCase):
                 self.assertEqual(st["waiting"][0]["checkout"], str(self.checkout_b.resolve()))
                 self.assertEqual(st["waiting"][0]["blocker"]["kind"], "workers")
 
-                # Releasing A lets B proceed and complete cleanly.
                 release_a.write_text("go\n", encoding="utf-8")
                 self.assertEqual(proc_a.wait(timeout=15), 0)
                 self.assertEqual(proc_b.wait(timeout=15), 0)
@@ -200,20 +199,10 @@ class SnibTaskSchedulerBehaviorTest(unittest.TestCase):
         started_a = self.tmp / "cancel-a.started"
         release_a = self.tmp / "cancel-a.release"
         started_b = self.tmp / "cancel-b.started"
-        bin_a = _stage_fake_go_bin(
-            self.tmp,
-            "bin-cancel-a",
-            f'touch "{started_a}"\nwhile [ ! -f "{release_a}" ]; do sleep 0.05; done\nexit 0',
-        )
-        bin_b = _stage_fake_go_bin(self.tmp, "bin-cancel-b", f'touch "{started_b}"\nsleep 60')
+        bin_a = _stage_fake_go_bin(self.tmp, "bin-cancel-a", "exit 0")
+        bin_b = _stage_fake_go_bin(self.tmp, "bin-cancel-b", "exit 0")
         bin_c = _stage_fake_go_bin(self.tmp, "bin-cancel-c", "exit 0")
 
-        env_a = self._base_env(bin_a, capacity=2)
-        env_b = self._base_env(bin_b, capacity=2)
-        env_c = self._base_env(bin_c, capacity=2)
-
-        # Force 1-worker tasks (go:fmt uses 1 worker, or go:vet with capacity=2 -> wait: go:vet requests 2,
-        # so with capacity=2 and workers_min=1, A gets 2 if alone! Use dco or go:fmt which request 1 worker!)
         _make_executable(
             bin_a / "gofmt",
             f'#!/usr/bin/env sh\ntouch "{started_a}"\nwhile [ ! -f "{release_a}" ]; do sleep 0.05; done\nexit 0\n',
@@ -223,6 +212,10 @@ class SnibTaskSchedulerBehaviorTest(unittest.TestCase):
             f'#!/usr/bin/env sh\ntouch "{started_b}"\nsleep 60\n',
         )
         _make_executable(bin_c / "gofmt", "#!/usr/bin/env sh\nexit 0\n")
+
+        env_a = self._base_env(bin_a, capacity=2)
+        env_b = self._base_env(bin_b, capacity=2)
+        env_c = self._base_env(bin_c, capacity=2)
 
         proc_a = subprocess.Popen(
             [str(self.checkout_a / "task"), "go:fmt"],
@@ -253,11 +246,12 @@ class SnibTaskSchedulerBehaviorTest(unittest.TestCase):
                 stderr=subprocess.PIPE,
                 text=True,
             )
-            st = _wait_for(
-                lambda: (s := _status(self.checkout_a, env_a))
-                if len(s["active"]) == 2 and len(s["waiting"]) == 1
-                else None
-            )
+
+            def two_active_one_waiting():
+                s = _status(self.checkout_a, env_a)
+                return s if len(s["active"]) == 2 and len(s["waiting"]) == 1 else None
+
+            st = _wait_for(two_active_one_waiting)
             ticket_b = next(e["ticket"] for e in st["active"] if e["checkout"] == str(self.checkout_b.resolve()))
 
             cancel_proc = subprocess.run(
@@ -274,7 +268,6 @@ class SnibTaskSchedulerBehaviorTest(unittest.TestCase):
             self.assertEqual(cancel_data["ticket"], ticket_b)
             self.assertEqual(cancel_data["reason"], "targeted stop")
 
-            # B is cancelled, C proceeds, and A remains alive until released.
             self.assertNotEqual(proc_b.wait(timeout=15), 0)
             self.assertEqual(proc_c.wait(timeout=15), 0)
             self.assertIsNone(proc_a.poll(), "unaffected ticket A should still be running")
@@ -312,9 +305,14 @@ class SnibTaskSchedulerBehaviorTest(unittest.TestCase):
         self.assertEqual(st["recent_receipts"][-1]["state"], "failed")
         self.assertEqual(st["recent_receipts"][-1]["exit_code"], 7)
 
-    def test_crash_cleanup_after_sigkill_unblocks_waiting_checkout(self) -> None:
+    def test_supervisor_crash_holds_admission_until_child_retires(self) -> None:
         started_a = self.tmp / "crash-a.started"
-        bin_a = _stage_fake_go_bin(self.tmp, "bin-crash-a", f'touch "{started_a}"\nsleep 60')
+        release_child = self.tmp / "crash-a.release"
+        bin_a = _stage_fake_go_bin(
+            self.tmp,
+            "bin-crash-a",
+            f'touch "{started_a}"\nwhile [ ! -f "{release_child}" ]; do sleep 0.05; done\nexit 0',
+        )
         bin_b = _stage_fake_go_bin(self.tmp, "bin-crash-b", "exit 0")
 
         env_a = self._base_env(bin_a, capacity=1)
@@ -340,9 +338,22 @@ class SnibTaskSchedulerBehaviorTest(unittest.TestCase):
             )
             try:
                 _wait_for(lambda: len(_status(self.checkout_a, env_a)["waiting"]) == 1)
+
+                # Crash the supervisor with SIGKILL while its child is still running.
                 proc_a.send_signal(signal.SIGKILL)
                 proc_a.wait(timeout=10)
-                # Kernel releases flock immediately; B cleans up stale lease and succeeds.
+
+                # Because the child inherits the flock lease FD, B must remain queued
+                # (no conflicting admission) while the child is still alive.
+                time.sleep(0.5)
+                mid_st = _status(self.checkout_b, env_b)
+                self.assertEqual(len(mid_st["active"]), 1)
+                self.assertEqual(len(mid_st["waiting"]), 1)
+                self.assertIsNone(proc_b.poll(), "waiting task must not be admitted before crashed child retires")
+
+                # Once the child retires, the kernel releases the flock, stale lease is
+                # cleaned up as abandoned, and B proceeds cleanly.
+                release_child.write_text("retire\n", encoding="utf-8")
                 self.assertEqual(proc_b.wait(timeout=15), 0)
 
                 final_st = _status(self.checkout_b, env_b)
@@ -356,12 +367,12 @@ class SnibTaskSchedulerBehaviorTest(unittest.TestCase):
                     proc_b.kill()
                     proc_b.wait(timeout=5)
         finally:
+            release_child.touch(exist_ok=True)
             if proc_a.poll() is None:
                 proc_a.kill()
                 proc_a.wait(timeout=5)
 
     def test_same_checkout_exclusive_lock_blocks_peer_even_with_spare_workers(self) -> None:
-        # Prepare fake ts/node_modules and synthetic git/node/npm so exporter:check runs fast.
         (self.checkout_a / "ts" / "node_modules").mkdir(parents=True, exist_ok=True)
         (self.checkout_a / "tsfacts").mkdir(parents=True, exist_ok=True)
         exporter = self.checkout_a / "tsfacts" / "exporter.mjs"
@@ -375,7 +386,17 @@ class SnibTaskSchedulerBehaviorTest(unittest.TestCase):
         _make_executable(bin_dir / "node", "#!/usr/bin/env sh\nexit 0\n")
         _make_executable(
             bin_dir / "npm",
-            f'#!/usr/bin/env sh\ntouch "{started}"\nwhile [ ! -f "{release}" ]; do sleep 0.05; done\nexit 0\n',
+            (
+                "#!/usr/bin/env sh\n"
+                f'touch "{started}"\n'
+                f'while [ ! -f "{release}" ]; do sleep 0.05; done\n'
+                'for arg in "$@"; do\n'
+                '  case "$arg" in\n'
+                '    --outfile=*) printf "export const v = 1;\\n" > "${arg#--outfile=}" ;;\n'
+                "  esac\n"
+                "done\n"
+                "exit 0\n"
+            ),
         )
         _make_executable(bin_dir / "gofmt", "#!/usr/bin/env sh\nexit 0\n")
 
@@ -399,14 +420,13 @@ class SnibTaskSchedulerBehaviorTest(unittest.TestCase):
                 text=True,
             )
             try:
-                st = _wait_for(
-                    lambda: (s := _status(self.checkout_a, env))
-                    if len(s["active"]) == 1 and len(s["waiting"]) == 1
-                    else None
-                )
+                def one_active_one_waiting():
+                    s = _status(self.checkout_a, env)
+                    return s if len(s["active"]) == 1 and len(s["waiting"]) == 1 else None
+
+                st = _wait_for(one_active_one_waiting)
                 self.assertEqual(st["waiting"][0]["blocker"]["kind"], "checkout_lock")
 
-                # A different checkout is NOT blocked by checkout_a's exclusive lock.
                 proc_other = subprocess.run(
                     [str(self.checkout_b / "task"), "go:fmt"],
                     cwd=str(self.checkout_b),
@@ -430,12 +450,14 @@ class SnibTaskSchedulerBehaviorTest(unittest.TestCase):
                 proc_exp.kill()
                 proc_exp.wait(timeout=5)
 
-    def test_exporter_mismatch_fails_without_mutating_user_file(self) -> None:
+    def test_exporter_check_never_writes_tracked_file_and_catches_deletion(self) -> None:
         (self.checkout_a / "ts" / "node_modules").mkdir(parents=True, exist_ok=True)
         (self.checkout_a / "tsfacts").mkdir(parents=True, exist_ok=True)
         exporter = self.checkout_a / "tsfacts" / "exporter.mjs"
         original_content = "export const committed = true;\n"
         exporter.write_text(original_content, encoding="utf-8")
+        # Make tracked exporter read-only to prove exporter:check never opens it for writing.
+        exporter.chmod(0o444)
 
         bin_dir = self.tmp / "bin-exp-diff"
         bin_dir.mkdir(parents=True, exist_ok=True)
@@ -443,25 +465,99 @@ class SnibTaskSchedulerBehaviorTest(unittest.TestCase):
         _make_executable(bin_dir / "node", "#!/usr/bin/env sh\nexit 0\n")
         _make_executable(
             bin_dir / "npm",
-            f'#!/usr/bin/env sh\nprintf "export const drifted = true;\\n" > "{exporter}"\nexit 0\n',
+            (
+                "#!/usr/bin/env sh\n"
+                'for arg in "$@"; do\n'
+                '  case "$arg" in\n'
+                '    --outfile=*) printf "export const drifted = true;\\n" > "${arg#--outfile=}" ;;\n'
+                "  esac\n"
+                "done\n"
+                "exit 0\n"
+            ),
+        )
+
+        env = self._base_env(bin_dir, capacity=2)
+        try:
+            proc = subprocess.run(
+                [str(self.checkout_a / "task"), "exporter:check"],
+                cwd=str(self.checkout_a),
+                env=env,
+                capture_output=True,
+                text=True,
+                timeout=15,
+            )
+            self.assertNotEqual(proc.returncode, 0)
+            self.assertEqual(exporter.read_text(encoding="utf-8"), original_content)
+
+            # Deleting the tracked file must fail explicitly without recreating it.
+            exporter.chmod(0o644)
+            exporter.unlink()
+            missing_proc = subprocess.run(
+                [str(self.checkout_a / "task"), "exporter:check"],
+                cwd=str(self.checkout_a),
+                env=env,
+                capture_output=True,
+                text=True,
+                timeout=15,
+            )
+            self.assertNotEqual(missing_proc.returncode, 0)
+            self.assertFalse(exporter.exists())
+        finally:
+            if exporter.exists():
+                exporter.chmod(0o644)
+
+    def test_ts_test_forwards_admitted_worker_concurrency(self) -> None:
+        (self.checkout_a / "ts" / "node_modules").mkdir(parents=True, exist_ok=True)
+        args_log = self.tmp / "npm-args.txt"
+        bin_dir = self.tmp / "bin-ts-conc"
+        bin_dir.mkdir(parents=True, exist_ok=True)
+        _make_executable(bin_dir / "node", "#!/usr/bin/env sh\nexit 0\n")
+        _make_executable(bin_dir / "npx", "#!/usr/bin/env sh\nexit 0\n")
+        _make_executable(
+            bin_dir / "npm",
+            f'#!/usr/bin/env sh\nprintf "%s\\n" "$@" > "{args_log}"\nexit 0\n',
         )
 
         env = self._base_env(bin_dir, capacity=2)
         proc = subprocess.run(
-            [str(self.checkout_a / "task"), "exporter:check"],
+            [str(self.checkout_a / "task"), "ts:test"],
             cwd=str(self.checkout_a),
             env=env,
             capture_output=True,
             text=True,
             timeout=15,
         )
-        self.assertNotEqual(proc.returncode, 0)
-        self.assertEqual(exporter.read_text(encoding="utf-8"), original_content)
+        self.assertEqual(proc.returncode, 0, proc.stderr)
+        recorded = args_log.read_text(encoding="utf-8").splitlines()
+        self.assertIn("--test-concurrency=2", recorded)
+
+    def test_malformed_live_lease_fails_closed(self) -> None:
+        env = self._base_env(capacity=2)
+        queue = sched.Queue(root=self.state_dir, env=env)
+        lease_path = queue.leases_dir / "00000000000000000099-deadbeef.lease"
+        meta_path = queue.leases_dir / "00000000000000000099-deadbeef.meta.json"
+        meta_path.write_text("{corrupt json", encoding="utf-8")
+        with lease_path.open("w+", encoding="utf-8") as handle:
+            fcntl.flock(handle.fileno(), fcntl.LOCK_EX)
+            try:
+                proc = subprocess.run(
+                    [str(self.checkout_a / "task"), "go:fmt"],
+                    cwd=str(self.checkout_a),
+                    env=env,
+                    capture_output=True,
+                    text=True,
+                    timeout=15,
+                )
+                self.assertEqual(proc.returncode, 2)
+                self.assertIn("refusing", proc.stderr.lower())
+            finally:
+                fcntl.flock(handle.fileno(), fcntl.LOCK_UN)
+                lease_path.unlink(missing_ok=True)
+                meta_path.unlink(missing_ok=True)
 
     def test_invalid_inputs_missing_prereqs_and_fail_closed_scheduler(self) -> None:
         env = self._base_env(capacity=1)
 
-        # Unknown task fails explicitly.
         unknown = subprocess.run(
             [str(self.checkout_a / "task"), "nonexistent:task"],
             cwd=str(self.checkout_a),
@@ -472,7 +568,6 @@ class SnibTaskSchedulerBehaviorTest(unittest.TestCase):
         )
         self.assertEqual(unknown.returncode, 2)
 
-        # Cancel without --reason fails explicitly.
         bad_cancel = subprocess.run(
             [str(self.checkout_a / "task"), "test:cancel", "--", "00001"],
             cwd=str(self.checkout_a),
@@ -483,7 +578,6 @@ class SnibTaskSchedulerBehaviorTest(unittest.TestCase):
         )
         self.assertEqual(bad_cancel.returncode, 2)
 
-        # Invalid SNIB_TASK_CAPACITY refuses unscheduled execution.
         bad_cap_env = dict(env)
         bad_cap_env["SNIB_TASK_CAPACITY"] = "0"
         bad_cap = subprocess.run(
@@ -496,7 +590,6 @@ class SnibTaskSchedulerBehaviorTest(unittest.TestCase):
         )
         self.assertEqual(bad_cap.returncode, 2)
 
-        # Unusable state directory refuses unscheduled execution.
         bad_state_env = dict(env)
         bad_state_env["SNIB_TASK_STATE_DIR"] = "/dev/null"
         bad_state = subprocess.run(
@@ -509,19 +602,13 @@ class SnibTaskSchedulerBehaviorTest(unittest.TestCase):
         )
         self.assertEqual(bad_state.returncode, 2)
 
-        # Missing prerequisite (go absent) fails explicitly.
-        empty_bin = self.tmp / "empty-bin"
-        empty_bin.mkdir()
-        python_dir = str(Path(sys.executable).parent)
-        sh_dir = str(Path(shutil.which("sh") or "/bin/sh").parent)
-        no_go_env = dict(env)
-        # Build a clean PATH with sh and python3 only (no go).
         clean_bin = self.tmp / "only-py"
         clean_bin.mkdir()
         os.symlink(sys.executable, clean_bin / "python3")
         os.symlink(shutil.which("sh") or "/bin/sh", clean_bin / "sh")
         if shutil.which("ps"):
             os.symlink(shutil.which("ps"), clean_bin / "ps")
+        no_go_env = dict(env)
         no_go_env["PATH"] = str(clean_bin)
         missing_go = subprocess.run(
             [str(self.checkout_a / "task"), "go:vet"],
@@ -534,7 +621,6 @@ class SnibTaskSchedulerBehaviorTest(unittest.TestCase):
         self.assertEqual(missing_go.returncode, 2)
 
     def test_live_pressure_reduces_shared_host_capacity(self) -> None:
-        # 16 CPUs, 64 GiB RAM, shared host -> base=12.
         idle = sched.sample_host_pressure(
             reserved_workers=0,
             env={"SNIB_TASK_HOST": "shared"},
@@ -546,7 +632,6 @@ class SnibTaskSchedulerBehaviorTest(unittest.TestCase):
         self.assertEqual(idle["effective_workers"], 12)
         self.assertFalse(idle["pressure_limited"])
 
-        # External session driving load=11.5 leaves only 4 CPU headroom.
         busy = sched.sample_host_pressure(
             reserved_workers=0,
             env={"SNIB_TASK_HOST": "shared"},
@@ -557,7 +642,6 @@ class SnibTaskSchedulerBehaviorTest(unittest.TestCase):
         self.assertEqual(busy["effective_workers"], 4)
         self.assertTrue(busy["pressure_limited"])
 
-        # Low available memory (4 GiB -> 2 workers) also caps effective budget.
         low_mem = sched.sample_host_pressure(
             reserved_workers=0,
             env={"SNIB_TASK_HOST": "shared"},
