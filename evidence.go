@@ -139,10 +139,10 @@ func (r *Run) StringConstants(pkg, typeName string, proj Projection) []Item {
 					case ByIdentity:
 						key = pkgDirFor(g, c.Pkg().Path()) + "." + c.Name()
 					}
-					file, line, col := g.fileLineCol(ident.Pos())
+					file, line, col := r.corpusFileLineCol(ident.Pos())
 					items = append(items, Item{
 						pos:  ident.Pos(),
-						site: InputSite{File: r.Corpus.corpusRel(file), Line: line, Column: col, Key: key},
+						site: InputSite{File: file, Line: line, Column: col, Key: key},
 						proj: proj,
 					})
 				}
@@ -459,7 +459,6 @@ func (r *Run) ArrayKeys(pkg, symbol, field string, proj Projection) []Item {
 	if !ok {
 		return nil
 	}
-	g := r.Go()
 	items := make([]Item, 0, len(elts))
 	for _, elt := range elts {
 		elt = ast.Unparen(elt)
@@ -497,10 +496,10 @@ func (r *Run) ArrayKeys(pkg, symbol, field string, proj Projection) []Item {
 		if !ok {
 			return nil
 		}
-		file, line, col := g.fileLineCol(fieldExpr.Pos())
+		file, line, col := r.corpusFileLineCol(fieldExpr.Pos())
 		items = append(items, Item{
 			pos:  fieldExpr.Pos(),
-			site: InputSite{File: r.Corpus.corpusRel(file), Line: line, Column: col, Key: key},
+			site: InputSite{File: file, Line: line, Column: col, Key: key},
 			proj: proj,
 		})
 	}
@@ -527,7 +526,6 @@ func (r *Run) MapKeys(pkg, symbol string, proj Projection) []Item {
 		r.recordEvidenceUnresolved(initExpr.Pos(), "%s.%s is not initialized with a map literal", pkg, symbol)
 		return nil
 	}
-	g := r.Go()
 	items := make([]Item, 0, len(lit.Elts))
 	for _, elt := range lit.Elts {
 		kv, ok := elt.(*ast.KeyValueExpr)
@@ -539,10 +537,10 @@ func (r *Run) MapKeys(pkg, symbol string, proj Projection) []Item {
 		if !ok {
 			return nil
 		}
-		file, line, col := g.fileLineCol(kv.Key.Pos())
+		file, line, col := r.corpusFileLineCol(kv.Key.Pos())
 		items = append(items, Item{
 			pos:  kv.Key.Pos(),
-			site: InputSite{File: r.Corpus.corpusRel(file), Line: line, Column: col, Key: key},
+			site: InputSite{File: file, Line: line, Column: col, Key: key},
 			proj: proj,
 		})
 	}
@@ -586,17 +584,16 @@ func (r *Run) Strings(pkg, symbol string) []Item {
 	if !ok {
 		return nil
 	}
-	g := r.Go()
 	items := make([]Item, 0, len(elts))
 	for _, elt := range elts {
 		key, ok := r.extractExprKey(tp, elt, Value)
 		if !ok {
 			return nil
 		}
-		file, line, col := g.fileLineCol(elt.Pos())
+		file, line, col := r.corpusFileLineCol(elt.Pos())
 		items = append(items, Item{
 			pos:  elt.Pos(),
-			site: InputSite{File: r.Corpus.corpusRel(file), Line: line, Column: col, Key: key},
+			site: InputSite{File: file, Line: line, Column: col, Key: key},
 			proj: Value,
 		})
 	}
