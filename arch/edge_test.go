@@ -1552,6 +1552,175 @@ func TestGoRootsScopeCoverage(t *testing.T) {
 			t.Fatalf("Err = %q, want mention of misspelled", res.Err)
 		}
 	})
+
+	t.Run("space-dot GoRoots entry does not trim to dot and fails closed", func(t *testing.T) {
+		layout := snib.Layout{
+			GoRoots:     []string{"internal", " ."},
+			SourceRoots: []string{"internal"},
+		}
+		c := snibtest.Fixture(t, layout, modHeader(""), files)
+		defer c.Close()
+
+		rule := snib.Invariant{
+			Name:    "space-dot-goroot",
+			Claim:   "GoRoots must not trim leading whitespace into '.' coverage.",
+			Anchors: []snib.Anchor{snib.Package("internal/app")},
+			Check: func(r *snib.Run) {
+				arch.ForbidImports(r, "imp", arch.Packages("./..."), arch.External("net/http"))
+			},
+		}
+		res := snib.Evaluate(c, rule)
+		snibtest.Expect(t, res, snibtest.Fails, 0)
+		if !strings.Contains(res.Err.Error(), `" ."`) {
+			t.Fatalf("Err = %q, want mention of \" .\"", res.Err)
+		}
+	})
+
+	t.Run("dot GoRoots catches forbidden import under cmd", func(t *testing.T) {
+		layout := snib.Layout{
+			GoRoots:     []string{"."},
+			SourceRoots: []string{"."},
+		}
+		c := snibtest.Fixture(t, layout, modHeader(""), files)
+		defer c.Close()
+
+		rule := snib.Invariant{
+			Name:    "dot-goroot-catches-cmd",
+			Claim:   "GoRoots=[\".\"] indexes cmd and catches its forbidden import.",
+			Anchors: []snib.Anchor{snib.Package("internal/app")},
+			Check: func(r *snib.Run) {
+				arch.ForbidImports(r, "imp", arch.Packages("./..."), arch.External("net/http"))
+			},
+		}
+		res := snib.Evaluate(c, rule)
+		snibtest.Expect(t, res, snibtest.Violates, 1)
+		snibtest.ExpectSite(t, res.Violations, "cmd/app/main.go", 3, 8, snib.ID{
+			Call:    "imp",
+			Finding: "import",
+			Key:     "cmd/app/main.go:net/http",
+		})
+	})
+
+	t.Run("symlinked GoRoots entry fails closed instead of silently skipping", func(t *testing.T) {
+		dir := writeTestRepo(t, modHeader(""), map[string]string{
+			"internal/app/app.go": "package app\n\nfunc Run() {}\n",
+			"real/pkg/pkg.go":     "package pkg\n\nimport _ \"net/http\"\n\nfunc Bad() {}\n",
+		})
+		if err := os.Symlink(filepath.Join(dir, "real"), filepath.Join(dir, "linked")); err != nil {
+			t.Skipf("symlink unsupported: %v", err)
+		}
+		t.Setenv("GOWORK", "off")
+		layout := snib.Layout{
+			GoRoots:     []string{"internal", "linked"},
+			SourceRoots: []string{"internal", "linked"},
+		}
+		c := snib.Load(dir, layout)
+		defer c.Close()
+
+		rule := snib.Invariant{
+			Name:    "symlink-goroot",
+			Claim:   "Symlinked GoRoots entry must fail closed.",
+			Anchors: []snib.Anchor{snib.Package("internal/app")},
+			Check: func(r *snib.Run) {
+				arch.ForbidImports(r, "imp", arch.Packages("internal/...", "linked/..."), arch.External("net/http"))
+			},
+		}
+		res := snib.Evaluate(c, rule)
+		snibtest.Expect(t, res, snibtest.Fails, 0)
+		if !strings.Contains(res.Err.Error(), "linked") || !strings.Contains(res.Err.Error(), "symlink") {
+			t.Fatalf("Err = %q, want mention of linked and symlink", res.Err)
+		}
+	})
+}
+
+func TestWorkspaceSiblingModuleIsExternal(t *testing.T) {
+	rule := snib.Invariant{
+		Name:    "forbid-workspace-dep",
+		Claim:   "Sibling workspace module is external and caught by arch.External.",
+		Anchors: []snib.Anchor{snib.Package("internal/app")},
+		Check: func(r *snib.Run) {
+			arch.ForbidImports(r, "imp",
+				arch.Packages("internal/app"),
+				arch.External("example.org/dep"))
+		},
+	}
+	layout := snib.Layout{
+		GoRoots:          []string{"internal"},
+		SourceRoots:      []string{"internal"},
+		ExcludeTypeCheck: []string{"local"},
+	}
+
+	t.Run("go.work workspace with ordinary snib.Load catches sibling module import", func(t *testing.T) {
+		dir := writeTestRepo(t, "module example.org/app\n\ngo 1.23.0\n", map[string]string{
+			"go.work":             "go 1.23.0\n\nuse (\n\t.\n\t./local/dep\n)\n",
+			"local/dep/go.mod":    "module example.org/dep\n\ngo 1.23.0\n",
+			"local/dep/dep.go":    "package dep\n\nfunc F() {}\n",
+			"internal/app/app.go": "package app\n\nimport _ \"example.org/dep\"\n\nfunc Run() {}\n",
+		})
+		t.Setenv("GOWORK", "")
+
+		c := snib.Load(dir, layout)
+		defer c.Close()
+
+		res := snib.Evaluate(c, rule)
+		snibtest.Expect(t, res, snibtest.Violates, 1)
+		snibtest.ExpectSite(t, res.Violations, "internal/app/app.go", 3, 8, snib.ID{
+			Call:    "imp",
+			Finding: "import",
+			Key:     "internal/app/app.go:example.org/dep",
+		})
+	})
+
+	t.Run("standalone require and replace with GOWORK=off catches external import", func(t *testing.T) {
+		goMod := "module example.org/app\n\ngo 1.23.0\n\nrequire example.org/dep v1.0.0\nreplace example.org/dep => ./local/dep\n"
+		dir := writeTestRepo(t, goMod, map[string]string{
+			"local/dep/go.mod":    "module example.org/dep\n\ngo 1.23.0\n",
+			"local/dep/dep.go":    "package dep\n\nfunc F() {}\n",
+			"internal/app/app.go": "package app\n\nimport _ \"example.org/dep\"\n\nfunc Run() {}\n",
+		})
+		t.Setenv("GOWORK", "off")
+
+		c := snib.Load(dir, layout)
+		defer c.Close()
+
+		res := snib.Evaluate(c, rule)
+		snibtest.Expect(t, res, snibtest.Violates, 1)
+		snibtest.ExpectSite(t, res.Violations, "internal/app/app.go", 3, 8, snib.ID{
+			Call:    "imp",
+			Finding: "import",
+			Key:     "internal/app/app.go:example.org/dep",
+		})
+	})
+
+	t.Run("nested workspace module files are reported unexamined under Packages(./...) instead of silently passing", func(t *testing.T) {
+		dir := writeTestRepo(t, "module example.org/app\n\ngo 1.23.0\n", map[string]string{
+			"go.work":               "go 1.23.0\n\nuse (\n\t.\n\t./libs/shared\n)\n",
+			"libs/shared/go.mod":    "module example.org/shared\n\ngo 1.23.0\n",
+			"libs/shared/shared.go": "package shared\n\nimport _ \"net/http\"\n\nfunc F() {}\n",
+			"internal/app/app.go":   "package app\n\nfunc Run() {}\n",
+		})
+		t.Setenv("GOWORK", "")
+
+		c := snib.Load(dir, snib.Layout{})
+		defer c.Close()
+
+		wholeModRule := snib.Invariant{
+			Name:    "whole-mod-workspace-unexamined",
+			Claim:   "Nested workspace module files cannot count as examined without being checked.",
+			Anchors: []snib.Anchor{snib.Package("internal/app")},
+			Check: func(r *snib.Run) {
+				arch.ForbidImports(r, "imp", arch.Packages("./..."), arch.External("net/http"))
+			},
+		}
+		res := snib.Evaluate(c, wholeModRule)
+		snibtest.Expect(t, res, snibtest.Fails, 0)
+		if !strings.Contains(res.Err.Error(), "libs/shared/shared.go") {
+			t.Fatalf("Err = %q, want mention of libs/shared/shared.go", res.Err)
+		}
+		if len(res.Unexamined) != 1 || res.Unexamined[0] != "libs/shared/shared.go" {
+			t.Fatalf("Unexamined = %v, want [libs/shared/shared.go]", res.Unexamined)
+		}
+	})
 }
 
 func TestConstructionBoundaryDefinedPointerElidedLiteral(t *testing.T) {

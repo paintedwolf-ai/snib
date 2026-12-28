@@ -278,9 +278,13 @@ func checkUnexamined(r *snib.Run, callID string, progs []*snib.Program, scopeDir
 	}
 
 	// Build set of files compiled in at least one build context.
+	// Only count packages belonging to the main module (the ones arch checks visit).
 	compiled := map[string]bool{}
 	for _, prog := range progs {
-		for _, tp := range prog.Packages {
+		for pkgPath, tp := range prog.Packages {
+			if _, ok := pkgPathToDir(g.Module, pkgPath); !ok {
+				continue
+			}
 			for _, f := range tp.Files {
 				compiled[f.Rel] = true
 			}
