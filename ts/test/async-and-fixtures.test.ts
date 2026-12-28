@@ -544,4 +544,128 @@ describe("async fail-closed and fixtures API", () => {
       },
     );
   });
+
+  it("records error before throwing when program/checker/path fails to load, even if caught", async () => {
+    await withTempFixture(
+      {
+        "a.ts": `export const A = ["x"] as const;\n`,
+      },
+      async (dir) => {
+        const snib = await open({ root: dir, tsconfig: "missing-tsconfig.json" });
+        try {
+          const swallowedProgram = invariant({
+            name: "swallowed-program-error",
+            claim: "Catching r.program load error must still fail evaluation.",
+            anchors: ["a.ts"],
+            check(r) {
+              try {
+                void r.program;
+              } catch {
+                // Swallow load failure.
+              }
+            },
+          });
+          const r1 = await snib.evaluate(swallowedProgram);
+          assert.equal(r1.passed, false);
+          assert.equal(r1.findings.length, 1);
+          assert.equal(r1.findings[0]!.kind, "error");
+
+          const swallowedChecker = invariant({
+            name: "swallowed-checker-error",
+            claim: "Catching r.checker load error must still fail evaluation.",
+            anchors: ["a.ts"],
+            check(r) {
+              try {
+                void r.checker;
+              } catch {
+                // Swallow load failure.
+              }
+            },
+          });
+          const r2 = await snib.evaluate(swallowedChecker);
+          assert.equal(r2.passed, false);
+          assert.equal(r2.findings.length, 1);
+          assert.equal(r2.findings[0]!.kind, "error");
+
+          const swallowedPath = invariant({
+            name: "swallowed-path-error",
+            claim: "Catching r.path load error must still fail evaluation.",
+            anchors: ["a.ts"],
+            check(r) {
+              try {
+                void r.path("a.ts");
+              } catch {
+                // Swallow load failure.
+              }
+            },
+          });
+          const r3 = await snib.evaluate(swallowedPath);
+          assert.equal(r3.passed, false);
+          assert.equal(r3.findings.length, 1);
+          assert.equal(r3.findings[0]!.kind, "error");
+        } finally {
+          await snib.close();
+        }
+      },
+      { includeTsconfig: false },
+    );
+  });
+
+  it("rejects evaluate/assert after close and defers cache clearing while an evaluation is active", async () => {
+    await withTempFixture(
+      {
+        "a.ts": `export type A = "x" | "y";\n`,
+        "data.yaml": `vals: ["x", "y"]\n`,
+      },
+      async (dir) => {
+        const snib = await open({ root: dir });
+        let releaseCheck!: () => void;
+        const gate = new Promise<void>((resolve) => {
+          releaseCheck = resolve;
+        });
+        let enteredCheck!: () => void;
+        const entered = new Promise<void>((resolve) => {
+          enteredCheck = resolve;
+        });
+
+        const rule = invariant({
+          name: "in-flight-close",
+          claim: "Closing during active evaluation does not corrupt or repopulate caches.",
+          anchors: ["a.ts", "data.yaml"],
+          async check(r) {
+            const progBefore = r.program;
+            const beforeItems = await r.data.values("data.yaml", "vals[*]");
+            enteredCheck();
+            await gate;
+            const progAfter = r.program;
+            const afterItems = await r.data.values("data.yaml", "vals[*]");
+            assert.equal(progBefore, progAfter, "in-flight evaluation must keep same Program");
+            r.equivalentSets(
+              "eq",
+              { name: "before", items: beforeItems },
+              { name: "after", items: afterItems },
+            );
+          },
+        });
+
+        const evalPromise = snib.evaluate(rule);
+        await entered;
+
+        // Close while evaluation is active.
+        await snib.close();
+
+        // New evaluate/assert calls must reject immediately.
+        await assert.rejects(() => snib.evaluate(rule), /closed session/i);
+        await assert.rejects(() => snib.assert(rule), /closed session/i);
+
+        // Let in-flight evaluation finish cleanly.
+        releaseCheck();
+        const res = await evalPromise;
+        assert.equal(res.passed, true);
+
+        // Still closed after in-flight finishes.
+        await assert.rejects(() => snib.evaluate(rule), /closed session/i);
+      },
+    );
+  });
 });

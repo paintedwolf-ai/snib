@@ -196,18 +196,28 @@ class SessionImpl implements Session {
   private tsProject: TsProject | undefined;
   private tsProjectError: Error | undefined;
   private closed = false;
+  private activeEvaluations = 0;
 
   constructor(options: SessionOptions) {
     this.root = path.resolve(options.root);
     this.tsconfig = options.tsconfig;
   }
 
+  private clearCaches(): void {
+    this.tsProject = undefined;
+    this.tsProjectError = undefined;
+    this.dataCache.clear();
+  }
+
   private getTsProject(): TsProject {
-    if (this.closed) {
+    if (this.closed && this.activeEvaluations === 0) {
       throw new Error("session is closed");
     }
     if (this.tsProject) return this.tsProject;
     if (this.tsProjectError) throw this.tsProjectError;
+    if (this.closed) {
+      throw new Error("session is closed");
+    }
 
     const tsconfigRel =
       this.tsconfig ??
@@ -232,69 +242,77 @@ class SessionImpl implements Session {
       throw new Error("cannot evaluate rule on a closed session");
     }
 
-    const rule = snapshotInvariant(rawRule);
-
-    const validationErrors = validateRuleAndExemptions(rule);
-    if (validationErrors.length > 0) {
-      const sorted = sortFindings(validationErrors);
-      return {
-        rule: rule.name ?? "",
-        claim: rule.claim ?? "",
-        findings: sorted,
-        passed: false,
-        compilerVersion: this.compilerVersion,
-        consumedExemptions: [],
-      };
-    }
-
-    const anchorFindings = await checkAnchors(this.root, rule, this.dataCache);
-    if (anchorFindings.length > 0) {
-      const sorted = sortFindings(anchorFindings);
-      return {
-        rule: rule.name,
-        claim: rule.claim,
-        findings: sorted,
-        passed: false,
-        compilerVersion: this.compilerVersion,
-        consumedExemptions: [],
-      };
-    }
-
-    const run = new RunImpl(
-      rule.name,
-      this.root,
-      this.dataCache,
-      rule.exempt ?? [],
-      () => this.getTsProject(),
-    );
-    let outcome: CallbackOutcome = { failed: false };
-    let thenable: PromiseLike<unknown> | undefined;
+    this.activeEvaluations++;
     try {
-      const ret: unknown = rule.check(run);
-      if (isThenable(ret)) {
-        thenable = ret;
-      }
-    } catch (err) {
-      outcome = { failed: true, error: err };
-    }
+      const rule = snapshotInvariant(rawRule);
 
-    if (thenable !== undefined) {
+      const validationErrors = validateRuleAndExemptions(rule);
+      if (validationErrors.length > 0) {
+        const sorted = sortFindings(validationErrors);
+        return {
+          rule: rule.name ?? "",
+          claim: rule.claim ?? "",
+          findings: sorted,
+          passed: false,
+          compilerVersion: this.compilerVersion,
+          consumedExemptions: [],
+        };
+      }
+
+      const anchorFindings = await checkAnchors(this.root, rule, this.dataCache);
+      if (anchorFindings.length > 0) {
+        const sorted = sortFindings(anchorFindings);
+        return {
+          rule: rule.name,
+          claim: rule.claim,
+          findings: sorted,
+          passed: false,
+          compilerVersion: this.compilerVersion,
+          consumedExemptions: [],
+        };
+      }
+
+      const run = new RunImpl(
+        rule.name,
+        this.root,
+        this.dataCache,
+        rule.exempt ?? [],
+        () => this.getTsProject(),
+      );
+      let outcome: CallbackOutcome = { failed: false };
+      let thenable: PromiseLike<unknown> | undefined;
       try {
-        await thenable;
+        const ret: unknown = rule.check(run);
+        if (isThenable(ret)) {
+          thenable = ret;
+        }
       } catch (err) {
         outcome = { failed: true, error: err };
       }
-    }
 
-    const settled = run.settle(outcome);
-    return {
-      rule: rule.name,
-      claim: rule.claim,
-      findings: settled.findings,
-      passed: settled.findings.length === 0,
-      compilerVersion: this.compilerVersion,
-      consumedExemptions: settled.consumedExemptions,
-    };
+      if (thenable !== undefined) {
+        try {
+          await thenable;
+        } catch (err) {
+          outcome = { failed: true, error: err };
+        }
+      }
+
+      const settled = run.settle(outcome);
+      return {
+        rule: rule.name,
+        claim: rule.claim,
+        findings: settled.findings,
+        passed: settled.findings.length === 0,
+        compilerVersion: this.compilerVersion,
+        consumedExemptions: settled.consumedExemptions,
+      };
+    } finally {
+      this.activeEvaluations--;
+      if (this.closed && this.activeEvaluations === 0) {
+        this.clearCaches();
+      }
+    }
   }
 
   async assert(rule: Invariant): Promise<Result> {
@@ -307,8 +325,9 @@ class SessionImpl implements Session {
 
   async close(): Promise<void> {
     this.closed = true;
-    this.tsProject = undefined;
-    this.dataCache.clear();
+    if (this.activeEvaluations === 0) {
+      this.clearCaches();
+    }
   }
 }
 

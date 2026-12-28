@@ -186,19 +186,36 @@ export class RunImpl implements Run {
     return res.items;
   }
 
+  private requireTsProject(): TsProject {
+    try {
+      return this.getTsProject();
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : String(err);
+      this.recordFinding("error", "", "", "", undefined, msg);
+      throw new SnibAbortError(this, msg);
+    }
+  }
+
   get program(): ts.Program {
     this.assertActive("program");
-    return this.getTsProject().program;
+    return this.requireTsProject().program;
   }
 
   get checker(): ts.TypeChecker {
     this.assertActive("checker");
-    return this.getTsProject().checker;
+    return this.requireTsProject().checker;
   }
 
   path(file: string): string {
     this.assertActive("path");
-    return this.getTsProject().path(file);
+    const project = this.requireTsProject();
+    try {
+      return project.path(file);
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : String(err);
+      this.recordFinding("error", "", "", "", undefined, msg);
+      throw new SnibAbortError(this, msg);
+    }
   }
 
   /**
