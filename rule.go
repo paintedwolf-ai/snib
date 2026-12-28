@@ -26,6 +26,7 @@ func (f Family) Rule(name string) (Invariant, bool) {
 	for _, rule := range f.Invariants {
 		if rule.Name == name {
 			rule.family = f.Name
+			rule.boundName = rule.Name
 			return rule, true
 		}
 	}
@@ -35,8 +36,9 @@ func (f Family) Rule(name string) (Invariant, bool) {
 // Invariant is one checked property of a repository. Check reports through the
 // Run; it never touches testing.T.
 type Invariant struct {
-	family string
-	Name   string
+	family    string
+	boundName string
+	Name      string
 	// Claim states the repository property and why it matters.
 	Claim string
 	// Anchors must resolve in the corpus, so a rename cannot silence the invariant.
@@ -314,6 +316,9 @@ func Evaluate(c *Corpus, rule Invariant) (res Result) {
 			}
 		}
 	}()
+	if rule.family != "" && rule.Name != rule.boundName {
+		return Result{Err: fmt.Errorf("rule %s/%s was renamed to %q after selection", rule.family, rule.boundName, rule.Name)}
+	}
 	if strings.TrimSpace(rule.Name) == "" {
 		return Result{Err: fmt.Errorf("rule needs a name")}
 	}

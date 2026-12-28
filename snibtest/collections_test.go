@@ -1255,3 +1255,37 @@ func TestReportMissingAnchorAndRecordUnresolved(t *testing.T) {
 		ExpectSite(t, res.Unresolved, "data.yaml", 1, 8, snib.ID{})
 	})
 }
+
+func TestFamilyRuleRenameRejectedAndBarePreserved(t *testing.T) {
+	t.Parallel()
+
+	src := `package kinds
+
+type Kind string
+
+const (
+	Alpha Kind = "alpha"
+)
+
+var handlers = map[Kind]int{
+	Alpha: 1,
+}
+`
+	c := Fixture(t, snib.Layout{}, "", map[string]string{"kinds/kinds.go": src})
+	defer c.Close()
+
+	selected := Rule(t, collections, "exact-coverage")
+
+	// Control: Bare preserves family/boundName and evaluates cleanly.
+	bare := Bare(selected)
+	Expect(t, snib.Evaluate(c, bare), Passes, 0)
+
+	// Renaming a Family.Rule-selected invariant before Evaluate must fail with Err != nil.
+	renamed := selected
+	renamed.Name = "unique"
+	res := snib.Evaluate(c, renamed)
+	Expect(t, res, Fails, 0)
+	if res.Err == nil {
+		t.Fatalf("expected non-nil Err for renamed family rule")
+	}
+}
