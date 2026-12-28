@@ -114,6 +114,8 @@ type GoCorpus struct {
 	Module       string
 	ModuleDir    string
 	layout       Layout
+	baseEnv      []string
+	baseFlags    []string
 	fixture      bool
 	files        []*GoFile
 	byRel        map[string]*GoFile
@@ -150,12 +152,13 @@ type Declaration struct {
 func (c *Corpus) Go() *GoCorpus {
 	c.goOnce.Do(func() {
 		c.parses.Add(1)
-		layout, err := c.goLayout()
+		fixEnv, err := c.fixtureEnv()
 		if err != nil {
 			c.goErr = err
 			return
 		}
-		c.goSrc, c.goErr = parseGo(c.ModuleDir(), layout, c.fixture)
+		rc := c.layout.resolvedContexts()[0]
+		c.goSrc, c.goErr = parseGo(c.ModuleDir(), c.layout, rc.goEnv(fixEnv), rc.goListFlags(), c.fixture)
 	})
 	if c.goErr != nil {
 		panic(abort{fmt.Errorf("load Go corpus: %w", c.goErr)})
@@ -163,7 +166,7 @@ func (c *Corpus) Go() *GoCorpus {
 	return c.goSrc
 }
 
-func parseGo(moduleDir string, layout Layout, fixture bool) (*GoCorpus, error) {
+func parseGo(moduleDir string, layout Layout, baseEnv, baseFlags []string, fixture bool) (*GoCorpus, error) {
 	roots := layout.goRoots()
 	moduleDir, err := filepath.EvalSymlinks(moduleDir)
 	if err != nil {
@@ -225,6 +228,8 @@ func parseGo(moduleDir string, layout Layout, fixture bool) (*GoCorpus, error) {
 		Module:       module,
 		ModuleDir:    moduleDir,
 		layout:       layout,
+		baseEnv:      baseEnv,
+		baseFlags:    baseFlags,
 		fixture:      fixture,
 		files:        make([]*GoFile, len(paths)),
 		byRel:        make(map[string]*GoFile, len(paths)),
@@ -928,7 +933,7 @@ func (g *GoCorpus) loadExternalPkgNames() (map[string]string, error) {
 	if len(need) == 0 {
 		return names, nil
 	}
-	listed, err := goListNames(g.ModuleDir, g.layout.GoEnv, sortedKeys(need))
+	listed, err := goListNames(g.ModuleDir, g.baseEnv, g.baseFlags, sortedKeys(need))
 	if err != nil {
 		return nil, err
 	}

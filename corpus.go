@@ -14,6 +14,21 @@ import (
 	"sync/atomic"
 )
 
+// BuildContext describes one Go build environment for listing and type-checking.
+type BuildContext struct {
+	GOOS   string
+	GOARCH string
+	Tags   []string
+	Cgo    bool
+}
+
+// UnexaminedFile records a non-test Go file that no build context compiles,
+// with the reason it is intentionally unexamined.
+type UnexaminedFile struct {
+	File   string
+	Reason string
+}
+
 // Layout describes how a repository arranges its Go module and source roots.
 type Layout struct {
 	// ModuleSubdir is the module directory relative to the repository root.
@@ -32,8 +47,66 @@ type Layout struct {
 	// placeholder Go file by snibtest.Fixture when the fixture is non-empty and
 	// does not already supply files there.
 	FixturePlaceholders []string
-	// GoEnv holds extra environment variables passed to `go list`.
-	GoEnv []string
+	// Contexts lists the Go build contexts evaluated by the corpus.
+	// Empty defaults to one context matching the host's `go env`.
+	// An explicit context has cgo disabled unless Cgo is true.
+	Contexts []BuildContext
+	// Unexamined accepts non-test Go files that no build context compiles.
+	// Each entry needs a module-relative path and a nonblank reason.
+	// An entry for a file that some context compiles is a stale_exemption.
+	Unexamined []UnexaminedFile
+}
+
+type resolvedContext struct {
+	ctx      BuildContext
+	explicit bool
+}
+
+func (rc resolvedContext) goEnv(fixtureEnv []string) []string {
+	var env []string
+	if rc.explicit {
+		if rc.ctx.GOOS != "" {
+			env = append(env, "GOOS="+rc.ctx.GOOS)
+		}
+		if rc.ctx.GOARCH != "" {
+			env = append(env, "GOARCH="+rc.ctx.GOARCH)
+		}
+		if rc.ctx.Cgo {
+			env = append(env, "CGO_ENABLED=1")
+		} else {
+			env = append(env, "CGO_ENABLED=0")
+		}
+	}
+	env = append(env, fixtureEnv...)
+	return env
+}
+
+func (rc resolvedContext) goListFlags() []string {
+	if !rc.explicit || len(rc.ctx.Tags) == 0 {
+		return nil
+	}
+	var tags []string
+	for _, t := range rc.ctx.Tags {
+		t = strings.TrimSpace(t)
+		if t != "" {
+			tags = append(tags, t)
+		}
+	}
+	if len(tags) == 0 {
+		return nil
+	}
+	return []string{"-tags=" + strings.Join(tags, ",")}
+}
+
+func (l Layout) resolvedContexts() []resolvedContext {
+	if len(l.Contexts) == 0 {
+		return []resolvedContext{{explicit: false}}
+	}
+	out := make([]resolvedContext, len(l.Contexts))
+	for i, bc := range l.Contexts {
+		out[i] = resolvedContext{ctx: bc, explicit: true}
+	}
+	return out
 }
 
 func (l Layout) moduleDir(root string) string {
@@ -99,7 +172,8 @@ type Corpus struct {
 	goOnce         sync.Once
 	goSrc          *GoCorpus
 	goErr          error
-	typed          onceValue[*Program]
+	progMu         sync.Mutex
+	progSlots      []*onceValue[*Program]
 	texts          sync.Map // repo-relative path -> *onceValue[[]byte]
 	trees          sync.Map // cache key -> *onceValue[[]TreeFile]
 	parts          sync.Map // part name -> *onceValue[any]
@@ -135,30 +209,39 @@ func Load(root string, layout Layout) *Corpus {
 	return &Corpus{root: root, layout: layout}
 }
 
-// LoadFixture resolves a fixture offline. Its settings take precedence over
-// Layout.GoEnv, including any proxy or private module configuration.
+// LoadFixture resolves a fixture offline, overriding any proxy or private
+// module configuration in the environment.
 func LoadFixture(root string, layout Layout) *Corpus {
 	c := Load(root, layout)
 	c.fixture = true
 	return c
 }
 
-func (c *Corpus) goLayout() (Layout, error) {
-	layout := c.layout
+func (c *Corpus) fixtureEnv() ([]string, error) {
 	if !c.fixture {
-		return layout, nil
+		return nil, nil
 	}
 	dir, err := c.scratchDir()
 	if err != nil {
-		return Layout{}, err
+		return nil, err
 	}
 	// Isolate the cache too. Go can resolve cached dependencies offline.
 	// GONOPROXY can bypass GOPROXY even when the proxy is off.
-	layout.GoEnv = append(append([]string(nil), layout.GoEnv...),
+	return []string{
 		"GOFLAGS=-mod=mod", "GOWORK=off", "GOTOOLCHAIN=local",
 		"GOPROXY=off", "GONOPROXY=none", "GOSUMDB=off",
-		"GOMODCACHE="+filepath.Join(dir, "modcache"))
-	return layout, nil
+		"GOMODCACHE=" + filepath.Join(dir, "modcache"),
+	}, nil
+}
+
+// Unexamined returns a copy of the unexamined-file entries declared in the layout.
+func (c *Corpus) Unexamined() []UnexaminedFile {
+	if len(c.layout.Unexamined) == 0 {
+		return nil
+	}
+	out := make([]UnexaminedFile, len(c.layout.Unexamined))
+	copy(out, c.layout.Unexamined)
+	return out
 }
 
 // FindRoot walks upward from the current working directory until it finds a

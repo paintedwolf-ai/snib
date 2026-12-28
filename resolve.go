@@ -773,6 +773,20 @@ func (p *Program) resolveCall(f *GoFile, call *ast.CallExpr) Resolution {
 	return Resolution{kind: unresolved, reason: ReasonMissingTypeInfo, pos: keyPos}
 }
 
+// ResolveCallIn resolves the callee of call within a specific typed package
+// (such as one from Corpus.Programs) and records any unresolved resolution on r.
+func (r *Run) ResolveCallIn(tp *TypedPackage, call *ast.CallExpr) Resolution {
+	res := tp.resolveCall(call)
+	r.recordUnresolved(res)
+	return res
+}
+
+// RecordUnresolvedIn records an unresolved finding on r for a syntax span in tp
+// whose type information is missing or invalid (for example due to cgo errors).
+func (r *Run) RecordUnresolvedIn(tp *TypedPackage, pos, start, end token.Pos) {
+	r.recordUnresolved(tp.unresolvedFor(pos, start, end))
+}
+
 // ResolveIdent resolves an identifier use in f and records any unresolved
 // Resolution on r.
 func (r *Run) ResolveIdent(f *GoFile, id *ast.Ident) Resolution {

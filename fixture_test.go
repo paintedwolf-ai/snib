@@ -34,7 +34,7 @@ func TestFixtureDependencies(t *testing.T) {
 			layout := rootLayout
 			layout.GoRoots = []string{"a"}
 			layout.SourceRoots = layout.GoRoots
-			layout.GoEnv = []string{"GOMODCACHE=" + t.TempDir()}
+			t.Setenv("GOMODCACHE", t.TempDir())
 			var requests atomic.Int64
 			if tc.proxy {
 				server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -42,7 +42,7 @@ func TestFixtureDependencies(t *testing.T) {
 					http.NotFound(w, r)
 				}))
 				defer server.Close()
-				layout.GoEnv = append(layout.GoEnv, "GOPROXY="+server.URL)
+				t.Setenv("GOPROXY", server.URL)
 			}
 			mod := "module example.com/fixture\n\ngo 1.23.0\n"
 			files := map[string]string{"a/a.go": "package a\n", tc.file: tc.source}

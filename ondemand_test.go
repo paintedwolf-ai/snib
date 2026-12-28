@@ -338,7 +338,6 @@ func TestSecond(t *testing.T) {
 `,
 		}
 		offlineLayout := syntacticRootLayout
-		offlineLayout.GoEnv = append(append([]string(nil), syntacticRootLayout.GoEnv...), "GOPROXY=off")
 		corpus := syntacticFixture(t, offlineLayout, files)
 		defer corpus.Close()
 
@@ -411,7 +410,6 @@ func excluded() { os.Exit(1) }
 `,
 		}
 		offlineLayout := syntacticRootLayout
-		offlineLayout.GoEnv = append(append([]string(nil), syntacticRootLayout.GoEnv...), "GOPROXY=off")
 		corpus := syntacticFixture(t, offlineLayout, files)
 		defer corpus.Close()
 
@@ -455,7 +453,6 @@ func TestBroken(t *testing.T) {
 `,
 		}
 		offlineLayout := syntacticRootLayout
-		offlineLayout.GoEnv = append(append([]string(nil), syntacticRootLayout.GoEnv...), "GOPROXY=off")
 		corpus := syntacticFixture(t, offlineLayout, files)
 		defer corpus.Close()
 
@@ -669,7 +666,6 @@ func TestCgoErr(t *testing.T) {
 `,
 		}
 		offlineLayout := syntacticRootLayout
-		offlineLayout.GoEnv = append(append([]string(nil), syntacticRootLayout.GoEnv...), "GOPROXY=off")
 		corpus := syntacticFixture(t, offlineLayout, files)
 		defer corpus.Close()
 
@@ -738,7 +734,6 @@ func TestBrokenImport(t *testing.T) {
 `,
 		}
 		offlineLayout := syntacticRootLayout
-		offlineLayout.GoEnv = append(append([]string(nil), syntacticRootLayout.GoEnv...), "GOPROXY=off")
 		corpus := syntacticFixture(t, offlineLayout, files)
 		defer corpus.Close()
 
@@ -836,7 +831,6 @@ func Run() int { return config.Value() }
 	t.Run("test importing excluded main-module helper shares source-typed production types", func(t *testing.T) {
 		defaultLayout := Layout{
 			SourceRoots: []string{"."},
-			GoEnv:       []string{"GOPROXY=off"},
 		}
 		files := map[string]string{
 			"internal/b/b.go": "package b\n\ntype T struct{}\n\nfunc Use(T) {}\n",
@@ -938,7 +932,6 @@ func TestUseHelperToo(t *testing.T) {
 	t.Run("external test with in-package test and rebuilt excluded helper resolves", func(t *testing.T) {
 		defaultLayout := Layout{
 			SourceRoots: []string{"."},
-			GoEnv:       []string{"GOPROXY=off"},
 		}
 		files := map[string]string{
 			"internal/b/b.go": "package b\n\ntype T struct{}\n\nfunc Use(T) {}\n",
@@ -1009,7 +1002,6 @@ func Mk() b.T { return b.T{} }
 		internalOnly := Layout{
 			GoRoots:     []string{"internal"},
 			SourceRoots: []string{"internal"},
-			GoEnv:       []string{"GOPROXY=off"},
 		}
 		files := map[string]string{
 			"tools/x/x.go":    "package x\n\nfunc Run() {}\n",
@@ -1081,7 +1073,6 @@ func TestCallsOS(t *testing.T) {
 		layout := Layout{
 			GoRoots:     []string{"internal"},
 			SourceRoots: []string{"internal"},
-			GoEnv:       []string{"GOPROXY=off"},
 		}
 		files := map[string]string{
 			"internal/b/b.go": "package b\n\ntype T struct{}\n\nfunc Use(T) {}\n",

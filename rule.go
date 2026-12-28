@@ -171,6 +171,8 @@ type Result struct {
 	MissingAnchors     []Finding
 	StaleExemptions    []ID
 	ConsumedExemptions []ID
+	// Unexamined lists non-test Go files in scope that no build context compiled.
+	Unexamined []string
 	// Err is a load failure, usage error, or empty selection; it ends the check.
 	Err error
 }
@@ -256,6 +258,7 @@ func (r Result) String() string {
 	findings("unresolved references", r.Unresolved)
 	findings("anchors not found", r.MissingAnchors)
 	section("exemptions that match nothing", stale)
+	section("unexamined files", r.Unexamined)
 	return b.String()
 }
 
@@ -276,6 +279,8 @@ type Run struct {
 	partName       string
 	inPart         bool
 	exempt         map[ID]bool
+	extraStale     map[ID]bool
+	unexamined     map[string]bool
 	builtinCalls   map[string]bool
 	customCalls    map[string]bool
 	violations     []Finding
@@ -366,6 +371,13 @@ func Evaluate(c *Corpus, rule Invariant) (res Result) {
 	}
 	defer func() {
 		res.TargetFailures = run.targetFailures
+		if len(run.unexamined) > 0 {
+			res.Unexamined = make([]string, 0, len(run.unexamined))
+			for f := range run.unexamined {
+				res.Unexamined = append(res.Unexamined, f)
+			}
+			sort.Strings(res.Unexamined)
+		}
 		if p := recover(); p != nil {
 			failure, ok := p.(abort)
 			if !ok {
@@ -381,10 +393,18 @@ func Evaluate(c *Corpus, rule Invariant) (res Result) {
 	sortFindings(res.Violations)
 	res.Unresolved = run.unresolved
 	sortFindings(res.Unresolved)
+	seenStale := map[ID]bool{}
 	for id, used := range run.exempt {
 		if used {
 			res.ConsumedExemptions = append(res.ConsumedExemptions, id)
 		} else {
+			seenStale[id] = true
+			res.StaleExemptions = append(res.StaleExemptions, id)
+		}
+	}
+	for id := range run.extraStale {
+		if !seenStale[id] {
+			seenStale[id] = true
 			res.StaleExemptions = append(res.StaleExemptions, id)
 		}
 	}
@@ -465,6 +485,64 @@ func (r *Run) useCustomCall(callID string) {
 		r.customCalls = map[string]bool{}
 	}
 	r.customCalls[callID] = true
+}
+
+// BeginCheck registers a built-in check call ID for this rule.
+// Call IDs must match ^[a-z][a-z0-9_]*$ and be unique within the rule.
+func (r *Run) BeginCheck(callID string) {
+	r.registerBuiltinCall(callID)
+}
+
+// ReportCheckAt records a built-in check violation at a Go source position
+// unless id is exempt. The call ID must have been registered with BeginCheck.
+func (r *Run) ReportCheckAt(pos token.Pos, id ID, format string, args ...any) {
+	if r.inPart {
+		r.Fatalf("RunPart %q cannot report a violation. Report from the rule instead", r.partName)
+	}
+	r.validateID(id, true)
+	if !r.builtinCalls[id.Call] {
+		r.Fatalf("built-in call ID %q was not registered with BeginCheck", id.Call)
+	}
+	if !pos.IsValid() || r.Corpus == nil {
+		r.Fatalf("ReportCheckAt requires a Go position")
+	}
+	file, line, col := r.Go().fileLineCol(pos)
+	if file == "" || line <= 0 {
+		r.Fatalf("ReportCheckAt position is outside the corpus")
+	}
+	r.reportViolation(id, InputSite{File: file, Line: line, Column: col, Key: id.Key}, pos, nil, format, args...)
+}
+
+// RecordTargetFailure records an invalid target failure on this run.
+func (r *Run) RecordTargetFailure(f TargetFailure) {
+	r.recordTarget(f)
+}
+
+// RecordStaleExemption records an unused owner or stale unexamined-file entry.
+func (r *Run) RecordStaleExemption(id ID) {
+	if r.inPart {
+		r.Fatalf("RunPart %q cannot record stale exemptions", r.partName)
+	}
+	if r.extraStale == nil {
+		r.extraStale = map[ID]bool{}
+	}
+	r.extraStale[id] = true
+}
+
+// RecordUnexamined records module-relative paths of non-test Go files in scope
+// that no build context compiled.
+func (r *Run) RecordUnexamined(files ...string) {
+	if len(files) == 0 {
+		return
+	}
+	if r.unexamined == nil {
+		r.unexamined = map[string]bool{}
+	}
+	for _, f := range files {
+		if f != "" {
+			r.unexamined[cleanRel(f)] = true
+		}
+	}
 }
 
 func (r *Run) validateInputSite(site InputSite) {
