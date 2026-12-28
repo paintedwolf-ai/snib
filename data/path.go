@@ -39,7 +39,7 @@ func isValidPathName(s string) bool {
 	return true
 }
 
-func parseSegment(raw string, strictName bool) (pathSeg, error) {
+func parseSegment(raw string) (pathSeg, error) {
 	if raw == "" {
 		return pathSeg{}, fmt.Errorf("empty path segment")
 	}
@@ -66,8 +66,8 @@ func parseSegment(raw string, strictName bool) (pathSeg, error) {
 	if s == "" {
 		return pathSeg{}, fmt.Errorf("invalid path segment %q", raw)
 	}
-	if strictName && !isValidPathName(s) {
-		return pathSeg{}, fmt.Errorf("invalid path segment %q: use ValuesAt/KeysAt for keys outside [A-Za-z0-9_-]", raw)
+	if !isValidPathName(s) {
+		return pathSeg{}, fmt.Errorf("invalid path segment %q: use ValuesAt/KeysAt for literal keys outside [A-Za-z0-9_-]", raw)
 	}
 	return pathSeg{
 		kind:      segField,
@@ -84,7 +84,7 @@ func parsePathString(p string) ([]pathSeg, error) {
 	parts := strings.Split(p, ".")
 	out := make([]pathSeg, 0, len(parts))
 	for _, part := range parts {
-		seg, err := parseSegment(part, true)
+		seg, err := parseSegment(part)
 		if err != nil {
 			return nil, fmt.Errorf("invalid data path %q: %w", p, err)
 		}
@@ -99,11 +99,13 @@ func parsePathSegments(segments []string) ([]pathSeg, error) {
 	}
 	out := make([]pathSeg, 0, len(segments))
 	for _, raw := range segments {
-		seg, err := parseSegment(raw, false)
-		if err != nil {
-			return nil, fmt.Errorf("invalid data path segment %q: %w", raw, err)
+		if raw == "" {
+			return nil, fmt.Errorf("invalid data path segment %q: empty path segment", raw)
 		}
-		out = append(out, seg)
+		out = append(out, pathSeg{
+			kind: segField,
+			name: raw,
+		})
 	}
 	return out, nil
 }

@@ -1,0 +1,34 @@
+{
+  "name": "path-segments-literal-dot",
+  "claim": "Segment list treats 'a.b' as a literal mapping key without operator parsing.",
+  "anchors": [
+    "data.json"
+  ],
+  "check": {
+    "kind": "exact_coverage",
+    "call": "literal_key",
+    "sides": [
+      {
+        "name": "actual",
+        "query": {
+          "kind": "data_values",
+          "file": "data.json",
+          "segments": [
+            "a.b"
+          ]
+        }
+      },
+      {
+        "name": "expected",
+        "items": [
+          {
+            "key": "literal_dot",
+            "file": "expected.txt",
+            "line": 1,
+            "column": 1
+          }
+        ]
+      }
+    ]
+  }
+}

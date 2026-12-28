@@ -1,0 +1,14 @@
+{
+  "findings": [
+    {
+      "kind": "error",
+      "rule": "json-unescaped-tab",
+      "call": "",
+      "finding": "",
+      "key": "",
+      "file": "data.json",
+      "line": 1,
+      "column": 6
+    }
+  ]
+}

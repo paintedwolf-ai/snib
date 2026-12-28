@@ -167,7 +167,6 @@ func (c *Corpus) Go() *GoCorpus {
 }
 
 func parseGo(moduleDir string, layout Layout, baseEnv, baseFlags []string, fixture bool) (*GoCorpus, error) {
-	roots := layout.goRoots()
 	moduleDir, err := filepath.EvalSymlinks(moduleDir)
 	if err != nil {
 		return nil, err
@@ -180,16 +179,16 @@ func parseGo(moduleDir string, layout Layout, baseEnv, baseFlags []string, fixtu
 	if module == "" {
 		return nil, errors.New("go.mod declares no module")
 	}
+	roots, err := resolveGoRoots(moduleDir, layout.goRoots())
+	if err != nil {
+		return nil, err
+	}
 	seen := map[string]bool{}
 	var paths []string
-	for _, root := range roots {
-		norm := cleanRel(root)
+	for _, norm := range roots {
 		dir := moduleDir
-		if norm != "" && norm != "." {
+		if norm != "." {
 			dir = filepath.Join(moduleDir, filepath.FromSlash(norm))
-		}
-		if _, err := os.Stat(dir); errors.Is(err, os.ErrNotExist) {
-			continue
 		}
 		err := filepath.WalkDir(dir, func(p string, entry os.DirEntry, err error) error {
 			if err != nil {

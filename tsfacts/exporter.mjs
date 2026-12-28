@@ -10,11 +10,12 @@ import path2 from "node:path";
 
 // src/utf8.ts
 import path from "node:path";
-function offsetToSite(sourceFile, corpusRelFile, offset) {
+function offsetToSite(sourceFile, corpusRelFile, offset, hasUtf8Bom = false) {
   const { line } = sourceFile.getLineAndCharacterOfPosition(offset);
   const lineStart = sourceFile.getPositionOfLineAndCharacter(line, 0);
   const prefix = sourceFile.text.slice(lineStart, offset);
-  const byteColumn = Buffer.byteLength(prefix, "utf8") + 1;
+  const bomOffset = hasUtf8Bom && line === 0 && sourceFile.text.charCodeAt(0) !== 65279 ? 3 : 0;
+  const byteColumn = Buffer.byteLength(prefix, "utf8") + bomOffset + 1;
   return {
     file: corpusRelFile,
     line: line + 1,
@@ -48,40 +49,81 @@ function normalizeCorpusRel(rel) {
 }
 
 // src/ts-evidence.ts
+var ts;
 function fail(kind, site, message) {
   return { ok: false, failure: { kind, site, message } };
 }
 function fileSite(file) {
   return { file, line: 0, column: 0 };
 }
-function unwrapExpression(tsLib, expr) {
+function isConstAssertion(expr) {
+  return ts.isTypeReferenceNode(expr.type) && ts.isIdentifier(expr.type.typeName) && expr.type.typeName.text === "const" && (!expr.type.typeArguments || expr.type.typeArguments.length === 0);
+}
+function unwrapExpression(expr) {
   let cur = expr;
   for (; ; ) {
-    if (tsLib.isParenthesizedExpression(cur)) {
+    if (ts.isParenthesizedExpression(cur)) {
       cur = cur.expression;
-    } else if (tsLib.isAsExpression(cur)) {
+    } else if (ts.isAsExpression(cur) && isConstAssertion(cur)) {
       cur = cur.expression;
-    } else if (tsLib.isSatisfiesExpression(cur)) {
+    } else if (ts.isSatisfiesExpression(cur)) {
       cur = cur.expression;
     } else {
       return cur;
     }
   }
 }
-function extractLiteralUnionNodes(tsLib, typeNode) {
-  if (tsLib.isParenthesizedTypeNode(typeNode)) {
-    return extractLiteralUnionNodes(tsLib, typeNode.type);
+function unwrapTypeNode(typeNode) {
+  let cur = typeNode;
+  while (ts.isParenthesizedTypeNode(cur)) {
+    cur = cur.type;
   }
-  if (tsLib.isLiteralTypeNode(typeNode)) {
-    if (tsLib.isStringLiteral(typeNode.literal) || tsLib.isNoSubstitutionTemplateLiteral(typeNode.literal)) {
+  return cur;
+}
+function isDirectAnyOperand(node) {
+  let child = node;
+  let parent = node.parent;
+  while (parent && ts.isParenthesizedTypeNode(parent)) {
+    child = parent;
+    parent = parent.parent;
+  }
+  if (!parent) return true;
+  if (ts.isTypeAliasDeclaration(parent) && parent.type === child) {
+    return true;
+  }
+  if (ts.isUnionTypeNode(parent) || ts.isIntersectionTypeNode(parent)) {
+    return true;
+  }
+  if (ts.isTypeReferenceNode(parent) && parent.typeArguments?.includes(child)) {
+    return true;
+  }
+  if (ts.isConditionalTypeNode(parent) && (parent.checkType === child || parent.extendsType === child || parent.trueType === child || parent.falseType === child)) {
+    return true;
+  }
+  if (ts.isIndexedAccessTypeNode(parent)) {
+    return true;
+  }
+  return false;
+}
+function isPrototypeSetterProperty(prop) {
+  if (!ts.isPropertyAssignment(prop)) return false;
+  const { name } = prop;
+  return (ts.isIdentifier(name) || ts.isStringLiteral(name)) && name.text === "__proto__";
+}
+function extractLiteralUnionNodes(typeNode) {
+  if (ts.isParenthesizedTypeNode(typeNode)) {
+    return extractLiteralUnionNodes(typeNode.type);
+  }
+  if (ts.isLiteralTypeNode(typeNode)) {
+    if (ts.isStringLiteral(typeNode.literal) || ts.isNoSubstitutionTemplateLiteral(typeNode.literal)) {
       return [typeNode.literal];
     }
     return null;
   }
-  if (tsLib.isUnionTypeNode(typeNode)) {
+  if (ts.isUnionTypeNode(typeNode)) {
     const out = [];
     for (const member of typeNode.types) {
-      const sub = extractLiteralUnionNodes(tsLib, member);
+      const sub = extractLiteralUnionNodes(member);
       if (sub === null) return null;
       out.push(...sub);
     }
@@ -89,18 +131,18 @@ function extractLiteralUnionNodes(tsLib, typeNode) {
   }
   return null;
 }
-function resolvePropertyName(tsLib, checker, name) {
-  if (tsLib.isIdentifier(name) || tsLib.isStringLiteral(name) || tsLib.isNoSubstitutionTemplateLiteral(name)) {
+function resolvePropertyName(checker, name) {
+  if (ts.isIdentifier(name) || ts.isStringLiteral(name) || ts.isNoSubstitutionTemplateLiteral(name)) {
     return { ok: true, key: name.text };
   }
-  if (tsLib.isComputedPropertyName(name)) {
-    const type = checker.getTypeAtLocation(name.expression);
-    if (type.isStringLiteral()) {
-      return { ok: true, key: type.value };
+  if (ts.isComputedPropertyName(name)) {
+    const res = resolveSingleStringLiteral(checker, name.expression);
+    if (res.ok) {
+      return { ok: true, key: res.value };
     }
     return {
       ok: false,
-      reason: `computed property name does not reduce to a single string literal (got ${checker.typeToString(type)})`
+      reason: `computed property name: ${res.reason}`
     };
   }
   return {
@@ -109,7 +151,17 @@ function resolvePropertyName(tsLib, checker, name) {
   };
 }
 function resolveSingleStringLiteral(checker, expr) {
-  const type = checker.getTypeAtLocation(expr);
+  const unwrapped = unwrapExpression(expr);
+  if (ts.isAsExpression(unwrapped) || ts.isTypeAssertionExpression(unwrapped)) {
+    return {
+      ok: false,
+      reason: `type assertion is not supported as string literal evidence (use "as const" or "satisfies")`
+    };
+  }
+  if (ts.isStringLiteral(unwrapped) || ts.isNoSubstitutionTemplateLiteral(unwrapped)) {
+    return { ok: true, value: unwrapped.text };
+  }
+  const type = checker.getTypeAtLocation(unwrapped);
   if (type.isStringLiteral()) {
     return { ok: true, value: type.value };
   }
@@ -123,35 +175,68 @@ var TsProject = class {
   compilerVersion;
   program;
   checker;
-  tsLib;
   sourceByNormalizedPath = /* @__PURE__ */ new Map();
+  utf8MetaByPath = /* @__PURE__ */ new Map();
   constructor(root, tsconfigRel, tsLib) {
-    this.tsLib = tsLib;
+    ts = tsLib;
     this.root = path2.resolve(root);
-    this.compilerVersion = tsLib.version;
+    this.compilerVersion = ts.version;
     const configPath = path2.resolve(this.root, tsconfigRel);
     if (!fs.existsSync(configPath)) {
       throw new Error(`tsconfig not found: ${tsconfigRel}`);
     }
-    const configFile = tsLib.readConfigFile(configPath, tsLib.sys.readFile);
+    const configFile = ts.readConfigFile(configPath, ts.sys.readFile);
     if (configFile.error) {
-      const msg = tsLib.flattenDiagnosticMessageText(configFile.error.messageText, "\n");
+      const msg = ts.flattenDiagnosticMessageText(configFile.error.messageText, "\n");
       throw new Error(`failed to read tsconfig ${tsconfigRel}: ${msg}`);
     }
-    const parsed = tsLib.parseJsonConfigFileContent(
+    const parsed = ts.parseJsonConfigFileContent(
       configFile.config,
-      tsLib.sys,
+      ts.sys,
       path2.dirname(configPath),
       void 0,
       configPath
     );
     if (parsed.errors.length > 0) {
-      const msg = parsed.errors.map((d) => tsLib.flattenDiagnosticMessageText(d.messageText, "\n")).join("; ");
+      const msg = parsed.errors.map((d) => ts.flattenDiagnosticMessageText(d.messageText, "\n")).join("; ");
       throw new Error(`failed to parse tsconfig ${tsconfigRel}: ${msg}`);
     }
-    this.program = tsLib.createProgram({
+    const recordUtf8Meta = (fileName, meta) => {
+      const resolved = path2.resolve(fileName);
+      this.utf8MetaByPath.set(resolved, meta);
+      try {
+        const real = fs.realpathSync(resolved);
+        if (real !== resolved) {
+          this.utf8MetaByPath.set(real, meta);
+        }
+      } catch {
+      }
+    };
+    const host = ts.createCompilerHost(parsed.options, true);
+    const origReadFile = host.readFile.bind(host);
+    host.readFile = (fileName) => {
+      let raw;
+      try {
+        raw = fs.readFileSync(fileName);
+      } catch {
+        return origReadFile(fileName);
+      }
+      const hasBom = raw.length >= 3 && raw[0] === 239 && raw[1] === 187 && raw[2] === 191;
+      let text;
+      let invalidUtf8 = false;
+      try {
+        text = new TextDecoder("utf-8", { fatal: true }).decode(raw);
+      } catch {
+        invalidUtf8 = true;
+        text = new TextDecoder("utf-8", { fatal: false }).decode(raw);
+      }
+      recordUtf8Meta(fileName, { invalidUtf8, hasBom });
+      return text;
+    };
+    this.program = ts.createProgram({
       rootNames: parsed.fileNames,
-      options: parsed.options
+      options: parsed.options,
+      host
     });
     this.checker = this.program.getTypeChecker();
     for (const sf of this.program.getSourceFiles()) {
@@ -187,6 +272,74 @@ var TsProject = class {
       return void 0;
     }
   }
+  getUtf8Meta(sourceFile) {
+    const resolved = path2.resolve(sourceFile.fileName);
+    const direct = this.utf8MetaByPath.get(resolved);
+    if (direct) return direct;
+    try {
+      const real = fs.realpathSync(resolved);
+      const byReal = this.utf8MetaByPath.get(real);
+      if (byReal) return byReal;
+    } catch {
+    }
+    return { invalidUtf8: false, hasBom: false };
+  }
+  displaySourcePath(sourceFile) {
+    const rel = path2.relative(this.root, path2.resolve(sourceFile.fileName));
+    return rel.split(path2.sep).join("/");
+  }
+  resolveTargetSymbol(sym) {
+    if (!sym) return void 0;
+    if ((sym.flags & ts.SymbolFlags.Alias) !== 0) {
+      const aliased = this.checker.getAliasedSymbol(sym);
+      if (!aliased || !aliased.declarations || aliased.declarations.length === 0) {
+        return void 0;
+      }
+      return aliased;
+    }
+    return sym;
+  }
+  checkSymbolContributingUtf8(sym, site, visitedDecls) {
+    if (!sym.declarations) return null;
+    for (const decl of sym.declarations) {
+      const declSf = decl.getSourceFile();
+      if (this.getUtf8Meta(declSf).invalidUtf8) {
+        return {
+          kind: "unresolved",
+          site,
+          message: `contributing source file "${this.displaySourcePath(declSf)}" contains invalid UTF-8 bytes`
+        };
+      }
+      if (!visitedDecls.has(decl)) {
+        visitedDecls.add(decl);
+        if (ts.isVariableDeclaration(decl) && decl.initializer) {
+          const sub = this.findInvalidUtf8InExpression(decl.initializer, site, visitedDecls);
+          if (sub) return sub;
+        }
+      }
+    }
+    return null;
+  }
+  findInvalidUtf8InExpression(expr, site, visitedDecls = /* @__PURE__ */ new Set()) {
+    let failure = null;
+    const visit = (node) => {
+      if (failure) return;
+      if (ts.isIdentifier(node) || ts.isPropertyAccessExpression(node)) {
+        const rawSym = ts.isIdentifier(node) && node.parent && ts.isShorthandPropertyAssignment(node.parent) && node.parent.name === node ? this.checker.getShorthandAssignmentValueSymbol(node.parent) : this.checker.getSymbolAtLocation(node);
+        const resolved = this.resolveTargetSymbol(rawSym);
+        if (resolved) {
+          const sub = this.checkSymbolContributingUtf8(resolved, site, visitedDecls);
+          if (sub) {
+            failure = sub;
+            return;
+          }
+        }
+      }
+      ts.forEachChild(node, visit);
+    };
+    visit(expr);
+    return failure;
+  }
   loadSourceFile(file) {
     const normFile = normalizeCorpusRel(file);
     if (normFile === null) {
@@ -221,11 +374,22 @@ var TsProject = class {
         }
       };
     }
+    const utf8Meta = this.getUtf8Meta(sourceFile);
+    if (utf8Meta.invalidUtf8) {
+      return {
+        ok: false,
+        failure: {
+          kind: "unresolved",
+          site: fileSite(normFile),
+          message: `file "${normFile}" contains invalid UTF-8 bytes`
+        }
+      };
+    }
     const syntaxDiags = this.program.getSyntacticDiagnostics(sourceFile);
     if (syntaxDiags.length > 0) {
       const first = syntaxDiags[0];
-      const site = offsetToSite(sourceFile, normFile, first.start);
-      const msg = this.tsLib.flattenDiagnosticMessageText(first.messageText, " ");
+      const site = offsetToSite(sourceFile, normFile, first.start, utf8Meta.hasBom);
+      const msg = ts.flattenDiagnosticMessageText(first.messageText, " ");
       return {
         ok: false,
         failure: {
@@ -235,19 +399,18 @@ var TsProject = class {
         }
       };
     }
-    return { ok: true, normFile, sourceFile };
+    return { ok: true, normFile, sourceFile, hasUtf8Bom: utf8Meta.hasBom };
   }
-  findTopLevelConstDecl(sourceFile, normFile, symbol) {
-    const tsLib = this.tsLib;
+  findTopLevelConstDecl(sourceFile, normFile, symbol, hasUtf8Bom) {
     const matches = [];
     for (const stmt of sourceFile.statements) {
-      if (tsLib.isVariableStatement(stmt)) {
+      if (ts.isVariableStatement(stmt)) {
         for (const decl of stmt.declarationList.declarations) {
-          if (tsLib.isIdentifier(decl.name) && decl.name.text === symbol) {
+          if (ts.isIdentifier(decl.name) && decl.name.text === symbol) {
             matches.push({ kind: "var", stmt, decl, nameNode: decl.name });
           }
         }
-      } else if ((tsLib.isFunctionDeclaration(stmt) || tsLib.isClassDeclaration(stmt) || tsLib.isEnumDeclaration(stmt)) && stmt.name && stmt.name.text === symbol) {
+      } else if ((ts.isFunctionDeclaration(stmt) || ts.isClassDeclaration(stmt) || ts.isEnumDeclaration(stmt)) && stmt.name && stmt.name.text === symbol) {
         matches.push({ kind: "other", nameNode: stmt.name });
       }
     }
@@ -267,7 +430,7 @@ var TsProject = class {
         ok: false,
         failure: {
           kind: "unresolved",
-          site: offsetToSite(sourceFile, normFile, second.nameNode.getStart(sourceFile)),
+          site: offsetToSite(sourceFile, normFile, second.nameNode.getStart(sourceFile), hasUtf8Bom),
           message: `ambiguous duplicate top-level declaration "${symbol}" in "${normFile}"`
         }
       };
@@ -278,18 +441,18 @@ var TsProject = class {
         ok: false,
         failure: {
           kind: "unresolved",
-          site: offsetToSite(sourceFile, normFile, only.nameNode.getStart(sourceFile)),
+          site: offsetToSite(sourceFile, normFile, only.nameNode.getStart(sourceFile), hasUtf8Bom),
           message: `"${symbol}" is not a const variable declaration`
         }
       };
     }
-    const isConst = (only.stmt.declarationList.flags & tsLib.NodeFlags.Const) !== 0;
+    const isConst = (only.stmt.declarationList.flags & ts.NodeFlags.Const) !== 0;
     if (!isConst) {
       return {
         ok: false,
         failure: {
           kind: "unresolved",
-          site: offsetToSite(sourceFile, normFile, only.nameNode.getStart(sourceFile)),
+          site: offsetToSite(sourceFile, normFile, only.nameNode.getStart(sourceFile), hasUtf8Bom),
           message: `"${symbol}" must be declared with const, not let or var`
         }
       };
@@ -299,7 +462,7 @@ var TsProject = class {
         ok: false,
         failure: {
           kind: "unresolved",
-          site: offsetToSite(sourceFile, normFile, only.nameNode.getStart(sourceFile)),
+          site: offsetToSite(sourceFile, normFile, only.nameNode.getStart(sourceFile), hasUtf8Bom),
           message: `"${symbol}" has no initializer`
         }
       };
@@ -309,11 +472,10 @@ var TsProject = class {
   stringUnion(file, symbol) {
     const loaded = this.loadSourceFile(file);
     if (!loaded.ok) return loaded;
-    const { normFile, sourceFile } = loaded;
-    const tsLib = this.tsLib;
+    const { normFile, sourceFile, hasUtf8Bom } = loaded;
     const typeMatches = [];
     for (const stmt of sourceFile.statements) {
-      if ((tsLib.isTypeAliasDeclaration(stmt) || tsLib.isInterfaceDeclaration(stmt) || tsLib.isClassDeclaration(stmt) || tsLib.isEnumDeclaration(stmt)) && stmt.name && stmt.name.text === symbol) {
+      if ((ts.isTypeAliasDeclaration(stmt) || ts.isInterfaceDeclaration(stmt) || ts.isClassDeclaration(stmt) || ts.isEnumDeclaration(stmt)) && stmt.name && stmt.name.text === symbol) {
         typeMatches.push(stmt);
       }
     }
@@ -328,20 +490,20 @@ var TsProject = class {
       const second = typeMatches[1];
       return fail(
         "unresolved",
-        offsetToSite(sourceFile, normFile, second.name.getStart(sourceFile)),
+        offsetToSite(sourceFile, normFile, second.name.getStart(sourceFile), hasUtf8Bom),
         `ambiguous duplicate top-level type declaration "${symbol}" in "${normFile}"`
       );
     }
     const match = typeMatches[0];
-    if (!tsLib.isTypeAliasDeclaration(match)) {
+    if (!ts.isTypeAliasDeclaration(match)) {
       return fail(
         "unresolved",
-        offsetToSite(sourceFile, normFile, match.name.getStart(sourceFile)),
+        offsetToSite(sourceFile, normFile, match.name.getStart(sourceFile), hasUtf8Bom),
         `top-level declaration "${symbol}" is not a type alias`
       );
     }
     const alias = match;
-    const aliasSite = offsetToSite(sourceFile, normFile, alias.name.getStart(sourceFile));
+    const aliasSite = offsetToSite(sourceFile, normFile, alias.name.getStart(sourceFile), hasUtf8Bom);
     if (alias.typeParameters && alias.typeParameters.length > 0) {
       return fail(
         "unresolved",
@@ -349,14 +511,38 @@ var TsProject = class {
         `type alias "${symbol}" has type parameters`
       );
     }
-    const literalNodes = extractLiteralUnionNodes(tsLib, alias.type);
+    const literalNodes = extractLiteralUnionNodes(alias.type);
     if (literalNodes !== null) {
       const items = literalNodes.map((lit) => ({
         key: lit.text,
-        ...offsetToSite(sourceFile, normFile, lit.getStart(sourceFile)),
+        ...offsetToSite(sourceFile, normFile, lit.getStart(sourceFile), hasUtf8Bom),
         derived: false
       }));
       return { ok: true, items };
+    }
+    const reachableError = this.findReachableTypeError(
+      alias.type,
+      symbol,
+      aliasSite,
+      /* @__PURE__ */ new Set([alias])
+    );
+    if (reachableError) {
+      return { ok: false, failure: reachableError };
+    }
+    const unwrappedAliasType = unwrapTypeNode(alias.type);
+    if (ts.isUnionTypeNode(unwrappedAliasType) || ts.isTypeReferenceNode(unwrappedAliasType) && (!unwrappedAliasType.typeArguments || unwrappedAliasType.typeArguments.length === 0) || ts.isImportTypeNode(unwrappedAliasType) && (!unwrappedAliasType.typeArguments || unwrappedAliasType.typeArguments.length === 0)) {
+      const unionFailure = this.validateExplicitUnionNode(
+        unwrappedAliasType,
+        sourceFile,
+        normFile,
+        symbol,
+        hasUtf8Bom,
+        void 0,
+        /* @__PURE__ */ new Set([alias])
+      );
+      if (unionFailure) {
+        return { ok: false, failure: unionFailure };
+      }
     }
     const resolvedType = this.checker.getTypeAtLocation(alias);
     if (resolvedType.isStringLiteral()) {
@@ -385,59 +571,454 @@ var TsProject = class {
       `type alias "${symbol}" does not resolve to a union of string literals (got ${this.checker.typeToString(resolvedType)})`
     );
   }
+  findReachableTypeError(typeNode, symbol, site, visited, visitedDecls = /* @__PURE__ */ new Set()) {
+    let failure = null;
+    const visitReachedTypeAlias = (decl) => {
+      if (this.program.isSourceFileDefaultLibrary(decl.getSourceFile()) || visited.has(decl)) {
+        return;
+      }
+      visited.add(decl);
+      const sub = this.findReachableTypeError(
+        decl.type,
+        symbol,
+        site,
+        visited,
+        visitedDecls
+      );
+      if (sub) {
+        failure = sub;
+      }
+    };
+    const checkImportType = (node, descendAliases) => {
+      const t = this.checker.getTypeFromTypeNode(node);
+      if ((t.flags & ts.TypeFlags.Any) !== 0) {
+        failure = {
+          kind: "unresolved",
+          site,
+          message: `type alias "${symbol}" references an unresolved or "any" import type "${node.getText()}"`
+        };
+        return;
+      }
+      if (ts.isLiteralTypeNode(node.argument) && ts.isStringLiteral(node.argument.literal)) {
+        const modSym = this.resolveTargetSymbol(
+          this.checker.getSymbolAtLocation(node.argument.literal)
+        );
+        if (modSym) {
+          const modUtf8 = this.checkSymbolContributingUtf8(modSym, site, visitedDecls);
+          if (modUtf8) {
+            failure = modUtf8;
+            return;
+          }
+        }
+      }
+      const rawSym = (node.qualifier ? this.checker.getSymbolAtLocation(node.qualifier) : void 0) ?? t.aliasSymbol ?? t.getSymbol();
+      const resolvedSym = this.resolveTargetSymbol(rawSym);
+      if (resolvedSym) {
+        const utf8Failure = this.checkSymbolContributingUtf8(resolvedSym, site, visitedDecls);
+        if (utf8Failure) {
+          failure = utf8Failure;
+          return;
+        }
+        if (descendAliases && resolvedSym.declarations) {
+          for (const decl of resolvedSym.declarations) {
+            if (ts.isTypeAliasDeclaration(decl)) {
+              visitReachedTypeAlias(decl);
+              if (failure) return;
+            }
+          }
+        }
+      }
+    };
+    const checkIndexedObjectBase = (objectType) => {
+      if (failure) return;
+      const unwrapped = unwrapTypeNode(objectType);
+      if (ts.isIndexedAccessTypeNode(unwrapped)) {
+        const t = this.checker.getTypeFromTypeNode(unwrapped);
+        if ((t.flags & ts.TypeFlags.Any) !== 0) {
+          failure = {
+            kind: "unresolved",
+            site,
+            message: `type alias "${symbol}" contains an erroneous or "any" indexed access type`
+          };
+          return;
+        }
+        visit(unwrapped.indexType);
+        if (failure) return;
+        checkIndexedObjectBase(unwrapped.objectType);
+        return;
+      }
+      if (ts.isTypeReferenceNode(unwrapped)) {
+        const rawSym = this.checker.getSymbolAtLocation(unwrapped.typeName);
+        const resolvedSym = this.resolveTargetSymbol(rawSym);
+        if (!resolvedSym) {
+          failure = {
+            kind: "unresolved",
+            site,
+            message: `type alias "${symbol}" references an unresolved type "${unwrapped.typeName.getText()}"`
+          };
+          return;
+        }
+        const utf8Failure = this.checkSymbolContributingUtf8(resolvedSym, site, visitedDecls);
+        if (utf8Failure) {
+          failure = utf8Failure;
+          return;
+        }
+        const t = this.checker.getTypeFromTypeNode(unwrapped);
+        if ((t.flags & ts.TypeFlags.Any) !== 0) {
+          failure = {
+            kind: "unresolved",
+            site,
+            message: `type alias "${symbol}" references an "any" or erroneous type "${unwrapped.typeName.getText()}"`
+          };
+          return;
+        }
+        return;
+      }
+      if (ts.isTypeQueryNode(unwrapped)) {
+        const rawSym = this.checker.getSymbolAtLocation(unwrapped.exprName);
+        const resolvedSym = this.resolveTargetSymbol(rawSym);
+        if (!resolvedSym) {
+          failure = {
+            kind: "unresolved",
+            site,
+            message: `type alias "${symbol}" references an unresolved typeof target "${unwrapped.exprName.getText()}"`
+          };
+          return;
+        }
+        const utf8Failure = this.checkSymbolContributingUtf8(resolvedSym, site, visitedDecls);
+        if (utf8Failure) {
+          failure = utf8Failure;
+          return;
+        }
+        const t = this.checker.getTypeFromTypeNode(unwrapped);
+        if ((t.flags & ts.TypeFlags.Any) !== 0) {
+          failure = {
+            kind: "unresolved",
+            site,
+            message: `type alias "${symbol}" references an "any" or erroneous typeof target "${unwrapped.exprName.getText()}"`
+          };
+          return;
+        }
+        return;
+      }
+      if (ts.isImportTypeNode(unwrapped)) {
+        checkImportType(unwrapped, false);
+        return;
+      }
+      if (unwrapped.kind === ts.SyntaxKind.AnyKeyword) {
+        failure = {
+          kind: "unresolved",
+          site,
+          message: `type alias "${symbol}" references "any"`
+        };
+      }
+    };
+    const checkSelectedIndexedProperties = (node) => {
+      const indexType = this.checker.getTypeFromTypeNode(node.indexType);
+      const keyNames = [];
+      if (indexType.isStringLiteral()) {
+        keyNames.push(indexType.value);
+      } else if (indexType.isUnion() && indexType.types.every((m) => m.isStringLiteral())) {
+        for (const m of indexType.types) {
+          if (m.isStringLiteral()) {
+            keyNames.push(m.value);
+          }
+        }
+      }
+      if (keyNames.length === 0) return;
+      const objType = this.checker.getTypeFromTypeNode(node.objectType);
+      const objMembers = objType.isUnion() ? objType.types : [objType];
+      for (const objMember of objMembers) {
+        for (const keyName of keyNames) {
+          const propSym = this.checker.getPropertyOfType(objMember, keyName);
+          if (!propSym) continue;
+          const utf8Failure = this.checkSymbolContributingUtf8(propSym, site, visitedDecls);
+          if (utf8Failure) {
+            failure = utf8Failure;
+            return;
+          }
+          if (!propSym.declarations) continue;
+          for (const decl of propSym.declarations) {
+            if (visitedDecls.has(decl)) continue;
+            visitedDecls.add(decl);
+            if ((ts.isPropertySignature(decl) || ts.isPropertyDeclaration(decl)) && decl.type) {
+              visit(decl.type);
+              if (failure) return;
+            } else if (ts.isPropertyAssignment(decl)) {
+              const sub = this.findInvalidUtf8InExpression(decl.initializer, site, visitedDecls);
+              if (sub) {
+                failure = sub;
+                return;
+              }
+            } else if (ts.isShorthandPropertyAssignment(decl)) {
+              const sub = this.findInvalidUtf8InExpression(decl.name, site, visitedDecls);
+              if (sub) {
+                failure = sub;
+                return;
+              }
+            }
+          }
+        }
+      }
+    };
+    const visit = (node) => {
+      if (failure) return;
+      if (node.kind === ts.SyntaxKind.AnyKeyword) {
+        if (isDirectAnyOperand(node)) {
+          failure = {
+            kind: "unresolved",
+            site,
+            message: `type alias "${symbol}" references "any"`
+          };
+        }
+        return;
+      }
+      if (ts.isTypeReferenceNode(node)) {
+        const rawSym = this.checker.getSymbolAtLocation(node.typeName);
+        const resolvedSym = this.resolveTargetSymbol(rawSym);
+        if (!resolvedSym) {
+          failure = {
+            kind: "unresolved",
+            site,
+            message: `type alias "${symbol}" references an unresolved type "${node.typeName.getText()}"`
+          };
+          return;
+        }
+        const utf8Failure = this.checkSymbolContributingUtf8(resolvedSym, site, visitedDecls);
+        if (utf8Failure) {
+          failure = utf8Failure;
+          return;
+        }
+        const t = this.checker.getTypeFromTypeNode(node);
+        if ((t.flags & ts.TypeFlags.Any) !== 0) {
+          failure = {
+            kind: "unresolved",
+            site,
+            message: `type alias "${symbol}" references an "any" or erroneous type "${node.typeName.getText()}"`
+          };
+          return;
+        }
+        if (resolvedSym.declarations) {
+          for (const decl of resolvedSym.declarations) {
+            if (ts.isTypeAliasDeclaration(decl)) {
+              visitReachedTypeAlias(decl);
+              if (failure) return;
+            }
+          }
+        }
+      } else if (ts.isTypeQueryNode(node)) {
+        const rawSym = this.checker.getSymbolAtLocation(node.exprName);
+        const resolvedSym = this.resolveTargetSymbol(rawSym);
+        if (!resolvedSym) {
+          failure = {
+            kind: "unresolved",
+            site,
+            message: `type alias "${symbol}" references an unresolved typeof target "${node.exprName.getText()}"`
+          };
+          return;
+        }
+        const utf8Failure = this.checkSymbolContributingUtf8(resolvedSym, site, visitedDecls);
+        if (utf8Failure) {
+          failure = utf8Failure;
+          return;
+        }
+        const t = this.checker.getTypeFromTypeNode(node);
+        if ((t.flags & ts.TypeFlags.Any) !== 0) {
+          failure = {
+            kind: "unresolved",
+            site,
+            message: `type alias "${symbol}" references an "any" or erroneous typeof target "${node.exprName.getText()}"`
+          };
+          return;
+        }
+      } else if (ts.isImportTypeNode(node)) {
+        checkImportType(node, true);
+        if (failure) return;
+        if (node.typeArguments) {
+          for (const arg of node.typeArguments) {
+            visit(arg);
+            if (failure) return;
+          }
+        }
+        return;
+      } else if (ts.isIndexedAccessTypeNode(node)) {
+        const t = this.checker.getTypeFromTypeNode(node);
+        if ((t.flags & ts.TypeFlags.Any) !== 0) {
+          failure = {
+            kind: "unresolved",
+            site,
+            message: `type alias "${symbol}" contains an erroneous or "any" indexed access type`
+          };
+          return;
+        }
+        visit(node.indexType);
+        if (failure) return;
+        checkIndexedObjectBase(node.objectType);
+        if (failure) return;
+        checkSelectedIndexedProperties(node);
+        return;
+      }
+      ts.forEachChild(node, visit);
+    };
+    visit(typeNode);
+    return failure;
+  }
+  validateExplicitUnionNode(typeNode, sourceFile, normFile, symbol, hasUtf8Bom, overrideSite, visitedAliases = /* @__PURE__ */ new Set()) {
+    const unwrapped = unwrapTypeNode(typeNode);
+    if (ts.isUnionTypeNode(unwrapped)) {
+      for (const member of unwrapped.types) {
+        const failure = this.validateExplicitUnionNode(
+          member,
+          sourceFile,
+          normFile,
+          symbol,
+          hasUtf8Bom,
+          overrideSite,
+          visitedAliases
+        );
+        if (failure) return failure;
+      }
+      return null;
+    }
+    const memberSite = overrideSite ?? offsetToSite(
+      sourceFile,
+      normFile,
+      unwrapped.getStart(sourceFile),
+      hasUtf8Bom
+    );
+    if (ts.isTypeReferenceNode(unwrapped) && (!unwrapped.typeArguments || unwrapped.typeArguments.length === 0) || ts.isImportTypeNode(unwrapped) && (!unwrapped.typeArguments || unwrapped.typeArguments.length === 0)) {
+      const rawSym = ts.isTypeReferenceNode(unwrapped) ? this.checker.getSymbolAtLocation(unwrapped.typeName) : unwrapped.qualifier ? this.checker.getSymbolAtLocation(unwrapped.qualifier) : void 0;
+      const resolvedSym = this.resolveTargetSymbol(rawSym);
+      if (resolvedSym?.declarations) {
+        for (const decl of resolvedSym.declarations) {
+          if (ts.isTypeAliasDeclaration(decl) && (!decl.typeParameters || decl.typeParameters.length === 0) && !this.program.isSourceFileDefaultLibrary(decl.getSourceFile()) && !visitedAliases.has(decl)) {
+            visitedAliases.add(decl);
+            const declSf = decl.getSourceFile();
+            const sub = this.validateExplicitUnionNode(
+              decl.type,
+              declSf,
+              this.displaySourcePath(declSf),
+              symbol,
+              this.getUtf8Meta(declSf).hasBom,
+              memberSite,
+              visitedAliases
+            );
+            if (sub) return sub;
+          }
+        }
+      }
+    }
+    if (unwrapped.kind === ts.SyntaxKind.NullKeyword || unwrapped.kind === ts.SyntaxKind.UndefinedKeyword) {
+      return {
+        kind: "unresolved",
+        site: memberSite,
+        message: `type alias "${symbol}" has non-string-literal member "${unwrapped.getText(sourceFile)}"`
+      };
+    }
+    if (ts.isLiteralTypeNode(unwrapped)) {
+      if (ts.isStringLiteral(unwrapped.literal) || ts.isNoSubstitutionTemplateLiteral(unwrapped.literal)) {
+        return null;
+      }
+      return {
+        kind: "unresolved",
+        site: memberSite,
+        message: `type alias "${symbol}" has non-string-literal member "${unwrapped.getText(sourceFile)}"`
+      };
+    }
+    const memberType = this.checker.getTypeFromTypeNode(unwrapped);
+    if ((memberType.flags & ts.TypeFlags.Never) !== 0) {
+      return null;
+    }
+    if (memberType.isStringLiteral()) {
+      return null;
+    }
+    if (memberType.isUnion()) {
+      for (const member of memberType.types) {
+        if (!member.isStringLiteral()) {
+          return {
+            kind: "unresolved",
+            site: memberSite,
+            message: `type alias "${symbol}" has non-string-literal member "${this.checker.typeToString(member)}"`
+          };
+        }
+      }
+      return null;
+    }
+    return {
+      kind: "unresolved",
+      site: memberSite,
+      message: `type alias "${symbol}" has non-string-literal member "${this.checker.typeToString(memberType)}"`
+    };
+  }
   arrayKeys(file, symbol, field) {
     const loaded = this.loadSourceFile(file);
     if (!loaded.ok) return loaded;
-    const { normFile, sourceFile } = loaded;
-    const found = this.findTopLevelConstDecl(sourceFile, normFile, symbol);
+    const { normFile, sourceFile, hasUtf8Bom } = loaded;
+    const found = this.findTopLevelConstDecl(sourceFile, normFile, symbol, hasUtf8Bom);
     if (!found.ok) return found;
-    const tsLib = this.tsLib;
-    const unwrapped = unwrapExpression(tsLib, found.initializer);
-    if (!tsLib.isArrayLiteralExpression(unwrapped)) {
+    const unwrapped = unwrapExpression(found.initializer);
+    if (!ts.isArrayLiteralExpression(unwrapped)) {
       return fail(
         "unresolved",
-        offsetToSite(sourceFile, normFile, unwrapped.getStart(sourceFile)),
+        offsetToSite(sourceFile, normFile, unwrapped.getStart(sourceFile), hasUtf8Bom),
         `"${symbol}" initializer is not an array literal`
       );
     }
     const items = [];
     for (const el of unwrapped.elements) {
-      if (tsLib.isOmittedExpression(el)) {
+      if (ts.isOmittedExpression(el)) {
         return fail(
           "unresolved",
-          offsetToSite(sourceFile, normFile, el.getStart(sourceFile)),
+          offsetToSite(sourceFile, normFile, el.getStart(sourceFile), hasUtf8Bom),
           `array "${symbol}" contains a hole`
         );
       }
-      if (tsLib.isSpreadElement(el)) {
+      if (ts.isSpreadElement(el)) {
         return fail(
           "unresolved",
-          offsetToSite(sourceFile, normFile, el.getStart(sourceFile)),
+          offsetToSite(sourceFile, normFile, el.getStart(sourceFile), hasUtf8Bom),
           `array "${symbol}" contains a spread element`
         );
       }
-      const elUnwrapped = unwrapExpression(tsLib, el);
-      if (!tsLib.isObjectLiteralExpression(elUnwrapped)) {
+      const elUnwrapped = unwrapExpression(el);
+      if (!ts.isObjectLiteralExpression(elUnwrapped)) {
         return fail(
           "unresolved",
-          offsetToSite(sourceFile, normFile, elUnwrapped.getStart(sourceFile)),
+          offsetToSite(sourceFile, normFile, elUnwrapped.getStart(sourceFile), hasUtf8Bom),
           `element of "${symbol}" is not an object literal`
         );
       }
       let matchedExpr;
       for (const prop of elUnwrapped.properties) {
-        if (tsLib.isSpreadAssignment(prop)) {
+        if (ts.isSpreadAssignment(prop)) {
           return fail(
             "unresolved",
-            offsetToSite(sourceFile, normFile, prop.getStart(sourceFile)),
+            offsetToSite(sourceFile, normFile, prop.getStart(sourceFile), hasUtf8Bom),
             `object literal in "${symbol}" contains a spread`
           );
         }
-        const propName = resolvePropertyName(tsLib, this.checker, prop.name);
+        if (isPrototypeSetterProperty(prop)) {
+          return fail(
+            "unresolved",
+            offsetToSite(sourceFile, normFile, prop.name.getStart(sourceFile), hasUtf8Bom),
+            `object literal in "${symbol}" contains a non-computed "__proto__" prototype setter`
+          );
+        }
+        if (ts.isComputedPropertyName(prop.name)) {
+          const propSite = offsetToSite(
+            sourceFile,
+            normFile,
+            prop.name.getStart(sourceFile),
+            hasUtf8Bom
+          );
+          const utf8Failure2 = this.findInvalidUtf8InExpression(prop.name.expression, propSite);
+          if (utf8Failure2) return { ok: false, failure: utf8Failure2 };
+        }
+        const propName = resolvePropertyName(this.checker, prop.name);
         if (!propName.ok) {
           return fail(
             "unresolved",
-            offsetToSite(sourceFile, normFile, prop.name.getStart(sourceFile)),
+            offsetToSite(sourceFile, normFile, prop.name.getStart(sourceFile), hasUtf8Bom),
             propName.reason
           );
         }
@@ -445,18 +1026,18 @@ var TsProject = class {
         if (matchedExpr !== void 0) {
           return fail(
             "unresolved",
-            offsetToSite(sourceFile, normFile, prop.name.getStart(sourceFile)),
+            offsetToSite(sourceFile, normFile, prop.name.getStart(sourceFile), hasUtf8Bom),
             `field "${field}" is set more than once in "${symbol}"`
           );
         }
-        if (tsLib.isPropertyAssignment(prop)) {
+        if (ts.isPropertyAssignment(prop)) {
           matchedExpr = prop.initializer;
-        } else if (tsLib.isShorthandPropertyAssignment(prop)) {
+        } else if (ts.isShorthandPropertyAssignment(prop)) {
           matchedExpr = prop.name;
         } else {
           return fail(
             "unresolved",
-            offsetToSite(sourceFile, normFile, prop.name.getStart(sourceFile)),
+            offsetToSite(sourceFile, normFile, prop.name.getStart(sourceFile), hasUtf8Bom),
             `field "${field}" in "${symbol}" is not a value property`
           );
         }
@@ -464,21 +1045,29 @@ var TsProject = class {
       if (matchedExpr === void 0) {
         return fail(
           "unresolved",
-          offsetToSite(sourceFile, normFile, elUnwrapped.getStart(sourceFile)),
+          offsetToSite(sourceFile, normFile, elUnwrapped.getStart(sourceFile), hasUtf8Bom),
           `field "${field}" is not set on element of "${symbol}"`
         );
       }
+      const matchedSite = offsetToSite(
+        sourceFile,
+        normFile,
+        matchedExpr.getStart(sourceFile),
+        hasUtf8Bom
+      );
+      const utf8Failure = this.findInvalidUtf8InExpression(matchedExpr, matchedSite);
+      if (utf8Failure) return { ok: false, failure: utf8Failure };
       const valueRes = resolveSingleStringLiteral(this.checker, matchedExpr);
       if (!valueRes.ok) {
         return fail(
           "unresolved",
-          offsetToSite(sourceFile, normFile, matchedExpr.getStart(sourceFile)),
+          matchedSite,
           `field "${field}" in "${symbol}": ${valueRes.reason}`
         );
       }
       items.push({
         key: valueRes.value,
-        ...offsetToSite(sourceFile, normFile, matchedExpr.getStart(sourceFile))
+        ...matchedSite
       });
     }
     return { ok: true, items };
@@ -486,45 +1075,47 @@ var TsProject = class {
   stringArray(file, symbol) {
     const loaded = this.loadSourceFile(file);
     if (!loaded.ok) return loaded;
-    const { normFile, sourceFile } = loaded;
-    const found = this.findTopLevelConstDecl(sourceFile, normFile, symbol);
+    const { normFile, sourceFile, hasUtf8Bom } = loaded;
+    const found = this.findTopLevelConstDecl(sourceFile, normFile, symbol, hasUtf8Bom);
     if (!found.ok) return found;
-    const tsLib = this.tsLib;
-    const unwrapped = unwrapExpression(tsLib, found.initializer);
-    if (!tsLib.isArrayLiteralExpression(unwrapped)) {
+    const unwrapped = unwrapExpression(found.initializer);
+    if (!ts.isArrayLiteralExpression(unwrapped)) {
       return fail(
         "unresolved",
-        offsetToSite(sourceFile, normFile, unwrapped.getStart(sourceFile)),
+        offsetToSite(sourceFile, normFile, unwrapped.getStart(sourceFile), hasUtf8Bom),
         `"${symbol}" initializer is not an array literal`
       );
     }
     const items = [];
     for (const el of unwrapped.elements) {
-      if (tsLib.isOmittedExpression(el)) {
+      if (ts.isOmittedExpression(el)) {
         return fail(
           "unresolved",
-          offsetToSite(sourceFile, normFile, el.getStart(sourceFile)),
+          offsetToSite(sourceFile, normFile, el.getStart(sourceFile), hasUtf8Bom),
           `array "${symbol}" contains a hole`
         );
       }
-      if (tsLib.isSpreadElement(el)) {
+      if (ts.isSpreadElement(el)) {
         return fail(
           "unresolved",
-          offsetToSite(sourceFile, normFile, el.getStart(sourceFile)),
+          offsetToSite(sourceFile, normFile, el.getStart(sourceFile), hasUtf8Bom),
           `array "${symbol}" contains a spread element`
         );
       }
+      const elSite = offsetToSite(sourceFile, normFile, el.getStart(sourceFile), hasUtf8Bom);
+      const utf8Failure = this.findInvalidUtf8InExpression(el, elSite);
+      if (utf8Failure) return { ok: false, failure: utf8Failure };
       const valueRes = resolveSingleStringLiteral(this.checker, el);
       if (!valueRes.ok) {
         return fail(
           "unresolved",
-          offsetToSite(sourceFile, normFile, el.getStart(sourceFile)),
+          elSite,
           `element of "${symbol}": ${valueRes.reason}`
         );
       }
       items.push({
         key: valueRes.value,
-        ...offsetToSite(sourceFile, normFile, el.getStart(sourceFile))
+        ...elSite
       });
     }
     return { ok: true, items };
@@ -532,38 +1123,54 @@ var TsProject = class {
   objectKeys(file, symbol) {
     const loaded = this.loadSourceFile(file);
     if (!loaded.ok) return loaded;
-    const { normFile, sourceFile } = loaded;
-    const found = this.findTopLevelConstDecl(sourceFile, normFile, symbol);
+    const { normFile, sourceFile, hasUtf8Bom } = loaded;
+    const found = this.findTopLevelConstDecl(sourceFile, normFile, symbol, hasUtf8Bom);
     if (!found.ok) return found;
-    const tsLib = this.tsLib;
-    const unwrapped = unwrapExpression(tsLib, found.initializer);
-    if (!tsLib.isObjectLiteralExpression(unwrapped)) {
+    const unwrapped = unwrapExpression(found.initializer);
+    if (!ts.isObjectLiteralExpression(unwrapped)) {
       return fail(
         "unresolved",
-        offsetToSite(sourceFile, normFile, unwrapped.getStart(sourceFile)),
+        offsetToSite(sourceFile, normFile, unwrapped.getStart(sourceFile), hasUtf8Bom),
         `"${symbol}" initializer is not an object literal`
       );
     }
     const items = [];
     for (const prop of unwrapped.properties) {
-      if (tsLib.isSpreadAssignment(prop)) {
+      if (ts.isSpreadAssignment(prop)) {
         return fail(
           "unresolved",
-          offsetToSite(sourceFile, normFile, prop.getStart(sourceFile)),
+          offsetToSite(sourceFile, normFile, prop.getStart(sourceFile), hasUtf8Bom),
           `object literal "${symbol}" contains a spread`
         );
       }
-      const propName = resolvePropertyName(tsLib, this.checker, prop.name);
+      if (isPrototypeSetterProperty(prop)) {
+        return fail(
+          "unresolved",
+          offsetToSite(sourceFile, normFile, prop.name.getStart(sourceFile), hasUtf8Bom),
+          `object literal "${symbol}" contains a non-computed "__proto__" prototype setter`
+        );
+      }
+      if (ts.isComputedPropertyName(prop.name)) {
+        const propSite = offsetToSite(
+          sourceFile,
+          normFile,
+          prop.name.getStart(sourceFile),
+          hasUtf8Bom
+        );
+        const utf8Failure = this.findInvalidUtf8InExpression(prop.name.expression, propSite);
+        if (utf8Failure) return { ok: false, failure: utf8Failure };
+      }
+      const propName = resolvePropertyName(this.checker, prop.name);
       if (!propName.ok) {
         return fail(
           "unresolved",
-          offsetToSite(sourceFile, normFile, prop.name.getStart(sourceFile)),
+          offsetToSite(sourceFile, normFile, prop.name.getStart(sourceFile), hasUtf8Bom),
           propName.reason
         );
       }
       items.push({
         key: propName.key,
-        ...offsetToSite(sourceFile, normFile, prop.name.getStart(sourceFile))
+        ...offsetToSite(sourceFile, normFile, prop.name.getStart(sourceFile), hasUtf8Bom)
       });
     }
     return { ok: true, items };

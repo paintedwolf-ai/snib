@@ -15,14 +15,15 @@ func (r *Run) validateProjection(proj Projection) {
 	}
 }
 
-func pkgDirFor(g *GoCorpus, pkgPath string) string {
-	if pkgPath == g.Module {
-		return "."
+func pkgDirFor(prog *Program, pkgPath string) (string, bool) {
+	if prog == nil {
+		return "", false
 	}
-	if strings.HasPrefix(pkgPath, g.Module+"/") {
-		return strings.TrimPrefix(pkgPath, g.Module+"/")
+	tp, ok := prog.Packages[pkgPath]
+	if !ok || len(tp.Files) == 0 || tp.Files[0].Dir == "" {
+		return "", false
 	}
-	return pkgPath
+	return tp.Files[0].Dir, true
 }
 
 func (r *Run) evidencePackage(pkg string) (*TypedPackage, bool) {
@@ -63,11 +64,16 @@ func (r *Run) extractExprKey(tp *TypedPackage, expr ast.Expr, proj Projection) (
 			return "", false
 		}
 		c, ok := obj.(*types.Const)
-		if !ok || c.Pkg() == nil || c.Parent() != c.Pkg().Scope() || c.Val() == nil || c.Val().Kind() != constant.String {
+		if !ok || tp.hasInvalidType(c.Type()) || c.Pkg() == nil || c.Parent() != c.Pkg().Scope() || c.Val() == nil || c.Val().Kind() != constant.String {
 			r.recordEvidenceUnresolved(expr.Pos(), "ByIdentity requires a package-level named string constant")
 			return "", false
 		}
-		return pkgDirFor(r.Go(), c.Pkg().Path()) + "." + c.Name(), true
+		dir, ok := pkgDirFor(r.Types(), c.Pkg().Path())
+		if !ok {
+			r.recordEvidenceUnresolved(expr.Pos(), "ByIdentity requires a constant in the main module (got %s)", c.Pkg().Path())
+			return "", false
+		}
+		return dir + "." + c.Name(), true
 	default:
 		r.Fatalf("invalid projection %d", proj)
 		return "", false
@@ -75,7 +81,9 @@ func (r *Run) extractExprKey(tp *TypedPackage, expr ast.Expr, proj Projection) (
 }
 
 // StringConstants returns every package-level constant of the named string type
-// typeName declared in pkg.
+// typeName declared in pkg in the primary build context. If any package-level
+// constant in pkg has an invalid or unresolved type, StringConstants records an
+// unresolved finding rather than silently omitting it.
 func (r *Run) StringConstants(pkg, typeName string, proj Projection) []Item {
 	r.validateProjection(proj)
 	if strings.TrimSpace(typeName) == "" {
@@ -125,7 +133,11 @@ func (r *Run) StringConstants(pkg, typeName string, proj Projection) []Item {
 						continue
 					}
 					c, ok := tp.Info.Defs[ident].(*types.Const)
-					if !ok || !types.Identical(c.Type(), tn.Type()) {
+					if !ok || tp.hasInvalidType(c.Type()) {
+						r.recordEvidenceUnresolved(ident.Pos(), "constant %s has invalid or unresolved type", ident.Name)
+						return nil
+					}
+					if !types.Identical(c.Type(), tn.Type()) {
 						continue
 					}
 					if c.Val() == nil || c.Val().Kind() != constant.String {
@@ -137,7 +149,12 @@ func (r *Run) StringConstants(pkg, typeName string, proj Projection) []Item {
 					case Value:
 						key = constant.StringVal(c.Val())
 					case ByIdentity:
-						key = pkgDirFor(g, c.Pkg().Path()) + "." + c.Name()
+						dir, ok := pkgDirFor(r.Types(), c.Pkg().Path())
+						if !ok {
+							r.recordEvidenceUnresolved(ident.Pos(), "ByIdentity requires a constant in the main module (got %s)", c.Pkg().Path())
+							return nil
+						}
+						key = dir + "." + c.Name()
 					}
 					file, line, col := r.corpusFileLineCol(ident.Pos())
 					items = append(items, Item{
@@ -190,11 +207,44 @@ func rootIdent(expr ast.Expr) *ast.Ident {
 			expr = e.X
 		case *ast.SelectorExpr:
 			expr = e.X
+		case *ast.StarExpr:
+			expr = e.X
 		default:
 			return nil
 		}
 	}
 	return nil
+}
+
+func sameSliceBound(tp *TypedPackage, high, max ast.Expr) bool {
+	if high == nil || max == nil {
+		return false
+	}
+	high = ast.Unparen(high)
+	max = ast.Unparen(max)
+	if htv, ok := tp.Info.Types[high]; ok && htv.Value != nil && htv.Value.Kind() == constant.Int {
+		if mtv, ok := tp.Info.Types[max]; ok && mtv.Value != nil && mtv.Value.Kind() == constant.Int {
+			return constant.Compare(htv.Value, token.EQL, mtv.Value)
+		}
+	}
+	if hid, ok := high.(*ast.Ident); ok {
+		if mid, ok := max.(*ast.Ident); ok {
+			hobj := tp.Info.Uses[hid]
+			return hobj != nil && hobj == tp.Info.Uses[mid]
+		}
+	}
+	return false
+}
+
+// appendForcedToAllocate reports whether arg is a 3-index slice expression
+// whose high and max bounds are provably equal (len == cap), forcing builtin
+// append to allocate rather than overwrite the backing array in place.
+func appendForcedToAllocate(tp *TypedPackage, arg ast.Expr) bool {
+	se, ok := ast.Unparen(arg).(*ast.SliceExpr)
+	if !ok || !se.Slice3 {
+		return false
+	}
+	return sameSliceBound(tp, se.High, se.Max)
 }
 
 func findVarMutation(tp *TypedPackage, varObj *types.Var) (token.Pos, string, bool) {
@@ -240,12 +290,21 @@ func findVarMutation(tp *TypedPackage, varObj *types.Var) (token.Pos, string, bo
 				}
 			case *ast.CallExpr:
 				if fun, ok := ast.Unparen(node.Fun).(*ast.Ident); ok {
-					if b, ok := tp.Info.Uses[fun].(*types.Builtin); ok && (b.Name() == "delete" || b.Name() == "copy" || b.Name() == "clear") {
-						if len(node.Args) > 0 {
+					if b, ok := tp.Info.Uses[fun].(*types.Builtin); ok && len(node.Args) > 0 {
+						switch b.Name() {
+						case "delete", "copy", "clear":
 							if id := rootIdent(node.Args[0]); id != nil && tp.Info.Uses[id] == varObj {
 								mutPos = node.Pos()
 								mutMsg = fmt.Sprintf("%s is mutated by %s", varObj.Name(), b.Name())
 								return false
+							}
+						case "append":
+							if id := rootIdent(node.Args[0]); id != nil && tp.Info.Uses[id] == varObj {
+								if !appendForcedToAllocate(tp, node.Args[0]) {
+									mutPos = node.Pos()
+									mutMsg = fmt.Sprintf("%s is mutated by append", varObj.Name())
+									return false
+								}
 							}
 						}
 					}
@@ -414,10 +473,12 @@ func (r *Run) resolveDenseSequence(tp *TypedPackage, lit *ast.CompositeLit, fixe
 
 // ArrayKeys returns one item per element of a package-level var initialized
 // with a dense slice or array literal of keyed struct literals, extracting
-// field according to proj. Direct mutations, range assignments, address-taking,
-// and builtin mutations on the var within its package are rejected as
-// unresolved; aliasing the slice header through another variable or mutating an
-// exported var from another package is not tracked.
+// field according to proj. It describes the declared literal in the primary
+// build context and rejects detected direct writes (assignments, dereference
+// assignments, range assignments, address-taking, and mutating builtins) on
+// the var within its package as unresolved; it does not track final runtime
+// values across aliasing, other packages, method calls, or interprocedural
+// effects.
 func (r *Run) ArrayKeys(pkg, symbol, field string, proj Projection) []Item {
 	r.validateProjection(proj)
 	if strings.TrimSpace(field) == "" {
@@ -507,10 +568,12 @@ func (r *Run) ArrayKeys(pkg, symbol, field string, proj Projection) []Item {
 }
 
 // MapKeys returns one item per key of a package-level var initialized with a
-// map literal, extracting each key according to proj. Direct mutations, range
-// assignments, address-taking, and builtin mutations on the var within its
-// package are rejected as unresolved; aliasing the map header through another
-// variable or mutating an exported var from another package is not tracked.
+// map literal, extracting each key according to proj. It describes the
+// declared literal in the primary build context and rejects detected direct
+// writes (assignments, dereference assignments, range assignments,
+// address-taking, and mutating builtins) on the var within its package as
+// unresolved; it does not track final runtime values across aliasing, other
+// packages, method calls, or interprocedural effects.
 func (r *Run) MapKeys(pkg, symbol string, proj Projection) []Item {
 	r.validateProjection(proj)
 	tp, varObj, initExpr, ok := r.lookupPackageVar(pkg, symbol)
@@ -548,11 +611,12 @@ func (r *Run) MapKeys(pkg, symbol string, proj Projection) []Item {
 }
 
 // Strings returns one value-projected item per element of a package-level var
-// initialized with a dense []string or string array literal. Direct mutations,
-// range assignments, address-taking, and builtin mutations on the var within
-// its package are rejected as unresolved; aliasing the slice header through
-// another variable or mutating an exported var from another package is not
-// tracked.
+// initialized with a dense []string or string array literal. It describes the
+// declared literal in the primary build context and rejects detected direct
+// writes (assignments, dereference assignments, range assignments,
+// address-taking, and mutating builtins) on the var within its package as
+// unresolved; it does not track final runtime values across aliasing, other
+// packages, method calls, or interprocedural effects.
 func (r *Run) Strings(pkg, symbol string) []Item {
 	tp, varObj, initExpr, ok := r.lookupPackageVar(pkg, symbol)
 	if !ok {

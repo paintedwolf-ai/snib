@@ -1,0 +1,3 @@
+conformance/yaml-lone-cr/repo/data.yaml -text
+conformance/yaml-crlf-site/repo/data.yaml -text
+conformance/yaml-crlf-bare-tag/repo/data.yaml -text

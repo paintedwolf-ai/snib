@@ -8,13 +8,131 @@ import (
 	"sort"
 	"strconv"
 	"strings"
+	"unicode/utf8"
 
 	"github.com/paintedwolf-ai/snib"
 	"gopkg.in/yaml.v3"
 )
 
+// parseYAML parses a single YAML document within snib's portable YAML subset.
+//
+// Portable YAML subset refusals (enforced identically in Go and TypeScript):
+//   - Leading UTF-8 BOM (0xEF 0xBB 0xBF) is rejected at 1:1 (matching JSON).
+//   - Standalone CR (\r not followed by \n) and raw Unicode line separators
+//     U+0085 (NEL), U+2028 (LS), and U+2029 (PS) are rejected at their exact
+//     1-based (line, byteCol); escaped forms inside quoted strings are preserved.
+//   - Raw C0 control characters (0x00-0x08, 0x0B, 0x0C, 0x0E-0x1F), DEL (0x7F),
+//     and raw C1 control characters (U+0080-U+009F) are rejected at their exact
+//     1-based (line, byteCol); escaped forms are preserved.
+//   - YAML directives (%YAML, %TAG, or unknown %... directives in the document
+//     prolog) are rejected at (line, 1).
+//   - Ambiguous flow plain scalars ending with ':' before ',', ']', or '}'
+//     (e.g. {a:, b: x} or [a:]) are rejected; spaced forms like {a: , b: x}
+//     are accepted.
+//   - Non-portable double-quoted escapes \/ and \' are rejected at the escape's
+//     1-based (line, byteCol).
+//   - Multiple documents, aliases, anchors, explicit or bare '!' tags, merge
+//     keys, duplicate keys, non-scalar mapping keys, and unpaired UTF-16
+//     surrogate escapes are rejected.
+//
+// Known limit: error sites for malformed YAML syntax can differ between Go
+// (yaml.v3 does not report column numbers and may omit line numbers) and
+// TypeScript (yaml).
+func checkPortableYAMLPrologAndChars(file string, raw []byte, li *lineIndex) error {
+	if len(raw) >= 3 && raw[0] == 0xEF && raw[1] == 0xBB && raw[2] == 0xBF {
+		return &snib.SiteError{
+			File:    file,
+			Line:    1,
+			Column:  1,
+			Message: "UTF-8 BOM is not allowed in YAML",
+		}
+	}
+
+	for i := 0; i < len(raw); {
+		b := raw[i]
+		if b < utf8.RuneSelf {
+			if b == '\r' {
+				if i+1 >= len(raw) || raw[i+1] != '\n' {
+					line, col := li.offsetToLineCol(i)
+					return &snib.SiteError{
+						File:    file,
+						Line:    line,
+						Column:  col,
+						Message: "standalone CR line break is not allowed in YAML",
+					}
+				}
+			} else if (b < 0x20 && b != '\t' && b != '\n') || b == 0x7F {
+				line, col := li.offsetToLineCol(i)
+				return &snib.SiteError{
+					File:    file,
+					Line:    line,
+					Column:  col,
+					Message: fmt.Sprintf("raw control character U+%04X is not allowed in YAML", b),
+				}
+			}
+			i++
+			continue
+		}
+		r, size := utf8.DecodeRune(raw[i:])
+		if r == 0x0085 || r == 0x2028 || r == 0x2029 {
+			line, col := li.offsetToLineCol(i)
+			return &snib.SiteError{
+				File:    file,
+				Line:    line,
+				Column:  col,
+				Message: fmt.Sprintf("raw Unicode line separator U+%04X is not allowed in YAML", r),
+			}
+		}
+		if r >= 0x0080 && r <= 0x009F {
+			line, col := li.offsetToLineCol(i)
+			return &snib.SiteError{
+				File:    file,
+				Line:    line,
+				Column:  col,
+				Message: fmt.Sprintf("raw control character U+%04X is not allowed in YAML", r),
+			}
+		}
+		i += size
+	}
+
+	// Reject any YAML directives (%YAML, %TAG, %...) in the document prolog.
+	lineNo := 1
+	for i := 0; i < len(raw); {
+		lineEnd := i
+		for lineEnd < len(raw) && raw[lineEnd] != '\n' {
+			lineEnd++
+		}
+		line := raw[i:lineEnd]
+		if len(line) > 0 && line[len(line)-1] == '\r' {
+			line = line[:len(line)-1]
+		}
+		if len(line) > 0 && line[0] == '%' {
+			return &snib.SiteError{
+				File:    file,
+				Line:    lineNo,
+				Column:  1,
+				Message: "YAML directives are not allowed",
+			}
+		}
+		trimmed := bytes.TrimLeft(line, " \t")
+		if len(trimmed) > 0 && trimmed[0] != '#' {
+			break
+		}
+		if lineEnd >= len(raw) {
+			break
+		}
+		i = lineEnd + 1
+		lineNo++
+	}
+	return nil
+}
+
 func parseYAML(file string, raw []byte, li *lineIndex) (*dataNode, error) {
-	masked, hasMasked := maskSurrogateEscapes(raw)
+	if err := checkPortableYAMLPrologAndChars(file, raw, li); err != nil {
+		return nil, err
+	}
+
+	masked, hasMasked := maskDoubleQuotedEscapes(raw)
 
 	// Parse masked bytes (exact same byte length and offsets as raw) to obtain
 	// parser-confirmed node positions and double-quoted scalar spans.
@@ -24,24 +142,26 @@ func parseYAML(file string, raw []byte, li *lineIndex) (*dataNode, error) {
 	}
 
 	valDoc := posDoc
-	if hasMasked {
-		corrected, err := rewriteDoubleQuotedSurrogates(file, raw, li, posDoc.Content[0])
+	if hasMasked || bytes.Contains(raw, []byte(`\'`)) {
+		corrected, err := inspectAndRewriteDoubleQuoted(file, raw, li, posDoc.Content[0])
 		if err != nil {
 			return nil, err
 		}
-		// Parse the corrected original bytes natively with yaml.v3 so single-quoted
-		// literals, plain scalars, block scalars, and multiline double-quoted folds
-		// are decoded by yaml.v3 itself without altering non-double-quoted text.
-		valDoc, err = decodeSingleYAMLDoc(file, corrected)
-		if err != nil {
-			return nil, err
+		if hasMasked {
+			// Parse the corrected original bytes natively with yaml.v3 so single-quoted
+			// literals, plain scalars, block scalars, and multiline double-quoted folds
+			// are decoded by yaml.v3 itself without altering non-double-quoted text.
+			valDoc, err = decodeSingleYAMLDoc(file, corrected)
+			if err != nil {
+				return nil, err
+			}
 		}
 	}
 
 	if err := checkNoYAMLAliases(file, li, posDoc.Content[0]); err != nil {
 		return nil, err
 	}
-	return convertYAMLNode(file, raw, li, valDoc.Content[0], posDoc.Content[0])
+	return convertYAMLNode(file, raw, li, valDoc.Content[0], posDoc.Content[0], false)
 }
 
 func decodeSingleYAMLDoc(file string, src []byte) (*yaml.Node, error) {
@@ -66,11 +186,12 @@ func decodeSingleYAMLDoc(file string, src []byte) (*yaml.Node, error) {
 	return &doc1, nil
 }
 
-// maskSurrogateEscapes replaces any \uD800..\uDFFF (6 bytes) with \u005F (6 bytes)
-// and any \U0000D800..\U0000DFFF (10 bytes) with \U0000005F (10 bytes) in a scratch
-// copy of raw so yaml.v3 can parse the AST with exact byte offsets, lines, and columns.
-func maskSurrogateEscapes(raw []byte) ([]byte, bool) {
-	if !bytes.Contains(raw, []byte(`\u`)) && !bytes.Contains(raw, []byte(`\U`)) {
+// maskDoubleQuotedEscapes replaces any \uD800..\uDFFF (6 bytes) with \u005F (6 bytes),
+// any \U0000D800..\U0000DFFF (10 bytes) with \U0000005F (10 bytes), and any \/ (2 bytes)
+// with \\ (2 bytes) in a scratch copy of raw so yaml.v3 can parse the AST with exact
+// byte offsets, lines, and columns before parser-confirmed double-quoted validation.
+func maskDoubleQuotedEscapes(raw []byte) ([]byte, bool) {
+	if !bytes.Contains(raw, []byte(`\u`)) && !bytes.Contains(raw, []byte(`\U`)) && !bytes.Contains(raw, []byte(`\/`)) {
 		return raw, false
 	}
 	var out []byte
@@ -79,6 +200,14 @@ func maskSurrogateEscapes(raw []byte) ([]byte, bool) {
 			continue
 		}
 		switch raw[i+1] {
+		case '\\':
+			i++
+		case '/':
+			if out == nil {
+				out = append([]byte(nil), raw...)
+			}
+			out[i+1] = '\\'
+			i++
 		case 'u':
 			if i+6 <= len(raw) {
 				if code, err := strconv.ParseUint(string(raw[i+2:i+6]), 16, 16); err == nil && code >= 0xD800 && code <= 0xDFFF {
@@ -126,11 +255,12 @@ func collectDoubleQuotedSpans(raw []byte, li *lineIndex, n *yaml.Node, out *[]dq
 	}
 }
 
-// rewriteDoubleQuotedSurrogates inspects ONLY parser-confirmed DoubleQuotedStyle
-// spans in raw: valid \uD800..\uDBFF\uDC00..\uDFFF pairs are rewritten to
-// \U00XXXXXX for native yaml.v3 decoding; unpaired surrogates fail at the scalar's
-// raw (line, col). All bytes outside double-quoted spans remain untouched.
-func rewriteDoubleQuotedSurrogates(file string, raw []byte, li *lineIndex, posRoot *yaml.Node) ([]byte, error) {
+// inspectAndRewriteDoubleQuoted inspects ONLY parser-confirmed DoubleQuotedStyle
+// spans in raw: non-portable \/ and \' escapes fail at the escape's raw (line, col),
+// valid \uD800..\uDBFF\uDC00..\uDFFF pairs are rewritten to \U00XXXXXX for native
+// yaml.v3 decoding, and unpaired surrogates fail at the scalar's raw (line, col).
+// All bytes outside double-quoted spans remain untouched.
+func inspectAndRewriteDoubleQuoted(file string, raw []byte, li *lineIndex, posRoot *yaml.Node) ([]byte, error) {
 	var spans []dqSpan
 	collectDoubleQuotedSpans(raw, li, posRoot, &spans)
 	if len(spans) == 0 {
@@ -159,6 +289,15 @@ func rewriteDoubleQuotedSurrogates(file string, raw []byte, li *lineIndex, posRo
 			}
 			if b == '\\' && i+1 < len(raw) {
 				esc := raw[i+1]
+				if esc == '/' || esc == '\'' {
+					escLine, escCol := li.offsetToLineCol(i)
+					return nil, &snib.SiteError{
+						File:    file,
+						Line:    escLine,
+						Column:  escCol,
+						Message: fmt.Sprintf("escape sequence \\%c is not allowed in YAML", esc),
+					}
+				}
 				if esc == 'u' && i+6 <= len(raw) {
 					code, err := strconv.ParseUint(string(raw[i+2:i+6]), 16, 16)
 					if err == nil {
@@ -227,7 +366,7 @@ func checkNoYAMLAliases(file string, li *lineIndex, n *yaml.Node) error {
 	return nil
 }
 
-func convertYAMLNode(file string, raw []byte, li *lineIndex, valN, posN *yaml.Node) (*dataNode, error) {
+func convertYAMLNode(file string, raw []byte, li *lineIndex, valN, posN *yaml.Node, inFlow bool) (*dataNode, error) {
 	line := posN.Line
 	col := li.runeColToByteCol(line, posN.Column)
 
@@ -247,6 +386,7 @@ func convertYAMLNode(file string, raw []byte, li *lineIndex, valN, posN *yaml.No
 
 	switch valN.Kind {
 	case yaml.MappingNode:
+		nodeFlow := inFlow || (valN.Style&yaml.FlowStyle != 0)
 		node := &dataNode{kind: nodeMapping, line: line, col: col}
 		seen := map[string]bool{}
 		for i := 0; i+1 < len(valN.Content); i += 2 {
@@ -259,7 +399,7 @@ func convertYAMLNode(file string, raw []byte, li *lineIndex, valN, posN *yaml.No
 			if kVal.Kind == yaml.ScalarNode && kVal.Style == 0 && (kVal.Tag == "!!merge" || kVal.Value == "<<") {
 				return nil, &snib.SiteError{File: file, Line: kLine, Column: kCol, Message: "YAML merge keys are not allowed"}
 			}
-			kNode, err := convertYAMLNode(file, raw, li, kVal, kPos)
+			kNode, err := convertYAMLNode(file, raw, li, kVal, kPos, nodeFlow)
 			if err != nil {
 				return nil, err
 			}
@@ -270,18 +410,29 @@ func convertYAMLNode(file string, raw []byte, li *lineIndex, valN, posN *yaml.No
 				return nil, &snib.SiteError{File: file, Line: kLine, Column: kCol, Message: fmt.Sprintf("duplicate YAML key %q", kNode.value)}
 			}
 			seen[kNode.value] = true
-			vNode, err := convertYAMLNode(file, raw, li, vVal, vPos)
+			vNode, err := convertYAMLNode(file, raw, li, vVal, vPos, nodeFlow)
 			if err != nil {
 				return nil, err
+			}
+			// For a flow mapping key with no ':' value separator (e.g. {a}),
+			// align the synthetic empty value's site with the key's site.
+			if nodeFlow && vVal.Kind == yaml.ScalarNode && vVal.Style == 0 && vVal.Value == "" {
+				kOff := li.lineByteOffset(kLine, kCol)
+				vOff := li.lineByteOffset(vNode.line, vNode.col)
+				if vOff >= kOff && vOff <= len(raw) && !bytes.ContainsRune(raw[kOff:vOff], ':') {
+					vNode.line = kLine
+					vNode.col = kCol
+				}
 			}
 			node.entries = append(node.entries, mapEntry{key: kNode, val: vNode})
 		}
 		return node, nil
 
 	case yaml.SequenceNode:
+		nodeFlow := inFlow || (valN.Style&yaml.FlowStyle != 0)
 		node := &dataNode{kind: nodeSequence, line: line, col: col}
 		for i, elem := range valN.Content {
-			child, err := convertYAMLNode(file, raw, li, elem, posN.Content[i])
+			child, err := convertYAMLNode(file, raw, li, elem, posN.Content[i], nodeFlow)
 			if err != nil {
 				return nil, err
 			}
@@ -294,6 +445,15 @@ func convertYAMLNode(file string, raw []byte, li *lineIndex, valN, posN *yaml.No
 		isDoubleQuoted := style == yaml.DoubleQuotedStyle
 		isSingleQuoted := style == yaml.SingleQuotedStyle
 		isPlain := style == 0
+
+		if inFlow && isPlain && strings.HasSuffix(valN.Value, ":") {
+			return nil, &snib.SiteError{
+				File:    file,
+				Line:    line,
+				Column:  col,
+				Message: fmt.Sprintf("ambiguous flow plain scalar %q ending with ':' is not allowed", valN.Value),
+			}
+		}
 
 		isNull := isPlain && isYAMLNull(valN.Value)
 		isString := isDoubleQuoted || isSingleQuoted || (isPlain && isValidYAMLPlainString(valN.Value))

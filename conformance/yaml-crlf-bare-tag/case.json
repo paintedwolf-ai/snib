@@ -1,0 +1,32 @@
+{
+  "name": "yaml-crlf-bare-tag",
+  "claim": "YAML with CRLF line endings still rejects a bare non-specific '!' tag at exact site 2:4.",
+  "anchors": [
+    "data.yaml"
+  ],
+  "check": {
+    "kind": "subset",
+    "call": "vals",
+    "sides": [
+      {
+        "name": "actual",
+        "query": {
+          "kind": "data_values",
+          "file": "data.yaml",
+          "path": "b"
+        }
+      },
+      {
+        "name": "allowed",
+        "items": [
+          {
+            "key": "bar",
+            "file": "expected.txt",
+            "line": 1,
+            "column": 1
+          }
+        ]
+      }
+    ]
+  }
+}
