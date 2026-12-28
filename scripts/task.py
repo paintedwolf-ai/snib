@@ -102,6 +102,9 @@ class ExecutionContext:
         self.lease.set_child(proc)
         try:
             stdout, stderr = proc.communicate()
+        except BaseException:
+            self.lease.terminate_child()
+            raise
         finally:
             self.lease.set_child(None)
         return subprocess.CompletedProcess(cmd, proc.returncode, stdout, stderr)
@@ -244,13 +247,24 @@ def task_ts_typecheck(ctx: ExecutionContext) -> None:
         shutil.rmtree(clean, ignore_errors=True)
 
 
+def _run_node_tests(ctx: ExecutionContext, pattern: str, env: dict[str, str], *, build: bool = True) -> None:
+    ts_dir = ctx.root / "ts"
+    if build:
+        ctx.check_run(["npm", "run", "build"], cwd=ts_dir, env=env)
+        ctx.check_run(["npx", "tsc", "-p", "tsconfig.test.json"], cwd=ts_dir, env=env)
+    files = sorted(str(p.relative_to(ts_dir)) for p in (ts_dir / "dist-test" / "test").glob(pattern))
+    if not files:
+        raise TaskFailure(f"no compiled TypeScript test files matched ts/dist-test/test/{pattern}", exit_code=1)
+    # Place --test-concurrency before file arguments for Node 20 compatibility.
+    ctx.check_run(["node", "--test", f"--test-concurrency={ctx.workers}", *files], cwd=ts_dir, env=env)
+
+
 def task_ts_test(ctx: ExecutionContext) -> None:
-    require_tools(("node", "npm"), ctx.base_env)
+    require_tools(("node", "npm", "npx"), ctx.base_env)
     require_ts_deps(ctx.root)
     clean = build_isolated_path(TS_ISOLATED_TOOLS, "go", ctx.base_env.get("PATH", ""))
     try:
-        ctx.check_run(["npm", "test", "--", f"--test-concurrency={ctx.workers}"],
-                      cwd=ctx.root / "ts", env=_offline_ts_env(ctx, path=clean, no_go=True))
+        _run_node_tests(ctx, "*.test.js", _offline_ts_env(ctx, path=clean, no_go=True))
     finally:
         shutil.rmtree(clean, ignore_errors=True)
 
@@ -361,13 +375,13 @@ def task_crosslang_go(ctx: ExecutionContext) -> None:
 
 
 def task_crosslang_ts(ctx: ExecutionContext) -> None:
-    require_tools(("go", "node", "npm"), ctx.base_env)
+    require_tools(("go", "node", "npm", "npx"), ctx.base_env)
     require_ts_deps(ctx.root)
     env = {**_offline_ts_env(ctx), "GOPROXY": "off", "GOSUMDB": "off"}
     ts_dir, vw = ctx.root / "ts", _vitest_workers(ctx.workers)
-    ctx.check_run(["npm", "test", "--", f"--test-concurrency={ctx.workers}"], cwd=ts_dir, env=env)
+    _run_node_tests(ctx, "*.test.js", env, build=True)
     ctx.check_run(["npm", "run", "test:vitest", "--", f"--maxWorkers={vw}"], cwd=ts_dir, env=env)
-    ctx.check_run(["npm", "run", "test:crosslang", "--", f"--test-concurrency={ctx.workers}"], cwd=ts_dir, env=env)
+    _run_node_tests(ctx, "*.crosslang.js", env, build=False)
     ctx.check_run(["npm", "run", "test:vitest:crosslang", "--", f"--maxWorkers={vw}"], cwd=ts_dir, env=env)
 
 
@@ -412,9 +426,11 @@ def task_crosslang(ctx: ExecutionContext) -> None:
             "if ip route show | grep -q .; then echo 'Expected no network routes' >&2; exit 1; fi\n"
             f"go test -tags=crosslang -race -count=1 -p={ctx.workers} -parallel={ctx.workers} ./...\n"
             "cd ts\n"
-            f"npm test -- --test-concurrency={ctx.workers}\n"
+            "npm run build\n"
+            "npx tsc -p tsconfig.test.json\n"
+            f"node --test --test-concurrency={ctx.workers} dist-test/test/*.test.js\n"
             f"npm run test:vitest -- --maxWorkers={vw}\n"
-            f"npm run test:crosslang -- --test-concurrency={ctx.workers}\n"
+            f"node --test --test-concurrency={ctx.workers} dist-test/test/*.crosslang.js\n"
             f"npm run test:vitest:crosslang -- --maxWorkers={vw}\n"
         )
         print("snib task: enforcing Linux kernel network namespace isolation (sudo unshare --net)", flush=True)
@@ -466,7 +482,7 @@ def task_self_test(ctx: ExecutionContext) -> None:
     test_dir = ctx.root / "scripts" / "task_tests"
     if not test_dir.is_dir():
         raise TaskFailure(f"missing task test directory: {test_dir}", exit_code=1)
-    ctx.check_run([sys.executable, "-m", "unittest", "discover", "-s", str(test_dir), "-v"], env=ctx.base_env)
+    ctx.check_run([sys.executable, "-B", "-m", "unittest", "discover", "-s", str(test_dir), "-v"], env=ctx.base_env)
 
 
 def task_verify(ctx: ExecutionContext) -> None:

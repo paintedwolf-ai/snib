@@ -633,7 +633,6 @@ def scheduled_lease(queue: Queue, task: str, checkout: Path, *,
 
     def _on_signal(signum, _frame):
         lease._interrupted_signal = signum
-        lease.terminate_child()
         raise InterruptedError(f"received signal {signum}")
 
     with lease:

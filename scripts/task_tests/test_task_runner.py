@@ -108,9 +108,8 @@ class SnibTaskSchedulerBehaviorTest(unittest.TestCase):
             [str(self.checkout_a / "task"), "go:vet"],
             cwd=str(self.checkout_a),
             env=env_a,
-            stdout=subprocess.PIPE,
-            stderr=subprocess.PIPE,
-            text=True,
+            stdout=subprocess.DEVNULL,
+            stderr=subprocess.DEVNULL,
         )
         try:
             _wait_for(lambda: started_a.exists())
@@ -167,9 +166,8 @@ class SnibTaskSchedulerBehaviorTest(unittest.TestCase):
             [str(self.checkout_a / "task"), "go:vet"],
             cwd=str(self.checkout_a),
             env=env_a,
-            stdout=subprocess.PIPE,
-            stderr=subprocess.PIPE,
-            text=True,
+            stdout=subprocess.DEVNULL,
+            stderr=subprocess.DEVNULL,
         )
         try:
             _wait_for(lambda: started_a.exists())
@@ -221,9 +219,8 @@ class SnibTaskSchedulerBehaviorTest(unittest.TestCase):
             [str(self.checkout_a / "task"), "go:fmt"],
             cwd=str(self.checkout_a),
             env=env_a,
-            stdout=subprocess.PIPE,
-            stderr=subprocess.PIPE,
-            text=True,
+            stdout=subprocess.DEVNULL,
+            stderr=subprocess.DEVNULL,
         )
         proc_b = None
         proc_c = None
@@ -322,9 +319,8 @@ class SnibTaskSchedulerBehaviorTest(unittest.TestCase):
             [str(self.checkout_a / "task"), "go:vet"],
             cwd=str(self.checkout_a),
             env=env_a,
-            stdout=subprocess.PIPE,
-            stderr=subprocess.PIPE,
-            text=True,
+            stdout=subprocess.DEVNULL,
+            stderr=subprocess.DEVNULL,
         )
         try:
             _wait_for(lambda: started_a.exists())
@@ -405,9 +401,8 @@ class SnibTaskSchedulerBehaviorTest(unittest.TestCase):
             [str(self.checkout_a / "task"), "exporter:check"],
             cwd=str(self.checkout_a),
             env=env,
-            stdout=subprocess.PIPE,
-            stderr=subprocess.PIPE,
-            text=True,
+            stdout=subprocess.DEVNULL,
+            stderr=subprocess.DEVNULL,
         )
         try:
             _wait_for(lambda: started.exists())
@@ -508,13 +503,15 @@ class SnibTaskSchedulerBehaviorTest(unittest.TestCase):
 
     def test_ts_test_forwards_admitted_worker_concurrency(self) -> None:
         (self.checkout_a / "ts" / "node_modules").mkdir(parents=True, exist_ok=True)
-        args_log = self.tmp / "npm-args.txt"
+        (self.checkout_a / "ts" / "dist-test" / "test").mkdir(parents=True, exist_ok=True)
+        (self.checkout_a / "ts" / "dist-test" / "test" / "sample.test.js").write_text("", encoding="utf-8")
+        args_log = self.tmp / "node-args.txt"
         bin_dir = self.tmp / "bin-ts-conc"
         bin_dir.mkdir(parents=True, exist_ok=True)
-        _make_executable(bin_dir / "node", "#!/usr/bin/env sh\nexit 0\n")
+        _make_executable(bin_dir / "npm", "#!/usr/bin/env sh\nexit 0\n")
         _make_executable(bin_dir / "npx", "#!/usr/bin/env sh\nexit 0\n")
         _make_executable(
-            bin_dir / "npm",
+            bin_dir / "node",
             f'#!/usr/bin/env sh\nprintf "%s\\n" "$@" > "{args_log}"\nexit 0\n',
         )
 
@@ -530,6 +527,10 @@ class SnibTaskSchedulerBehaviorTest(unittest.TestCase):
         self.assertEqual(proc.returncode, 0, proc.stderr)
         recorded = args_log.read_text(encoding="utf-8").splitlines()
         self.assertIn("--test-concurrency=2", recorded)
+        self.assertLess(
+            recorded.index("--test-concurrency=2"),
+            recorded.index("dist-test/test/sample.test.js"),
+        )
 
     def test_malformed_live_lease_fails_closed(self) -> None:
         env = self._base_env(capacity=2)
