@@ -5,16 +5,42 @@ package tsfacts_test
 import (
 	"fmt"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"strings"
 	"sync"
-	"sync/atomic"
 	"testing"
 	"time"
 
 	"github.com/paintedwolf-ai/snib"
 	"github.com/paintedwolf-ai/snib/tsfacts"
 )
+
+func makeCountingNodeWrapper(t *testing.T) (wrapperBin string, readCount func() int) {
+	t.Helper()
+	realNode, err := exec.LookPath("node")
+	if err != nil {
+		t.Fatalf("node not found in PATH: %v", err)
+	}
+	dir := t.TempDir()
+	countFile := filepath.Join(dir, "node-launches.log")
+	wrapperBin = filepath.Join(dir, "node")
+	script := fmt.Sprintf("#!/bin/sh\necho 1 >> %q\nexec %q \"$@\"\n", countFile, realNode)
+	if err := os.WriteFile(wrapperBin, []byte(script), 0o755); err != nil {
+		t.Fatalf("write node wrapper: %v", err)
+	}
+	return wrapperBin, func() int {
+		data, err := os.ReadFile(countFile)
+		if err != nil {
+			return 0
+		}
+		trimmed := strings.TrimSpace(string(data))
+		if trimmed == "" {
+			return 0
+		}
+		return len(strings.Split(trimmed, "\n"))
+	}
+}
 
 func TestTSFactsFailureAndWireIdentityCases(t *testing.T) {
 	t.Run("missing typescript in node_modules", func(t *testing.T) {
@@ -329,14 +355,14 @@ func TestTSFactsFailureAndWireIdentityCases(t *testing.T) {
 }
 
 func TestTSFactsImmutableBatchAndSingleProcess(t *testing.T) {
-	t.Run("single process across many concurrent rules and all 4 extractors", func(t *testing.T) {
+	t.Run("single OS node process across many concurrent rules and all 4 extractors", func(t *testing.T) {
 		dir := setupSimpleTSRepo(t, true)
 		corpus := snib.Load(dir, snib.Layout{})
 		defer corpus.Close()
 
-		var spawns atomic.Int64
+		wrapperNode, readCount := makeCountingNodeWrapper(t)
 		restore := tsfacts.SetRunnerOverrideForTest(&tsfacts.RunnerOverrideForTest{
-			OnSpawn: func() { spawns.Add(1) },
+			NodeBinary: wrapperNode,
 		})
 		defer restore()
 
@@ -431,8 +457,8 @@ func TestTSFactsImmutableBatchAndSingleProcess(t *testing.T) {
 			t.Fatal("expected error for inconsistent batch")
 		}
 
-		if spawns.Load() != 1 {
-			t.Fatalf("expected exactly 1 exporter process across all rules, got %d", spawns.Load())
+		if got := readCount(); got != 1 {
+			t.Fatalf("expected exactly 1 OS node process launch across all rules, got %d", got)
 		}
 	})
 
@@ -441,9 +467,9 @@ func TestTSFactsImmutableBatchAndSingleProcess(t *testing.T) {
 		corpus := snib.Load(dir, snib.Layout{})
 		defer corpus.Close()
 
-		var spawns atomic.Int64
+		wrapperNode, readCount := makeCountingNodeWrapper(t)
 		restore := tsfacts.SetRunnerOverrideForTest(&tsfacts.RunnerOverrideForTest{
-			OnSpawn: func() { spawns.Add(1) },
+			NodeBinary: wrapperNode,
 		})
 		defer restore()
 
@@ -470,8 +496,8 @@ func TestTSFactsImmutableBatchAndSingleProcess(t *testing.T) {
 		if res2.Err == nil {
 			t.Fatal("expected error for second distinct query on singleton batch")
 		}
-		if spawns.Load() != 1 {
-			t.Fatalf("expected 1 spawn for singleton batch, got %d", spawns.Load())
+		if got := readCount(); got != 1 {
+			t.Fatalf("expected 1 OS node launch for singleton batch, got %d", got)
 		}
 	})
 

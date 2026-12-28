@@ -1,3 +1,4 @@
+import { execFileSync } from "node:child_process";
 import assert from "node:assert/strict";
 import fs from "node:fs";
 import os from "node:os";
@@ -83,6 +84,30 @@ var Bad = []Entry{{"unkeyed"}}
   return {
     dir,
     cleanup: () => fs.rmSync(dir, { recursive: true, force: true }),
+  };
+}
+
+function makeCountingGoWrapper(): {
+  readonly binDir: string;
+  readonly countFile: string;
+  readonly readCount: () => number;
+  readonly cleanup: () => void;
+} {
+  const realGo = execFileSync("which", ["go"], { encoding: "utf8" }).trim();
+  const binDir = fs.mkdtempSync(path.join(os.tmpdir(), "snib-go-wrap-"));
+  const countFile = path.join(binDir, "launches.log");
+  const script = `#!/bin/sh\necho 1 >> ${JSON.stringify(countFile)}\nexec ${JSON.stringify(realGo)} "$@"\n`;
+  const wrapperPath = path.join(binDir, "go");
+  fs.writeFileSync(wrapperPath, script, { mode: 0o755 });
+  return {
+    binDir,
+    countFile,
+    readCount: () => {
+      if (!fs.existsSync(countFile)) return 0;
+      const lines = fs.readFileSync(countFile, "utf8").trim().split("\n").filter(Boolean);
+      return lines.length;
+    },
+    cleanup: () => fs.rmSync(binDir, { recursive: true, force: true }),
   };
 }
 
@@ -211,7 +236,7 @@ describe("r.go cross-language integration (requires Go toolchain)", () => {
     }
   });
 
-  it("preserves ambient GOFLAGS=-tags=enterprise when buildContext is omitted", async () => {
+  it("preserves ambient GOFLAGS=-tags=enterprise when buildContext is omitted, and overrides it when buildContext is explicit {}", async () => {
     const snibRoot = findSnibRoot();
     const dir = fs.mkdtempSync(path.join(os.tmpdir(), "snib-go-goflags-"));
     try {
@@ -232,9 +257,10 @@ describe("r.go cross-language integration (requires Go toolchain)", () => {
       _setGoRunnerOverrideForTest({
         env: { ...process.env, GOFLAGS: "-tags=enterprise" },
       });
-      const snib = await open({ root: dir, go: { module: "." } });
+      // 1. Omitted buildContext inherits ambient GOFLAGS=-tags=enterprise.
+      const snibDefault = await open({ root: dir, go: { module: "." } });
       try {
-        await snib.assert(invariant({
+        await snibDefault.assert(invariant({
           name: "ambient-goflags",
           claim: "Ambient GOFLAGS=-tags=enterprise is preserved when buildContext is omitted.",
           anchors: ["pkg/base.go"],
@@ -254,10 +280,39 @@ describe("r.go cross-language integration (requires Go toolchain)", () => {
           },
         }));
       } finally {
-        _setGoRunnerOverrideForTest(undefined);
-        await snib.close();
+        await snibDefault.close();
       }
+
+      // 2. Explicit buildContext: { tags: [] } (and {}) overrides ambient GOFLAGS.
+      for (const explicitCtx of [{}, { tags: [] }] as const) {
+        const snibExplicit = await open({
+          root: dir,
+          go: { module: ".", buildContext: explicitCtx },
+        });
+        try {
+          await snibExplicit.assert(invariant({
+            name: "explicit-empty-buildctx",
+            claim: "Explicit buildContext overrides ambient GOFLAGS=-tags=enterprise.",
+            anchors: ["pkg/base.go"],
+            async check(r) {
+              const items = await r.go.stringConstants("pkg", "Feature", "value");
+              r.exactCoverage(
+                "feat",
+                { name: "got", items },
+                {
+                  name: "want",
+                  items: [{ key: "base", file: "pkg/base.go", line: 1, column: 1 }],
+                },
+              );
+            },
+          }));
+        } finally {
+          await snibExplicit.close();
+        }
+      }
+      _setGoRunnerOverrideForTest(undefined);
     } finally {
+      _setGoRunnerOverrideForTest(undefined);
       fs.rmSync(dir, { recursive: true, force: true });
     }
   });
@@ -303,11 +358,11 @@ describe("r.go cross-language integration (requires Go toolchain)", () => {
     }
   });
 
-  it("handles allowed-empty Go collection alongside populated sibling in one batch and runs exactly 1 snib-facts process", async () => {
+  it("handles allowed-empty Go collection alongside populated sibling in one batch and launches exactly 1 OS go process", async () => {
     const repo = makeGoRepo("v0.4.0");
-    let spawns = 0;
+    const wrapper = makeCountingGoWrapper();
     _setGoRunnerOverrideForTest({
-      onSpawn: () => { spawns++; },
+      env: { ...process.env, PATH: `${wrapper.binDir}${path.delimiter}${process.env["PATH"] ?? ""}` },
     });
 
     const queries: GoQuery[] = [
@@ -398,10 +453,11 @@ describe("r.go cross-language integration (requires Go toolchain)", () => {
       assert.equal(undeclaredRes.passed, false);
       assert.ok(undeclaredRes.findings.some((f) => f.kind === "error" && f.message.includes("undeclared")));
 
-      assert.equal(spawns, 1, `expected exactly 1 snib-facts spawn, got ${spawns}`);
+      assert.equal(wrapper.readCount(), 1, `expected exactly 1 OS go process launch, got ${wrapper.readCount()}`);
     } finally {
       _setGoRunnerOverrideForTest(undefined);
       await snib.close();
+      wrapper.cleanup();
       repo.cleanup();
     }
   });

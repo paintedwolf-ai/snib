@@ -499,12 +499,6 @@ function parseAndValidateResponse(
   return { ok: true, byKey };
 }
 
-interface GoListModuleInfo {
-  readonly Path?: string;
-  readonly Version?: string;
-  readonly Main?: boolean;
-}
-
 interface ActiveProcess {
   readonly cancel: () => void;
   readonly exited: Promise<void>;
@@ -557,114 +551,7 @@ function killProcessGroup(pid: number | undefined, child: ReturnType<typeof spaw
   }
 }
 
-function verifySnibModuleVersion(
-  goBin: string,
-  moduleAbs: string,
-  corpusRoot: string,
-  env: NodeJS.ProcessEnv,
-  timeoutMs: number,
-  activeProcs: Set<ActiveProcess>,
-  isClosed: () => boolean,
-): Promise<string | null> {
-  if (isClosed()) {
-    return Promise.resolve("session closed while verifying Go module");
-  }
-  return new Promise<string | null>((resolve) => {
-    let settled = false;
-    let resolveExited!: () => void;
-    const exited = new Promise<void>((r) => {
-      resolveExited = r;
-    });
-
-    const finish = (errMsg: string | null): void => {
-      if (settled) return;
-      settled = true;
-      clearTimeout(timer);
-      resolve(errMsg);
-    };
-
-    const useProcessGroup = process.platform !== "win32";
-    const child = spawn(goBin, ["list", "-mod=readonly", "-m", "-json", "github.com/paintedwolf-ai/snib"], {
-      cwd: moduleAbs,
-      env,
-      shell: false,
-      detached: useProcessGroup,
-      stdio: ["ignore", "pipe", "pipe"],
-    });
-
-    const handle: ActiveProcess = {
-      cancel: () => {
-        killProcessGroup(child.pid, child, useProcessGroup);
-        finish("session closed while verifying Go module");
-      },
-      exited,
-    };
-    activeProcs.add(handle);
-
-    const stdoutChunks: Buffer[] = [];
-    const stderrChunks: Buffer[] = [];
-    child.stdout.on("data", (chunk: Buffer) => stdoutChunks.push(chunk));
-    child.stderr.on("data", (chunk: Buffer) => stderrChunks.push(chunk));
-
-    const timer = setTimeout(() => {
-      killProcessGroup(child.pid, child, useProcessGroup);
-      finish(
-        `go list timed out after ${timeoutMs}ms; ensure the Go toolchain is installed and go.mod requires github.com/paintedwolf-ai/snib v${RELEASE_VERSION}`,
-      );
-    }, timeoutMs);
-    timer.unref?.();
-
-    child.on("error", (err: NodeJS.ErrnoException) => {
-      activeProcs.delete(handle);
-      resolveExited();
-      if (err.code === "ENOENT") {
-        finish(`go not found in PATH; install the Go toolchain (Go 1.23 or later) to read Go facts`);
-        return;
-      }
-      finish(
-        `failed to run go list: ${err.message}; install the Go toolchain and require github.com/paintedwolf-ai/snib v${RELEASE_VERSION} in go.mod`,
-      );
-    });
-
-    child.on("close", (code, signal) => {
-      activeProcs.delete(handle);
-      resolveExited();
-      const stderr = Buffer.concat(stderrChunks).toString("utf8").trim();
-      if (code !== 0) {
-        const detail = stderr || (signal ? `killed by signal ${signal}` : `exit code ${String(code)}`);
-        const layoutHint = layoutDiagnosticSuffix(moduleAbs, corpusRoot);
-        finish(
-          `failed to verify github.com/paintedwolf-ai/snib requirement (${detail})${layoutHint}; add github.com/paintedwolf-ai/snib v${RELEASE_VERSION} to a standalone go.mod`,
-        );
-        return;
-      }
-      const stdout = Buffer.concat(stdoutChunks).toString("utf8").trim();
-      let mod: GoListModuleInfo;
-      try {
-        mod = JSON.parse(stdout) as GoListModuleInfo;
-      } catch {
-        finish(
-          `failed to parse go list output for github.com/paintedwolf-ai/snib; ensure go.mod requires github.com/paintedwolf-ai/snib v${RELEASE_VERSION}`,
-        );
-        return;
-      }
-      if (mod.Main === true) {
-        finish(null);
-        return;
-      }
-      const wantVersion = `v${RELEASE_VERSION}`;
-      if (mod.Version !== wantVersion) {
-        finish(
-          `go.mod requires github.com/paintedwolf-ai/snib ${mod.Version || "(none)"}, expected ${wantVersion} to match @paintedwolf/snib@${RELEASE_VERSION}; update go.mod to require github.com/paintedwolf-ai/snib ${wantVersion}`,
-        );
-        return;
-      }
-      finish(null);
-    });
-  });
-}
-
-async function executeGoFacts(
+function executeGoFacts(
   corpusRoot: string,
   moduleRel: string,
   buildContext: GoBuildContext | undefined,
@@ -673,7 +560,7 @@ async function executeGoFacts(
   isClosed: () => boolean,
 ): Promise<GoBatchResult> {
   if (isClosed()) {
-    return { ok: false, message: "session closed before Go facts exporter started" };
+    return Promise.resolve({ ok: false, message: "session closed before Go facts exporter started" });
   }
   const ordered: { readonly id: string; readonly key: string; readonly query: GoQuery }[] = [];
   const seenKeys = new Set<string>();
@@ -686,10 +573,10 @@ async function executeGoFacts(
 
   const moduleAbs = path.resolve(corpusRoot, moduleRel);
   if (!fs.existsSync(moduleAbs) || !fs.statSync(moduleAbs).isDirectory()) {
-    return {
+    return Promise.resolve({
       ok: false,
       message: `Go module directory "${moduleRel}" does not exist; configure go.module and ensure go.mod requires github.com/paintedwolf-ai/snib v${RELEASE_VERSION}`,
-    };
+    });
   }
 
   const req: GoFactsRequest = {
@@ -715,26 +602,6 @@ async function executeGoFacts(
     GONOPROXY: "none",
     GOSUMDB: "off",
   };
-
-  if (cmd === "go" && override?.args === undefined) {
-    const modErr = await verifySnibModuleVersion(
-      cmd,
-      moduleAbs,
-      corpusRoot,
-      env,
-      timeoutMs,
-      activeProcs,
-      isClosed,
-    );
-    if (modErr !== null) {
-      override?.onSpawn?.();
-      return { ok: false, message: modErr };
-    }
-  }
-
-  if (isClosed()) {
-    return { ok: false, message: "session closed while starting Go facts exporter" };
-  }
 
   return new Promise<GoBatchResult>((resolve) => {
     let settled = false;
