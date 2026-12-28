@@ -352,6 +352,59 @@ export class TsProject {
     visitedDecls: Set<ts.Node> = new Set(),
   ): EvidenceFailure | null {
     let failure: EvidenceFailure | null = null;
+    const checkSelectedIndexedProperties = (node: ts.IndexedAccessTypeNode): void => {
+      const indexType = this.checker.getTypeFromTypeNode(node.indexType);
+      const keyNames: string[] = [];
+      if (indexType.isStringLiteral()) {
+        keyNames.push(indexType.value);
+      } else if (indexType.isUnion() && indexType.types.every((m) => m.isStringLiteral())) {
+        for (const m of indexType.types) {
+          if (m.isStringLiteral()) {
+            keyNames.push(m.value);
+          }
+        }
+      }
+      if (keyNames.length === 0) return;
+
+      const objType = this.checker.getTypeFromTypeNode(node.objectType);
+      const objMembers = objType.isUnion() ? objType.types : [objType];
+      for (const objMember of objMembers) {
+        for (const keyName of keyNames) {
+          const propSym = this.checker.getPropertyOfType(objMember, keyName);
+          if (!propSym) continue;
+          const utf8Failure = this.checkSymbolContributingUtf8(propSym, site, visitedDecls);
+          if (utf8Failure) {
+            failure = utf8Failure;
+            return;
+          }
+          if (!propSym.declarations) continue;
+          for (const decl of propSym.declarations) {
+            if (visitedDecls.has(decl)) continue;
+            visitedDecls.add(decl);
+            if (
+              (ts.isPropertySignature(decl) || ts.isPropertyDeclaration(decl)) &&
+              decl.type
+            ) {
+              visit(decl.type);
+              if (failure) return;
+            } else if (ts.isPropertyAssignment(decl)) {
+              const sub = this.findInvalidUtf8InExpression(decl.initializer, site, visitedDecls);
+              if (sub) {
+                failure = sub;
+                return;
+              }
+            } else if (ts.isShorthandPropertyAssignment(decl)) {
+              const sub = this.findInvalidUtf8InExpression(decl.name, site, visitedDecls);
+              if (sub) {
+                failure = sub;
+                return;
+              }
+            }
+          }
+        }
+      }
+    };
+
     const visit = (node: ts.Node): void => {
       if (failure) return;
       if (ts.isIdentifier(node) || ts.isPropertyAccessExpression(node)) {
@@ -609,13 +662,21 @@ export class TsProject {
     }
 
     const unwrappedAliasType = unwrapTypeNode(alias.type);
-    if (ts.isUnionTypeNode(unwrappedAliasType)) {
+    if (
+      ts.isUnionTypeNode(unwrappedAliasType) ||
+      (ts.isTypeReferenceNode(unwrappedAliasType) &&
+        (!unwrappedAliasType.typeArguments || unwrappedAliasType.typeArguments.length === 0)) ||
+      (ts.isImportTypeNode(unwrappedAliasType) &&
+        (!unwrappedAliasType.typeArguments || unwrappedAliasType.typeArguments.length === 0))
+    ) {
       const unionFailure = this.validateExplicitUnionNode(
         unwrappedAliasType,
         sourceFile,
         normFile,
         symbol,
         hasUtf8Bom,
+        undefined,
+        new Set([alias]),
       );
       if (unionFailure) {
         return { ok: false, failure: unionFailure };
@@ -677,24 +738,6 @@ export class TsProject {
       );
       if (sub) {
         failure = sub;
-        return;
-      }
-      if (!decl.typeParameters || decl.typeParameters.length === 0) {
-        const unwrappedDeclType = unwrapTypeNode(decl.type);
-        if (ts.isUnionTypeNode(unwrappedDeclType)) {
-          const declSf = decl.getSourceFile();
-          const unionFailure = this.validateExplicitUnionNode(
-            unwrappedDeclType,
-            declSf,
-            this.displaySourcePath(declSf),
-            symbol,
-            this.getUtf8Meta(declSf).hasBom,
-            site,
-          );
-          if (unionFailure) {
-            failure = unionFailure;
-          }
-        }
       }
     };
 
@@ -827,6 +870,59 @@ export class TsProject {
       }
     };
 
+    const checkSelectedIndexedProperties = (node: ts.IndexedAccessTypeNode): void => {
+      const indexType = this.checker.getTypeFromTypeNode(node.indexType);
+      const keyNames: string[] = [];
+      if (indexType.isStringLiteral()) {
+        keyNames.push(indexType.value);
+      } else if (indexType.isUnion() && indexType.types.every((m) => m.isStringLiteral())) {
+        for (const m of indexType.types) {
+          if (m.isStringLiteral()) {
+            keyNames.push(m.value);
+          }
+        }
+      }
+      if (keyNames.length === 0) return;
+
+      const objType = this.checker.getTypeFromTypeNode(node.objectType);
+      const objMembers = objType.isUnion() ? objType.types : [objType];
+      for (const objMember of objMembers) {
+        for (const keyName of keyNames) {
+          const propSym = this.checker.getPropertyOfType(objMember, keyName);
+          if (!propSym) continue;
+          const utf8Failure = this.checkSymbolContributingUtf8(propSym, site, visitedDecls);
+          if (utf8Failure) {
+            failure = utf8Failure;
+            return;
+          }
+          if (!propSym.declarations) continue;
+          for (const decl of propSym.declarations) {
+            if (visitedDecls.has(decl)) continue;
+            visitedDecls.add(decl);
+            if (
+              (ts.isPropertySignature(decl) || ts.isPropertyDeclaration(decl)) &&
+              decl.type
+            ) {
+              visit(decl.type);
+              if (failure) return;
+            } else if (ts.isPropertyAssignment(decl)) {
+              const sub = this.findInvalidUtf8InExpression(decl.initializer, site, visitedDecls);
+              if (sub) {
+                failure = sub;
+                return;
+              }
+            } else if (ts.isShorthandPropertyAssignment(decl)) {
+              const sub = this.findInvalidUtf8InExpression(decl.name, site, visitedDecls);
+              if (sub) {
+                failure = sub;
+                return;
+              }
+            }
+          }
+        }
+      }
+    };
+
     const visit = (node: ts.Node): void => {
       if (failure) return;
 
@@ -922,6 +1018,8 @@ export class TsProject {
         visit(node.indexType);
         if (failure) return;
         checkIndexedObjectBase(node.objectType);
+        if (failure) return;
+        checkSelectedIndexedProperties(node);
         return;
       }
 
@@ -939,6 +1037,7 @@ export class TsProject {
     symbol: string,
     hasUtf8Bom: boolean,
     overrideSite?: Site,
+    visitedAliases: Set<ts.TypeAliasDeclaration> = new Set(),
   ): EvidenceFailure | null {
     const unwrapped = unwrapTypeNode(typeNode);
     if (ts.isUnionTypeNode(unwrapped)) {
@@ -950,6 +1049,7 @@ export class TsProject {
           symbol,
           hasUtf8Bom,
           overrideSite,
+          visitedAliases,
         );
         if (failure) return failure;
       }
@@ -964,6 +1064,43 @@ export class TsProject {
         unwrapped.getStart(sourceFile),
         hasUtf8Bom,
       );
+
+    if (
+      (ts.isTypeReferenceNode(unwrapped) &&
+        (!unwrapped.typeArguments || unwrapped.typeArguments.length === 0)) ||
+      (ts.isImportTypeNode(unwrapped) &&
+        (!unwrapped.typeArguments || unwrapped.typeArguments.length === 0))
+    ) {
+      const rawSym = ts.isTypeReferenceNode(unwrapped)
+        ? this.checker.getSymbolAtLocation(unwrapped.typeName)
+        : unwrapped.qualifier
+          ? this.checker.getSymbolAtLocation(unwrapped.qualifier)
+          : undefined;
+      const resolvedSym = this.resolveTargetSymbol(rawSym);
+      if (resolvedSym?.declarations) {
+        for (const decl of resolvedSym.declarations) {
+          if (
+            ts.isTypeAliasDeclaration(decl) &&
+            (!decl.typeParameters || decl.typeParameters.length === 0) &&
+            !this.program.isSourceFileDefaultLibrary(decl.getSourceFile()) &&
+            !visitedAliases.has(decl)
+          ) {
+            visitedAliases.add(decl);
+            const declSf = decl.getSourceFile();
+            const sub = this.validateExplicitUnionNode(
+              decl.type,
+              declSf,
+              this.displaySourcePath(declSf),
+              symbol,
+              this.getUtf8Meta(declSf).hasBom,
+              memberSite,
+              visitedAliases,
+            );
+            if (sub) return sub;
+          }
+        }
+      }
+    }
     if (
       unwrapped.kind === ts.SyntaxKind.NullKeyword ||
       unwrapped.kind === ts.SyntaxKind.UndefinedKeyword

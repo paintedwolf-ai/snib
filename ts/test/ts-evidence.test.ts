@@ -851,6 +851,11 @@ describe("TypeScript evidence", () => {
           `type Row = { id: "a" | "b"; metadata: any };`,
           `export type GoodIndexed = Row["id"];`,
           `export type BadIndexed = Row["metadata"];`,
+          `type BadFieldRow = { id: Extract<"a", import("./missing.js").X>; metadata: any };`,
+          `export type BadIndexedSelected = BadFieldRow["id"];`,
+          ``,
+          `type Mixed = "a" | 1;`,
+          `export type FilteredMixed = Extract<Mixed, string>;`,
           ``,
           `declare function on(name: "open" | "close", ...rest: unknown[]): void;`,
           `type FirstArg<F> = F extends (a: infer A, ...rest: any[]) => any ? A : never;`,
@@ -869,6 +874,7 @@ describe("TypeScript evidence", () => {
         try {
           const passingCases: readonly { symbol: string; expected: readonly string[] }[] = [
             { symbol: "GoodIndexed", expected: ["a", "b"] },
+            { symbol: "FilteredMixed", expected: ["a"] },
             { symbol: "EventName", expected: ["close", "open"] },
             { symbol: "NonEmptyWithNever", expected: ["general"] },
           ];
@@ -895,7 +901,7 @@ describe("TypeScript evidence", () => {
             );
           }
 
-          for (const badSym of ["BadIndexed", "DirectAnyArg", "AllNever"]) {
+          for (const badSym of ["BadIndexed", "BadIndexedSelected", "DirectAnyArg", "AllNever"]) {
             const res = await snib.evaluate(
               invariant({
                 name: `fail-${badSym}`,
