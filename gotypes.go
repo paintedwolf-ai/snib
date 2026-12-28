@@ -34,9 +34,13 @@ type Program struct {
 
 	corpus         *GoCorpus
 	layout         Layout
+	ctx            BuildContext
+	env            []string
+	listFlags      []string
 	imp            *programImporter
 	onDemandUnits  *atomic.Int64
 	onDemandChecks *atomic.Int64
+	extCache       sync.Map // pkgPath -> *onceValue[*types.Package]
 
 	listingOnce sync.Once
 	listingErr  error
@@ -91,17 +95,112 @@ func (p *TypedPackage) Syntax() []*ast.File {
 	return p.syntax
 }
 
-// Types returns the type-checked program; a failure ends the check.
-func (c *Corpus) Types() *Program {
+// Context returns the build context this program was type-checked under.
+func (p *Program) Context() BuildContext {
+	return p.ctx
+}
+
+// ImportPackage loads and caches a package's types in this program's build
+// context, using export data on demand for packages outside the main module.
+func (p *Program) ImportPackage(pkgPath string) (*types.Package, error) {
+	if tp, ok := p.Packages[pkgPath]; ok {
+		return tp.Types, nil
+	}
+	if pkg, ok := p.imp.getImported(pkgPath); ok {
+		return pkg, nil
+	}
+	raw, _ := p.extCache.LoadOrStore(pkgPath, &onceValue[*types.Package]{})
+	return raw.(*onceValue[*types.Package]).get(func() (*types.Package, error) {
+		if p.imp.hasExport(pkgPath) {
+			return p.imp.Import(pkgPath)
+		}
+		args := append(append([]string(nil), p.listFlags...), "-deps", "-export", pkgPath)
+		deps, err := goListRaw(p.corpus.ModuleDir, p.env, fullListFields, args...)
+		if err != nil {
+			return nil, err
+		}
+		more := make(map[string]string, len(deps))
+		var targetPkg *listedPackage
+		for i := range deps {
+			dp := &deps[i]
+			if dp.ImportPath == pkgPath {
+				targetPkg = dp
+			}
+			if dp.Error == nil && dp.Export != "" {
+				more[dp.ImportPath] = dp.Export
+			}
+		}
+		if targetPkg == nil {
+			return nil, fmt.Errorf("package %s not found", pkgPath)
+		}
+		if targetPkg.Error != nil {
+			return nil, fmt.Errorf("package %s: %s", pkgPath, targetPkg.Error.Err)
+		}
+		p.imp.addExports(more)
+		return p.imp.Import(pkgPath)
+	})
+}
+
+// ResolveImportPattern resolves a Go import path or subtree pattern (e.g.
+// "net/http" or "golang.org/x/...") in this program's build context and returns
+// the matching import paths that resolved without error.
+func (p *Program) ResolveImportPattern(pattern string) ([]string, error) {
+	args := append(append([]string(nil), p.listFlags...), pattern)
+	listed, err := goListRaw(p.corpus.ModuleDir, p.env, "ImportPath,Error", args...)
+	if err != nil {
+		return nil, err
+	}
+	var out []string
+	for _, pkg := range listed {
+		if pkg.Error == nil && pkg.ImportPath != "" {
+			out = append(out, pkg.ImportPath)
+		}
+	}
+	return out, nil
+}
+
+func (c *Corpus) programAt(idx int) *Program {
 	g := c.Go()
-	prog, err := c.typed.get(func() (*Program, error) {
+	ctxs := c.layout.resolvedContexts()
+	c.progMu.Lock()
+	if len(c.progSlots) != len(ctxs) {
+		c.progSlots = make([]*onceValue[*Program], len(ctxs))
+		for i := range c.progSlots {
+			c.progSlots[i] = &onceValue[*Program]{}
+		}
+	}
+	slot := c.progSlots[idx]
+	c.progMu.Unlock()
+
+	prog, err := slot.get(func() (*Program, error) {
 		c.typings.Add(1)
-		return typeCheck(g, &c.onDemandUnits, &c.onDemandChecks)
+		fixEnv, err := c.fixtureEnv()
+		if err != nil {
+			return nil, err
+		}
+		return typeCheckContext(g, ctxs[idx], fixEnv, idx == 0, &c.onDemandUnits, &c.onDemandChecks)
 	})
 	if err != nil {
 		panic(abort{fmt.Errorf("type-check Go corpus: %w", err)})
 	}
 	return prog
+}
+
+// Types returns the type-checked program for the primary build context; a
+// failure ends the check.
+func (c *Corpus) Types() *Program {
+	return c.programAt(0)
+}
+
+// Programs returns the type-checked program for every build context declared
+// in Layout.Contexts (or the single host context when Layout.Contexts is empty).
+func (c *Corpus) Programs() []*Program {
+	ctxs := c.layout.resolvedContexts()
+	out := make([]*Program, len(ctxs))
+	for i := range ctxs {
+		out[i] = c.programAt(i)
+	}
+	return out
 }
 
 type listedPackage struct {
@@ -169,8 +268,9 @@ func (g *GoCorpus) listError(pkg listedPackage) error {
 	return err
 }
 
-func (g *GoCorpus) goList(args ...string) ([]listedPackage, error) {
-	pkgs, err := goListRaw(g.ModuleDir, g.layout.GoEnv, fullListFields, args...)
+func (g *GoCorpus) goListWith(env, flags []string, args ...string) ([]listedPackage, error) {
+	allArgs := append(append([]string(nil), flags...), args...)
+	pkgs, err := goListRaw(g.ModuleDir, env, fullListFields, allArgs...)
 	if err != nil {
 		return nil, err
 	}
@@ -182,8 +282,9 @@ func (g *GoCorpus) goList(args ...string) ([]listedPackage, error) {
 	return pkgs, nil
 }
 
-func goListNames(moduleDir string, env []string, importPaths []string) ([]listedPackage, error) {
-	return goListRaw(moduleDir, env, "ImportPath,Name,Error", importPaths...)
+func goListNames(moduleDir string, env, flags, importPaths []string) ([]listedPackage, error) {
+	args := append(append([]string(nil), flags...), importPaths...)
+	return goListRaw(moduleDir, env, "ImportPath,Name,Error", args...)
 }
 
 func listPatterns(moduleDir string, roots []string) []string {
@@ -282,7 +383,9 @@ func (g *GoCorpus) listPackages() ([]listedPackage, error) {
 			g.listErr = errors.New("no Go roots found for listing")
 			return
 		}
-		g.listed, g.listErr = goListRaw(g.ModuleDir, g.layout.GoEnv, listMetaFields, append([]string{"-deps"}, patterns...)...)
+		args := append(append([]string(nil), g.baseFlags...), "-deps")
+		args = append(args, patterns...)
+		g.listed, g.listErr = goListRaw(g.ModuleDir, g.baseEnv, listMetaFields, args...)
 		if g.listErr == nil {
 			g.buildCoverageIndex()
 			g.listDone.Store(true)
@@ -371,20 +474,40 @@ func sourceImportPath(importPath string) string {
 	return src
 }
 
-func typeCheck(g *GoCorpus, onDemandUnits, onDemandChecks *atomic.Int64) (*Program, error) {
+func typeCheckContext(g *GoCorpus, rc resolvedContext, fixtureEnv []string, isPrimary bool, onDemandUnits, onDemandChecks *atomic.Int64) (*Program, error) {
 	layout := g.layout
-	listed, err := g.listPackages()
+	env := rc.goEnv(fixtureEnv)
+	flags := rc.goListFlags()
+
+	var listed []listedPackage
+	var err error
+	if isPrimary {
+		listed, err = g.listPackages()
+	} else {
+		allRoots := append(append([]string(nil), layout.goRoots()...), layout.sourceRoots()...)
+		patterns := listPatterns(g.ModuleDir, allRoots)
+		if len(patterns) == 0 {
+			return nil, errors.New("no Go roots found for listing")
+		}
+		args := append(append([]string(nil), flags...), "-deps")
+		args = append(args, patterns...)
+		listed, err = goListRaw(g.ModuleDir, env, listMetaFields, args...)
+	}
 	if err != nil {
 		return nil, err
 	}
 	upFront := upFrontMainPackages(g.ModuleDir, g.Module, listed, layout)
 	var local []listedPackage
 	isLocal := map[string]bool{}
+	var sawBuildConstraintExcluded bool
 	for _, pkg := range listed {
 		if pkg.Error != nil {
 			if isListedPackageExcluded(g.ModuleDir, g.Module, pkg, layout) ||
-				!upFront[pkg.ImportPath] ||
-				isBuildConstraintOnlyError(pkg) {
+				!upFront[pkg.ImportPath] {
+				continue
+			}
+			if isBuildConstraintOnlyError(pkg) {
+				sawBuildConstraintExcluded = true
 				continue
 			}
 			return nil, g.listError(pkg)
@@ -401,7 +524,7 @@ func typeCheck(g *GoCorpus, onDemandUnits, onDemandChecks *atomic.Int64) (*Progr
 			isLocal[pkg.ImportPath] = true
 		}
 	}
-	if len(local) == 0 {
+	if len(local) == 0 && !sawBuildConstraintExcluded {
 		return nil, errors.New("go list found no module packages")
 	}
 	external := map[string]bool{}
@@ -414,7 +537,7 @@ func typeCheck(g *GoCorpus, onDemandUnits, onDemandChecks *atomic.Int64) (*Progr
 	}
 	exports := map[string]string{}
 	if len(external) > 0 {
-		deps, err := g.goList(append([]string{"-deps", "-export"}, sortedKeys(external)...)...)
+		deps, err := g.goListWith(env, flags, append([]string{"-deps", "-export"}, sortedKeys(external)...)...)
 		if err != nil {
 			return nil, err
 		}
@@ -430,6 +553,9 @@ func typeCheck(g *GoCorpus, onDemandUnits, onDemandChecks *atomic.Int64) (*Progr
 		byFile:         map[*GoFile]*TypedPackage{},
 		corpus:         g,
 		layout:         layout,
+		ctx:            rc.ctx,
+		env:            env,
+		listFlags:      flags,
 		imp:            imp,
 		onDemandUnits:  onDemandUnits,
 		onDemandChecks: onDemandChecks,
@@ -605,16 +731,18 @@ func checkPackage(g *GoCorpus, imp types.Importer, pkg listedPackage) (*TypedPac
 }
 
 type programImporter struct {
-	mu      sync.Mutex
-	local   map[string]*types.Package
-	exports map[string]string
-	export  types.Importer
+	mu       sync.Mutex
+	local    map[string]*types.Package
+	imported map[string]*types.Package
+	exports  map[string]string
+	export   types.Importer
 }
 
 func newProgramImporter(fset *token.FileSet, exports map[string]string) *programImporter {
 	imp := &programImporter{
-		local:   map[string]*types.Package{},
-		exports: exports,
+		local:    map[string]*types.Package{},
+		imported: map[string]*types.Package{},
+		exports:  exports,
 	}
 	imp.export = importer.ForCompiler(fset, "gc", func(p string) (io.ReadCloser, error) {
 		expPath := imp.exports[p]
@@ -636,6 +764,16 @@ func (i *programImporter) getLocal(p string) (*types.Package, bool) {
 	i.mu.Lock()
 	defer i.mu.Unlock()
 	pkg, ok := i.local[p]
+	return pkg, ok
+}
+
+func (i *programImporter) getImported(p string) (*types.Package, bool) {
+	i.mu.Lock()
+	defer i.mu.Unlock()
+	if pkg, ok := i.local[p]; ok {
+		return pkg, true
+	}
+	pkg, ok := i.imported[p]
 	return pkg, ok
 }
 
@@ -661,7 +799,14 @@ func (i *programImporter) Import(p string) (*types.Package, error) {
 	if pkg, ok := i.local[p]; ok {
 		return pkg, nil
 	}
-	return i.export.Import(p)
+	if pkg, ok := i.imported[p]; ok {
+		return pkg, nil
+	}
+	pkg, err := i.export.Import(p)
+	if err == nil && pkg != nil {
+		i.imported[p] = pkg
+	}
+	return pkg, err
 }
 
 type onDemandUnit struct {
@@ -748,7 +893,9 @@ func (p *Program) loadOnDemandListing() error {
 	if len(patterns) == 0 {
 		return nil
 	}
-	listed, err := goListRaw(g.ModuleDir, p.layout.GoEnv, fullListFields, append([]string{"-test", "-deps"}, patterns...)...)
+	args := append(append([]string(nil), p.listFlags...), "-test", "-deps")
+	args = append(args, patterns...)
+	listed, err := goListRaw(g.ModuleDir, p.env, fullListFields, args...)
 	if err != nil {
 		return err
 	}
@@ -881,7 +1028,9 @@ func (p *Program) loadOnDemandListing() error {
 			extKeys = append(extKeys, dep)
 		}
 		if len(extKeys) > 0 {
-			deps, err := goListRaw(g.ModuleDir, p.layout.GoEnv, fullListFields, append([]string{"-deps", "-export"}, extKeys...)...)
+			args := append(append([]string(nil), p.listFlags...), "-deps", "-export")
+			args = append(args, extKeys...)
+			deps, err := goListRaw(g.ModuleDir, p.env, fullListFields, args...)
 			if err != nil {
 				return err
 			}

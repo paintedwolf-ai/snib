@@ -21,17 +21,24 @@ order.
 | `r.Report(format, args...)` | `r.Report(snib.ID{Call, Finding}, format, args...)` (siteless findings require an empty `Key` and cannot be exempted) |
 | `Finding` (`File`, `Line`, `Key`, `Message`, `Reason`) | `Finding` gains `Call`, `Name`, `Column` (1-based byte column), and `Evidence []InputSite` |
 | `InputSite` (`File`, `Line`, `Key`) | `InputSite` gains `Column` (1-based byte column; `0` means unknown) |
-| `Result.StaleExemptions []string` | `Result.StaleExemptions []snib.ID`; `Result` also gains `ConsumedExemptions []snib.ID` |
+| `Result.StaleExemptions []string` | `Result.StaleExemptions []snib.ID`; `Result` also gains `ConsumedExemptions []snib.ID` and `Unexamined []string` |
+| `Layout.GoEnv []string` | Replaced by `Layout.Contexts []snib.BuildContext` and `Layout.Unexamined []snib.UnexaminedFile` |
 | `GoFile.Site(pos)` returning `file:Name` for methods | `GoFile.Site(pos)` now includes the receiver (`file:T.Name` or `file:(*T).Name`) and `file:<package>` for package-level sites; update method exemption keys accordingly |
 | `snibtest.ExpectSite(t, findings, file, line, key)` | `snibtest.ExpectSite(t, findings, file, line, column, snib.ID{Call, Finding, Key})` |
 | `snibtest.ExpectSites(t, findings, want)` | Now asserts `Call`, `Name`, `File`, `Line`, `Column`, `Key`, and `Evidence` in order |
 
-### Collection checks and Go evidence
+### Collection checks, Go evidence, and architecture checks
 
 Added `(*Run).ExactCoverage`, `(*Run).EquivalentSets`, `(*Run).Subset`, and
 `(*Run).Unique`, plus `Projection` (`Value`, `ByIdentity`) and the Go evidence
 methods `(*Run).StringConstants`, `(*Run).ArrayKeys`, `(*Run).MapKeys`, and
 `(*Run).Strings`.
+
+Added `Layout.Contexts` (`BuildContext{GOOS, GOARCH, Tags, Cgo}`),
+`Layout.Unexamined` (`UnexaminedFile{File, Reason}`), `Result.Unexamined`,
+`(*Corpus).Programs`, and package `github.com/paintedwolf-ai/snib/arch`
+(`ForbidImports`, `ForbidReferences`, `RequireImports`, `RequireCalls`,
+`ExclusiveOwner`, `ConstructionBoundary`, and `Precedes`).
 
 ## v0.3.0
 

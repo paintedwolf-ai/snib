@@ -601,7 +601,8 @@ func TestFileCoverageReasons(t *testing.T) {
 }
 
 func TestGoListFailureAbortsFailClosed(t *testing.T) {
-	t.Parallel()
+	t.Setenv("GOFLAGS", "-invalid-flag-for-test")
+	t.Setenv("GOWORK", "off")
 	root := t.TempDir()
 	files := map[string]string{
 		"go.mod":              "module example.com/fixture\n\ngo 1.23.0\n",
@@ -621,7 +622,6 @@ func TestGoListFailureAbortsFailClosed(t *testing.T) {
 		GoRoots:          []string{"."},
 		SourceRoots:      []string{"."},
 		ExcludeTypeCheck: []string{"test"},
-		GoEnv:            []string{"GOFLAGS=-invalid-flag-for-test", "GOWORK=off"},
 	}
 
 	t.Run("ImportPath aborts", func(t *testing.T) {
