@@ -116,6 +116,9 @@ func TestEvaluateRefusesMalformedRules(t *testing.T) {
 	check := func(*snib.Run) {}
 	anchor := []snib.Anchor{snib.Package("internal/door")}
 	for name, r := range map[string]snib.Invariant{
+		"missing name":        {Claim: "Each selected input must be readable so missing evidence fails the rule.", Anchors: anchor, Check: check},
+		"blank name":          {Name: " \t\n", Claim: "Each selected input must be readable so missing evidence fails the rule.", Anchors: anchor, Check: check},
+		"unicode blank name":  {Name: "\u0085", Claim: "Each selected input must be readable so missing evidence fails the rule.", Anchors: anchor, Check: check},
 		"blank claim":         {Name: "x", Claim: " \n\t", Anchors: anchor, Check: check},
 		"missing claim":       {Name: "x", Anchors: anchor, Check: check},
 		"no check":            {Claim: "Each selected input must be readable so missing evidence fails the rule.", Name: "x", Anchors: anchor},

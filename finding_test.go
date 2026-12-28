@@ -324,3 +324,72 @@ func TestRunPartRejectsReportingAndExempt(t *testing.T) {
 		}
 	})
 }
+
+func TestFatalNilAlwaysFails(t *testing.T) {
+	t.Parallel()
+
+	corpus := syntacticFixture(t, syntacticRootLayout, map[string]string{
+		"internal/a/a.go": "package a\n\nfunc f() {}\n",
+	})
+	defer corpus.Close()
+
+	t.Run("direct Fatal(nil)", func(t *testing.T) {
+		t.Parallel()
+		rule := Invariant{
+			Name:    "fatal-nil",
+			Claim:   "Fatal(nil) must fail the evaluation.",
+			Anchors: []Anchor{Func("internal/a", "f")},
+			Check: func(r *Run) {
+				r.Fatal(nil)
+			},
+		}
+		res := Evaluate(corpus, rule)
+		if res.Err == nil || !res.Failed() {
+			t.Fatalf("expected Err != nil on Fatal(nil), got:\n%s", res)
+		}
+	})
+
+	t.Run("Fatal(nil) inside RunPart", func(t *testing.T) {
+		t.Parallel()
+		rule := Invariant{
+			Name:    "fatal-nil-part",
+			Claim:   "Fatal(nil) inside RunPart must fail the evaluation.",
+			Anchors: []Anchor{Func("internal/a", "f")},
+			Check: func(r *Run) {
+				RunPart(r, "nil-fatal-part", func(rec *Run) (int, error) {
+					rec.Fatal(nil)
+					return 0, nil
+				})
+			},
+		}
+		res := Evaluate(corpus, rule)
+		if res.Err == nil || !res.Failed() {
+			t.Fatalf("expected Err != nil on RunPart Fatal(nil), got:\n%s", res)
+		}
+	})
+
+	t.Run("RunPart replays missing anchors", func(t *testing.T) {
+		t.Parallel()
+		shared := func(r *Run) int {
+			return RunPart(r, "missing-anchor-part", func(rec *Run) (int, error) {
+				rec.ReportMissingAnchor(InputSite{File: "internal/a/a.go", Line: 3, Column: 6}, "missing anchor")
+				return 0, nil
+			})
+		}
+		for _, name := range []string{"reader-a", "reader-b"} {
+			res := Evaluate(corpus, Invariant{
+				Name:    name,
+				Claim:   "RunPart must replay missing anchors to every caller.",
+				Anchors: []Anchor{Func("internal/a", "f")},
+				Check:   func(r *Run) { _ = shared(r) },
+			})
+			if len(res.MissingAnchors) != 1 {
+				t.Fatalf("%s: got %d missing anchors, want 1:\n%s", name, len(res.MissingAnchors), res)
+			}
+			got := res.MissingAnchors[0]
+			if got.File != "internal/a/a.go" || got.Line != 3 || got.Column != 6 {
+				t.Fatalf("%s: missing anchor = %+v, want internal/a/a.go:3:6", name, got)
+			}
+		}
+	})
+}

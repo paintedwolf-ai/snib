@@ -1,6 +1,7 @@
 package snibtest
 
 import (
+	"errors"
 	"slices"
 	"testing"
 
@@ -621,7 +622,7 @@ var names = []string{"alpha"}
 
 	t.Run("blank keys U+0085 vs U+FEFF and exact non-trimmed keys", func(t *testing.T) {
 		t.Parallel()
-		// Empty, ASCII whitespace, and U+0085 (Unicode White_Space) are blank -> error.
+		// Empty, ASCII whitespace, and U+0085 (Unicode White_Space) are blank -> SiteError.
 		for _, blank := range []string{"", " ", "\t\n", "\u0085"} {
 			blank := blank
 			rule := snib.Invariant{
@@ -629,12 +630,20 @@ var names = []string{"alpha"}
 				Claim:   "Blank keys are never valid vocabulary members.",
 				Anchors: []snib.Anchor{snib.Package("kinds")},
 				Check: func(r *snib.Run) {
-					r.Unique("u", snib.Side{Name: "m", Items: []snib.Item{
-						snib.InputItem(snib.InputSite{File: "kinds/kinds.go", Line: 1, Column: 1, Key: blank}),
+					r.Unique("uniq_call", snib.Side{Name: "m", Items: []snib.Item{
+						snib.InputItem(snib.InputSite{File: "kinds/kinds.go", Line: 4, Column: 7, Key: blank}),
 					}})
 				},
 			}
-			Expect(t, snib.Evaluate(c, rule), Fails, 0)
+			res := snib.Evaluate(c, rule)
+			Expect(t, res, Fails, 0)
+			var se *snib.SiteError
+			if !errors.As(res.Err, &se) {
+				t.Fatalf("blank %q: expected *snib.SiteError, got %T (%v)", blank, res.Err, res.Err)
+			}
+			if se.Call != "uniq_call" || se.File != "kinds/kinds.go" || se.Line != 4 || se.Column != 7 {
+				t.Fatalf("blank %q: SiteError = %+v, want uniq_call at kinds/kinds.go:4:7", blank, se)
+			}
 		}
 
 		// U+FEFF (BOM) is NOT Unicode White_Space -> accepted as non-blank key.
@@ -1009,5 +1018,48 @@ func (*G[T]) Run() { os.Exit(5) }
 		{Call: "no_exit", Name: "exit", File: "p/p.go", Line: 13, Column: 25, Key: "p/p.go:(*A).RunPtr"},
 		{Call: "no_exit", Name: "exit", File: "p/p.go", Line: 14, Column: 25, Key: "p/p.go:B.Run"},
 		{Call: "no_exit", Name: "exit", File: "p/p.go", Line: 15, Column: 25, Key: "p/p.go:(*G).Run"},
+	})
+}
+
+func TestReportMissingAnchorAndRecordUnresolved(t *testing.T) {
+	t.Parallel()
+
+	c := Fixture(t, snib.Layout{}, "", map[string]string{
+		"data.yaml": "items: []\n",
+	})
+	defer c.Close()
+
+	t.Run("ReportMissingAnchor populates MissingAnchors with site and suppresses empty-side error", func(t *testing.T) {
+		t.Parallel()
+		rule := snib.Invariant{
+			Name:    "missing-anchor-site",
+			Claim:   "Located missing anchors report their exact site.",
+			Anchors: []snib.Anchor{snib.File("data.yaml")},
+			Check: func(r *snib.Run) {
+				r.ReportMissingAnchor(snib.InputSite{File: "data.yaml", Line: 1, Column: 1}, "missing key %q", "kinds")
+				r.Unique("u", snib.Side{Name: "items", Items: nil})
+			},
+		}
+		res := snib.Evaluate(c, rule)
+		Expect(t, res, MissesAnchor, 0)
+		ExpectSites(t, res.MissingAnchors, []snib.Finding{
+			{File: "data.yaml", Line: 1, Column: 1},
+		})
+	})
+
+	t.Run("RecordUnresolved populates Unresolved with site and suppresses empty-side error", func(t *testing.T) {
+		t.Parallel()
+		rule := snib.Invariant{
+			Name:    "unresolved-site",
+			Claim:   "Located unresolved evidence reports its exact site.",
+			Anchors: []snib.Anchor{snib.File("data.yaml")},
+			Check: func(r *snib.Run) {
+				r.RecordUnresolved(snib.InputSite{File: "data.yaml", Line: 1, Column: 8}, "non-string scalar")
+				r.Unique("u", snib.Side{Name: "items", Items: nil})
+			},
+		}
+		res := snib.Evaluate(c, rule)
+		Expect(t, res, Unresolved, 1)
+		ExpectSite(t, res.Unresolved, "data.yaml", 1, 8, snib.ID{})
 	})
 }

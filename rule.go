@@ -168,11 +168,44 @@ type Result struct {
 	Claim              string
 	Violations         []Finding
 	Unresolved         []Finding
-	MissingAnchors     []string
+	MissingAnchors     []Finding
 	StaleExemptions    []ID
 	ConsumedExemptions []ID
 	// Err is a load failure, usage error, or empty selection; it ends the check.
 	Err error
+}
+
+// SiteError is an error associated with a call ID and source site.
+type SiteError struct {
+	Call    string
+	File    string
+	Line    int
+	Column  int
+	Message string
+}
+
+// Error renders the site error for diagnostic output.
+func (e *SiteError) Error() string {
+	var loc string
+	if e.File != "" {
+		if e.Column > 0 {
+			loc = fmt.Sprintf("%s:%d:%d", e.File, e.Line, e.Column)
+		} else if e.Line > 0 {
+			loc = fmt.Sprintf("%s:%d", e.File, e.Line)
+		} else {
+			loc = e.File
+		}
+	}
+	if loc != "" && e.Call != "" {
+		return fmt.Sprintf("%s (%s): %s", loc, e.Call, e.Message)
+	}
+	if loc != "" {
+		return fmt.Sprintf("%s: %s", loc, e.Message)
+	}
+	if e.Call != "" {
+		return fmt.Sprintf("%s: %s", e.Call, e.Message)
+	}
+	return e.Message
 }
 
 // Failed reports whether the invariant failed for any reason.
@@ -221,13 +254,16 @@ func (r Result) String() string {
 	section("invalid targets", targets)
 	findings("violations", r.Violations)
 	findings("unresolved references", r.Unresolved)
-	section("anchors not found", r.MissingAnchors)
+	findings("anchors not found", r.MissingAnchors)
 	section("exemptions that match nothing", stale)
 	return b.String()
 }
 
 type unresolvedKey struct {
 	pos    token.Pos
+	file   string
+	line   int
+	column int
 	reason UnresolvedReason
 }
 
@@ -244,7 +280,7 @@ type Run struct {
 	customCalls    map[string]bool
 	violations     []Finding
 	unresolved     []Finding
-	missingAnchors []string
+	missingAnchors []Finding
 	seenUnresolved map[unresolvedKey]bool
 	evidenceFailed bool
 }
@@ -273,6 +309,9 @@ func Evaluate(c *Corpus, rule Invariant) (res Result) {
 			}
 		}
 	}()
+	if strings.TrimSpace(rule.Name) == "" {
+		return Result{Err: fmt.Errorf("rule needs a name")}
+	}
 	if strings.TrimSpace(rule.Claim) == "" {
 		return Result{Err: fmt.Errorf("rule %s needs a claim", rule.Name)}
 	}
@@ -311,10 +350,18 @@ func Evaluate(c *Corpus, rule Invariant) (res Result) {
 			if errors.As(err, &failure) {
 				return Result{Err: failure.err}
 			}
-			res.MissingAnchors = append(res.MissingAnchors, fmt.Sprintf("%s: %v", anchor, err))
+			var file string
+			if af, ok := anchor.(anchorFunc); ok {
+				file = af.file
+			}
+			res.MissingAnchors = append(res.MissingAnchors, Finding{
+				File:    file,
+				Message: fmt.Sprintf("%s: %v", anchor, err),
+			})
 		}
 	}
 	if len(res.MissingAnchors) > 0 {
+		sortFindings(res.MissingAnchors)
 		return res
 	}
 	defer func() {
@@ -329,6 +376,7 @@ func Evaluate(c *Corpus, rule Invariant) (res Result) {
 	}()
 	rule.Check(run)
 	res.MissingAnchors = append(res.MissingAnchors, run.missingAnchors...)
+	sortFindings(res.MissingAnchors)
 	res.Violations = run.violations
 	sortFindings(res.Violations)
 	res.Unresolved = run.unresolved
@@ -345,8 +393,11 @@ func Evaluate(c *Corpus, rule Invariant) (res Result) {
 	return res
 }
 
-// Fatal ends the check with err.
+// Fatal ends the check with err. A nil error still fails the check.
 func (r *Run) Fatal(err error) {
+	if err == nil {
+		err = errors.New("snib: Fatal called with nil error")
+	}
 	panic(abort{err})
 }
 
@@ -490,9 +541,33 @@ func (r *Run) reportViolation(id ID, site InputSite, pos token.Pos, evidence []I
 	})
 }
 
-func (r *Run) recordMissingAnchor(msg string) {
+// ReportMissingAnchor records a located missing-anchor finding on Result.MissingAnchors.
+func (r *Run) ReportMissingAnchor(site InputSite, format string, args ...any) {
+	if site.File != "" {
+		r.validateInputSite(site)
+	}
 	r.evidenceFailed = true
-	r.missingAnchors = append(r.missingAnchors, msg)
+	r.missingAnchors = append(r.missingAnchors, Finding{
+		File:    site.File,
+		Line:    site.Line,
+		Column:  site.Column,
+		Message: r.sanitizeDetail(fmt.Sprintf(format, args...)),
+	})
+}
+
+// RecordUnresolved records a located unresolved-evidence finding on Result.Unresolved.
+func (r *Run) RecordUnresolved(site InputSite, format string, args ...any) {
+	if site.File != "" {
+		r.validateInputSite(site)
+	}
+	r.evidenceFailed = true
+	r.addUnresolved(Finding{
+		File:    site.File,
+		Line:    site.Line,
+		Column:  site.Column,
+		Message: r.sanitizeDetail(fmt.Sprintf(format, args...)),
+		Reason:  ReasonUnresolvedEvidence,
+	})
 }
 
 func (r *Run) recordEvidenceUnresolved(pos token.Pos, format string, args ...any) {
@@ -543,6 +618,11 @@ func (r *Run) addUnresolved(f Finding) {
 		r.seenUnresolved = map[unresolvedKey]bool{}
 	}
 	key := unresolvedKey{pos: f.pos, reason: f.Reason}
+	if !f.pos.IsValid() {
+		key.file = f.File
+		key.line = f.Line
+		key.column = f.Column
+	}
 	if r.seenUnresolved[key] {
 		return
 	}
@@ -720,7 +800,7 @@ type resolvedItem struct {
 	derived bool
 }
 
-func (r *Run) resolveSide(side Side) ([]resolvedItem, bool) {
+func (r *Run) resolveSide(callID string, side Side) ([]resolvedItem, bool) {
 	if strings.TrimSpace(side.Name) == "" {
 		r.Fatalf("comparison needs a side name")
 	}
@@ -750,10 +830,13 @@ func (r *Run) resolveSide(side Side) ([]resolvedItem, bool) {
 			site = item.site
 		}
 		if strings.TrimSpace(site.Key) == "" {
-			if site.Column > 0 {
-				r.Fatalf("%s:%d:%d: blank key in %s", site.File, site.Line, site.Column, side.Name)
-			}
-			r.Fatalf("%s:%d: blank key in %s", site.File, site.Line, side.Name)
+			r.Fatal(&SiteError{
+				Call:    callID,
+				File:    site.File,
+				Line:    site.Line,
+				Column:  site.Column,
+				Message: fmt.Sprintf("blank key in %s", side.Name),
+			})
 		}
 		out = append(out, resolvedItem{
 			key:     site.Key,
@@ -797,8 +880,8 @@ func (r *Run) validateTwoSideNames(left, right Side) {
 func (r *Run) ExactCoverage(callID string, declared, registered Side) {
 	r.registerBuiltinCall(callID)
 	r.validateTwoSideNames(declared, registered)
-	declItems, ok1 := r.resolveSide(declared)
-	regItems, ok2 := r.resolveSide(registered)
+	declItems, ok1 := r.resolveSide(callID, declared)
+	regItems, ok2 := r.resolveSide(callID, registered)
 	if !ok1 || !ok2 {
 		return
 	}
@@ -865,8 +948,8 @@ func (r *Run) ExactCoverage(callID string, declared, registered Side) {
 func (r *Run) EquivalentSets(callID string, left, right Side) {
 	r.registerBuiltinCall(callID)
 	r.validateTwoSideNames(left, right)
-	leftItems, ok1 := r.resolveSide(left)
-	rightItems, ok2 := r.resolveSide(right)
+	leftItems, ok1 := r.resolveSide(callID, left)
+	rightItems, ok2 := r.resolveSide(callID, right)
 	if !ok1 || !ok2 {
 		return
 	}
@@ -905,8 +988,8 @@ func (r *Run) EquivalentSets(callID string, left, right Side) {
 func (r *Run) Subset(callID string, members, allowed Side) {
 	r.registerBuiltinCall(callID)
 	r.validateTwoSideNames(members, allowed)
-	memberItems, ok1 := r.resolveSide(members)
-	allowedItems, ok2 := r.resolveSide(allowed)
+	memberItems, ok1 := r.resolveSide(callID, members)
+	allowedItems, ok2 := r.resolveSide(callID, allowed)
 	if !ok1 || !ok2 {
 		return
 	}
@@ -927,7 +1010,7 @@ func (r *Run) Subset(callID string, members, allowed Side) {
 // Unique checks that no key occurs more than once in members.
 func (r *Run) Unique(callID string, members Side) {
 	r.registerBuiltinCall(callID)
-	items, ok := r.resolveSide(members)
+	items, ok := r.resolveSide(callID, members)
 	if !ok {
 		return
 	}
