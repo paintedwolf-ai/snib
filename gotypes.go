@@ -591,7 +591,7 @@ func typeCheckContext(g *GoCorpus, rc resolvedContext, fixtureEnv []string, isPr
 			}
 			slots <- struct{}{}
 			defer func() { <-slots }()
-			typed, err := checkPackage(g, imp, pkg)
+			typed, err := checkPackage(g, imp, pkg, rc.ctx.GOARCH)
 			if err == nil {
 				imp.add(pkg.ImportPath, typed.Types)
 			}
@@ -614,7 +614,7 @@ func typeCheckContext(g *GoCorpus, rc resolvedContext, fixtureEnv []string, isPr
 	return prog, nil
 }
 
-func checkDepOnlyPackage(imp types.Importer, pkg listedPackage) (*types.Package, error) {
+func checkDepOnlyPackage(imp types.Importer, pkg listedPackage, goarch string) (*types.Package, error) {
 	dir, err := filepath.EvalSymlinks(pkg.Dir)
 	if err != nil {
 		return nil, err
@@ -631,8 +631,13 @@ func checkDepOnlyPackage(imp types.Importer, pkg listedPackage) (*types.Package,
 		files = append(files, parsed)
 	}
 	var typeErrs []string
+	var sizes types.Sizes
+	if goarch != "" {
+		sizes = types.SizesFor("gc", goarch)
+	}
 	conf := types.Config{
 		Importer:    imp,
+		Sizes:       sizes,
 		FakeImportC: len(pkg.CgoFiles) > 0,
 		Error: func(err error) {
 			typeErrs = append(typeErrs, err.Error())
@@ -667,7 +672,7 @@ func isUnwalkedMainDir(moduleDir, dir string) bool {
 	return false
 }
 
-func checkPackage(g *GoCorpus, imp types.Importer, pkg listedPackage) (*TypedPackage, error) {
+func checkPackage(g *GoCorpus, imp types.Importer, pkg listedPackage, goarch string) (*TypedPackage, error) {
 	dir, err := filepath.EvalSymlinks(pkg.Dir)
 	if err != nil {
 		return nil, err
@@ -695,8 +700,13 @@ func checkPackage(g *GoCorpus, imp types.Importer, pkg listedPackage) (*TypedPac
 	}
 	typed.syntax = files
 	var typeErrs []cgoTypeError
+	var sizes types.Sizes
+	if goarch != "" {
+		sizes = types.SizesFor("gc", goarch)
+	}
 	conf := types.Config{
 		Importer:    imp,
+		Sizes:       sizes,
 		FakeImportC: len(pkg.CgoFiles) > 0,
 		Error: func(err error) {
 			var pos token.Pos
@@ -1180,7 +1190,7 @@ func (u *onDemandUnit) check(p *Program) error {
 				p.onDemandChecks.Add(1)
 			}
 			if len(u.pkgFiles[pkg.ImportPath]) == 0 {
-				checked, err := checkDepOnlyPackage(imp, pkg)
+				checked, err := checkDepOnlyPackage(imp, pkg, p.ctx.GOARCH)
 				if err != nil {
 					u.err = err
 					return
@@ -1192,7 +1202,7 @@ func (u *onDemandUnit) check(p *Program) error {
 				}
 				continue
 			}
-			typed, err := checkPackage(p.corpus, imp, pkg)
+			typed, err := checkPackage(p.corpus, imp, pkg, p.ctx.GOARCH)
 			if err != nil {
 				u.err = err
 				return

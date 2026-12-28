@@ -285,7 +285,14 @@ func (e ExternalPaths) validate() error {
 	return err
 }
 
-func (e ExternalPaths) matchImport(_, importPath string) bool {
+func isMainModuleImport(module, importPath string) bool {
+	return importPath == module || strings.HasPrefix(importPath, module+"/")
+}
+
+func (e ExternalPaths) matchImport(module, importPath string) bool {
+	if isMainModuleImport(module, importPath) {
+		return false
+	}
 	inc, exc, err := e.parse()
 	if err != nil {
 		return false
@@ -313,6 +320,7 @@ func (e ExternalPaths) requireResolved(r *snib.Run, progs []*snib.Program) {
 	if err != nil {
 		r.Fatal(err)
 	}
+	module := r.Go().Module
 	matchedAnyAfter := false
 	for _, p := range inc {
 		query := p.prefix
@@ -325,10 +333,14 @@ func (e ExternalPaths) requireResolved(r *snib.Run, progs []*snib.Program) {
 			if err != nil {
 				continue
 			}
-			resolved = append(resolved, pkgs...)
+			for _, imp := range pkgs {
+				if !isMainModuleImport(module, imp) {
+					resolved = append(resolved, imp)
+				}
+			}
 		}
 		if len(resolved) == 0 {
-			r.Fatalf("RequireImports target %q did not resolve", p.raw)
+			r.Fatalf("RequireImports target %q did not resolve to an external package", p.raw)
 		}
 		for _, imp := range resolved {
 			excluded := false
@@ -345,7 +357,7 @@ func (e ExternalPaths) requireResolved(r *snib.Run, progs []*snib.Program) {
 		}
 	}
 	if !matchedAnyAfter {
-		r.Fatalf("RequireImports target %v except %v resolved to no packages", e.includes, e.excludes)
+		r.Fatalf("RequireImports target %v except %v resolved to no external packages", e.includes, e.excludes)
 	}
 }
 

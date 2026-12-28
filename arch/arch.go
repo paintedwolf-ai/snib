@@ -59,8 +59,9 @@ func ForbidImports(r *snib.Run, id string, from Scope, to Paths) {
 
 // ForbidReferences checks that no code in from references any target.
 // Targets may be functions, methods, variables, or constants.
-// Findings use name "reference", reported at the reference, with key
-// "file:Func:<targetIdentity>".
+// Nested function literals inside a function are checked under their enclosing
+// function's site. Findings use name "reference", reported at the reference,
+// with key "file:Func:<targetIdentity>".
 func ForbidReferences(r *snib.Run, id string, from Scope, targets ...snib.Identity) {
 	r.BeginCheck(id)
 	if len(targets) == 0 {
@@ -101,25 +102,12 @@ func ForbidReferences(r *snib.Run, id string, from Scope, targets ...snib.Identi
 			}
 			tp := prog.Packages[pkgPath]
 			for _, f := range tp.Files {
-				ast.Inspect(f.Syntax(), func(n ast.Node) bool {
-					if _, ok := n.(*ast.ImportSpec); ok {
-						return false
+				r.RefsInPackage(tp, f, f.Syntax(), func(ref snib.Reference) {
+					if !targetSet[ref.Object] {
+						return
 					}
-					ident, ok := n.(*ast.Ident)
-					if !ok {
-						return true
-					}
-					obj := tp.Info.Uses[ident]
-					if obj == nil {
-						return true
-					}
-					objID, _, ok := snib.IdentityOf(obj)
-					if !ok || !targetSet[objID] {
-						return true
-					}
-					key := f.Site(ident.Pos()) + ":" + objID.String()
-					findings.add(ident.Pos(), "reference", key, fmt.Sprintf("forbidden reference to %s", objID))
-					return true
+					key := f.Site(ref.Pos) + ":" + ref.Object.String()
+					findings.add(ref.Pos, "reference", key, fmt.Sprintf("forbidden reference to %s", ref.Object))
 				})
 			}
 		}
@@ -189,8 +177,9 @@ func RequireImports(r *snib.Run, id string, from Scope, to Paths) {
 }
 
 // RequireCalls checks that every function or method in sources directly calls
-// at least one target. Findings use name "no_call", reported at the function
-// declaration, with key "file:Func".
+// at least one target. Calls inside nested function literals are not counted.
+// Findings use name "no_call", reported at the function declaration, with key
+// "file:Func".
 func RequireCalls(r *snib.Run, id string, sources []snib.Identity, targets ...snib.Identity) {
 	r.BeginCheck(id)
 	if len(sources) == 0 {
@@ -240,27 +229,35 @@ func RequireCalls(r *snib.Run, id string, sources []snib.Identity, targets ...sn
 
 	var findings findingCollector
 	for _, src := range sources {
-		foundBody := false
+		foundDecl := false
 		for _, prog := range progs {
 			tp, ok := prog.Packages[src.Pkg]
 			if !ok {
 				continue
 			}
 			f, fn := findFuncDecl(tp, src)
-			if fn == nil || fn.Body == nil {
+			if fn == nil {
 				continue
 			}
-			foundBody = true
+			foundDecl = true
+			if fn.Body == nil {
+				key := f.Site(fn.Pos())
+				findings.add(fn.Pos(), "no_call", key, fmt.Sprintf("%s has no body and does not directly call any required target", src))
+				continue
+			}
 			called := false
 			ast.Inspect(fn.Body, func(n ast.Node) bool {
 				if called {
+					return false
+				}
+				if _, ok := n.(*ast.FuncLit); ok {
 					return false
 				}
 				call, ok := n.(*ast.CallExpr)
 				if !ok {
 					return true
 				}
-				if callee, ok := resolveDirectCall(tp, call); ok && targetSet[callee] {
+				if callee, ok := resolveDirectCall(r, tp, call); ok && targetSet[callee] {
 					called = true
 					return false
 				}
@@ -271,7 +268,7 @@ func RequireCalls(r *snib.Run, id string, sources []snib.Identity, targets ...sn
 				findings.add(fn.Pos(), "no_call", key, fmt.Sprintf("%s does not directly call any required target", src))
 			}
 		}
-		if !foundBody {
+		if !foundDecl {
 			r.RecordTargetFailure(snib.TargetFailure{Target: src, Reason: snib.TargetUndeclared})
 			return
 		}
@@ -280,7 +277,8 @@ func RequireCalls(r *snib.Run, id string, sources []snib.Identity, targets ...sn
 }
 
 // ExclusiveOwner checks that every reference to any target inside scope lies in
-// one of owners. Targets may be functions, methods, variables, or constants.
+// one of owners. Lexical ownership includes nested function literals inside an
+// owned function. Targets may be functions, methods, variables, or constants.
 // Findings use name "reference", reported at the reference, with key
 // "file:Func:<targetIdentity>". An owner unused in every build context is a
 // stale_exemption.
@@ -326,28 +324,15 @@ func ExclusiveOwner(r *snib.Run, id string, scope Scope, targets []snib.Identity
 			}
 			tp := prog.Packages[pkgPath]
 			for _, f := range tp.Files {
-				ast.Inspect(f.Syntax(), func(n ast.Node) bool {
-					if _, ok := n.(*ast.ImportSpec); ok {
-						return false
+				r.RefsInPackage(tp, f, f.Syntax(), func(ref snib.Reference) {
+					if !targetSet[ref.Object] {
+						return
 					}
-					ident, ok := n.(*ast.Ident)
-					if !ok {
-						return true
+					if matchOwners(tp, f, ref.Pos, resolvedOwners, ownerUsed) {
+						return
 					}
-					obj := tp.Info.Uses[ident]
-					if obj == nil {
-						return true
-					}
-					objID, _, ok := snib.IdentityOf(obj)
-					if !ok || !targetSet[objID] {
-						return true
-					}
-					if matchOwners(tp, f, ident.Pos(), resolvedOwners, ownerUsed) {
-						return true
-					}
-					key := f.Site(ident.Pos()) + ":" + objID.String()
-					findings.add(ident.Pos(), "reference", key, fmt.Sprintf("reference to %s outside declared owners", objID))
-					return true
+					key := f.Site(ref.Pos) + ":" + ref.Object.String()
+					findings.add(ref.Pos, "reference", key, fmt.Sprintf("reference to %s outside declared owners", ref.Object))
 				})
 			}
 		}
@@ -357,9 +342,10 @@ func ExclusiveOwner(r *snib.Run, id string, scope Scope, targets []snib.Identity
 }
 
 // ConstructionBoundary checks that every construction of named type typ inside
-// scope lies in one of owners. Constructions include composite literals (with
-// or without & and elided element types), new(T), and uninitialized var
-// declarations of T. Type aliases resolve to their target type.
+// scope lies in one of owners. Lexical ownership includes nested function
+// literals inside an owned function. Constructions include composite literals
+// (with or without & and elided element types), new(T), and uninitialized var
+// declarations of T. Type aliases resolve to their target type per context.
 // Findings use name "construction", reported at the construction, with key
 // "file:Func:<typeIdentity>". An owner unused in every build context is a
 // stale_exemption.
@@ -374,12 +360,11 @@ func ConstructionBoundary(r *snib.Run, id string, scope Scope, typ snib.Identity
 	progs := r.Corpus.Programs()
 	checkUnexamined(r, id, progs, dirs)
 
-	targetPkg, targetName, typOK := resolveNamedTarget(r, progs, typ)
+	typOK := validateNamedTarget(r, progs, typ)
 	resolvedOwners, ownersOK := validateOwners(r, progs, owners)
 	if !typOK || !ownersOK {
 		return
 	}
-	canonicalID := snib.Identity{Pkg: targetPkg, Name: targetName}
 
 	g := r.Go()
 	dirSet := make(map[string]bool, len(dirs))
@@ -389,7 +374,7 @@ func ConstructionBoundary(r *snib.Run, id string, scope Scope, typ snib.Identity
 
 	ownerUsed := make([]bool, len(resolvedOwners))
 	var findings findingCollector
-	recordSite := func(tp *snib.TypedPackage, f *snib.GoFile, pos token.Pos) {
+	recordSite := func(tp *snib.TypedPackage, f *snib.GoFile, pos token.Pos, canonicalID snib.Identity) {
 		if matchOwners(tp, f, pos, resolvedOwners, ownerUsed) {
 			return
 		}
@@ -398,6 +383,10 @@ func ConstructionBoundary(r *snib.Run, id string, scope Scope, typ snib.Identity
 	}
 
 	for _, prog := range progs {
+		canonicalID, ok := resolveNamedTargetInProgram(g, prog, typ)
+		if !ok {
+			continue
+		}
 		for _, pkgPath := range prog.Order {
 			dir, ok := pkgPathToDir(g.Module, pkgPath)
 			if !ok || !dirSet[dir] {
@@ -410,20 +399,28 @@ func ConstructionBoundary(r *snib.Run, id string, scope Scope, typ snib.Identity
 					case *ast.ImportSpec:
 						return false
 					case *ast.CompositeLit:
-						if tv, ok := tp.Info.Types[x]; ok {
-							if matchesNamedType(tv.Type, targetPkg, targetName) {
-								recordSite(tp, f, x.Pos())
-							} else if x.Type == nil {
-								if ptr, ok := types.Unalias(tv.Type).(*types.Pointer); ok && matchesNamedType(ptr.Elem(), targetPkg, targetName) {
-									recordSite(tp, f, x.Pos())
-								}
+						tv, ok := tp.Info.Types[x]
+						if !ok || tv.Type == nil || tv.Type == types.Typ[types.Invalid] {
+							r.RecordUnresolvedIn(tp, x.Pos(), x.Pos(), x.End())
+							return true
+						}
+						if matchesNamedType(tv.Type, canonicalID) {
+							recordSite(tp, f, x.Pos(), canonicalID)
+						} else if x.Type == nil {
+							if ptr, ok := types.Unalias(tv.Type).(*types.Pointer); ok && matchesNamedType(ptr.Elem(), canonicalID) {
+								recordSite(tp, f, x.Pos(), canonicalID)
 							}
 						}
 					case *ast.CallExpr:
 						if ident, ok := ast.Unparen(x.Fun).(*ast.Ident); ok && len(x.Args) == 1 {
 							if b, ok := tp.Info.Uses[ident].(*types.Builtin); ok && b.Name() == "new" {
-								if tv, ok := tp.Info.Types[x.Args[0]]; ok && tv.IsType() && matchesNamedType(tv.Type, targetPkg, targetName) {
-									recordSite(tp, f, x.Pos())
+								tv, ok := tp.Info.Types[x.Args[0]]
+								if !ok || tv.Type == nil || tv.Type == types.Typ[types.Invalid] {
+									r.RecordUnresolvedIn(tp, x.Pos(), x.Pos(), x.End())
+									return true
+								}
+								if tv.IsType() && matchesNamedType(tv.Type, canonicalID) {
+									recordSite(tp, f, x.Pos(), canonicalID)
 								}
 							}
 						}
@@ -438,8 +435,12 @@ func ConstructionBoundary(r *snib.Run, id string, scope Scope, typ snib.Identity
 							}
 							for _, name := range vs.Names {
 								obj := tp.Info.Defs[name]
-								if obj != nil && matchesNamedType(obj.Type(), targetPkg, targetName) {
-									recordSite(tp, f, name.Pos())
+								if obj == nil || obj.Type() == nil || obj.Type() == types.Typ[types.Invalid] {
+									r.RecordUnresolvedIn(tp, name.Pos(), vs.Pos(), vs.End())
+									continue
+								}
+								if matchesNamedType(obj.Type(), canonicalID) {
+									recordSite(tp, f, name.Pos(), canonicalID)
 								}
 							}
 						}
@@ -453,7 +454,7 @@ func ConstructionBoundary(r *snib.Run, id string, scope Scope, typ snib.Identity
 	findings.emit(r, id)
 }
 
-func matchesNamedType(t types.Type, targetPkg, targetName string) bool {
+func matchesNamedType(t types.Type, target snib.Identity) bool {
 	if t == nil {
 		return false
 	}
@@ -461,19 +462,14 @@ func matchesNamedType(t types.Type, targetPkg, targetName string) bool {
 	if !ok {
 		return false
 	}
-	obj := named.Obj()
-	if obj == nil || obj.Name() != targetName {
-		return false
-	}
-	if obj.Pkg() == nil {
-		return targetPkg == ""
-	}
-	return obj.Pkg().Path() == targetPkg
+	id, kind, ok := snib.IdentityOf(named.Obj())
+	return ok && kind == snib.ObjType && id == target
 }
 
 // Precedes checks that in each function or method in within, both first and
 // second are directly called and the earliest first call starts before the
-// earliest second call in source order.
+// earliest second call in source order. Calls inside nested function literals
+// are not counted.
 // Findings use names "no_first", "no_second", and "out_of_order", reported at
 // the function declaration, with key "file:Func".
 func Precedes(r *snib.Run, id string, within []snib.Identity, first, second snib.Identity) {
@@ -522,24 +518,33 @@ func Precedes(r *snib.Run, id string, within []snib.Identity, first, second snib
 
 	var findings findingCollector
 	for _, w := range within {
-		foundBody := false
+		foundDecl := false
 		for _, prog := range progs {
 			tp, ok := prog.Packages[w.Pkg]
 			if !ok {
 				continue
 			}
 			f, fn := findFuncDecl(tp, w)
-			if fn == nil || fn.Body == nil {
+			if fn == nil {
 				continue
 			}
-			foundBody = true
+			foundDecl = true
+			key := f.Site(fn.Pos())
+			if fn.Body == nil {
+				findings.add(fn.Pos(), "no_first", key, fmt.Sprintf("%s has no body and does not directly call %s", w, first))
+				findings.add(fn.Pos(), "no_second", key, fmt.Sprintf("%s has no body and does not directly call %s", w, second))
+				continue
+			}
 			var earliestFirst, earliestSecond token.Pos
 			ast.Inspect(fn.Body, func(n ast.Node) bool {
+				if _, ok := n.(*ast.FuncLit); ok {
+					return false
+				}
 				call, ok := n.(*ast.CallExpr)
 				if !ok {
 					return true
 				}
-				callee, ok := resolveDirectCall(tp, call)
+				callee, ok := resolveDirectCall(r, tp, call)
 				if !ok {
 					return true
 				}
@@ -551,7 +556,6 @@ func Precedes(r *snib.Run, id string, within []snib.Identity, first, second snib
 				}
 				return true
 			})
-			key := f.Site(fn.Pos())
 			if !earliestFirst.IsValid() {
 				findings.add(fn.Pos(), "no_first", key, fmt.Sprintf("%s does not directly call %s", w, first))
 			}
@@ -562,7 +566,7 @@ func Precedes(r *snib.Run, id string, within []snib.Identity, first, second snib
 				findings.add(fn.Pos(), "out_of_order", key, fmt.Sprintf("%s calls %s before %s", w, second, first))
 			}
 		}
-		if !foundBody {
+		if !foundDecl {
 			r.RecordTargetFailure(snib.TargetFailure{Target: w, Reason: snib.TargetUndeclared})
 			return
 		}

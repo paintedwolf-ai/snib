@@ -1,0 +1,404 @@
+package arch_test
+
+import (
+	"testing"
+
+	"github.com/paintedwolf-ai/snib"
+	"github.com/paintedwolf-ai/snib/arch"
+	"github.com/paintedwolf-ai/snib/snibtest"
+)
+
+func TestNestedFuncLitBoundaries(t *testing.T) {
+	t.Run("RequireCalls ignores calls inside nested FuncLit", func(t *testing.T) {
+		files := map[string]string{
+			"internal/shared/shared.go": "package shared\n\nfunc Capture() {}\n",
+			"internal/gate/gate.go": `package gate
+
+import "` + testMod + `/internal/shared"
+
+func GateClosureOnly() {
+	fn := func() {
+		shared.Capture()
+	}
+	_ = fn
+}
+
+func GateDirect() {
+	shared.Capture()
+}
+`,
+		}
+		c := snibtest.Fixture(t, archLayout, modHeader(""), files)
+		defer c.Close()
+
+		rule := snib.Invariant{
+			Name:    "req-closure",
+			Claim:   "Gates must call shared.Capture directly, not only inside a closure.",
+			Anchors: []snib.Anchor{snib.Func("internal/gate", "GateClosureOnly")},
+			Check: func(r *snib.Run) {
+				arch.RequireCalls(r, "cap",
+					[]snib.Identity{
+						{Pkg: testMod + "/internal/gate", Name: "GateClosureOnly"},
+						{Pkg: testMod + "/internal/gate", Name: "GateDirect"},
+					},
+					snib.Identity{Pkg: testMod + "/internal/shared", Name: "Capture"},
+				)
+			},
+		}
+		res := snib.Evaluate(c, rule)
+		snibtest.Expect(t, res, snibtest.Violates, 1)
+		snibtest.ExpectSite(t, res.Violations, "internal/gate/gate.go", 5, 1, snib.ID{
+			Call:    "cap",
+			Finding: "no_call",
+			Key:     "internal/gate/gate.go:GateClosureOnly",
+		})
+	})
+
+	t.Run("Precedes ignores calls inside nested FuncLit", func(t *testing.T) {
+		files := map[string]string{
+			"internal/admit/admit.go": `package admit
+
+func Validate() {}
+func Record()   {}
+
+func ClosureOnly() {
+	_ = func() {
+		Validate()
+	}
+	Record()
+}
+
+func DirectOuter() {
+	Validate()
+	Record()
+}
+`,
+		}
+		c := snibtest.Fixture(t, archLayout, modHeader(""), files)
+		defer c.Close()
+
+		rule := snib.Invariant{
+			Name:    "prec-closure",
+			Claim:   "Validate must be called directly before Record, not only inside a closure.",
+			Anchors: []snib.Anchor{snib.Func("internal/admit", "ClosureOnly")},
+			Check: func(r *snib.Run) {
+				arch.Precedes(r, "ord",
+					[]snib.Identity{
+						{Pkg: testMod + "/internal/admit", Name: "ClosureOnly"},
+						{Pkg: testMod + "/internal/admit", Name: "DirectOuter"},
+					},
+					snib.Identity{Pkg: testMod + "/internal/admit", Name: "Validate"},
+					snib.Identity{Pkg: testMod + "/internal/admit", Name: "Record"},
+				)
+			},
+		}
+		res := snib.Evaluate(c, rule)
+		snibtest.Expect(t, res, snibtest.Violates, 1)
+		snibtest.ExpectSite(t, res.Violations, "internal/admit/admit.go", 6, 1, snib.ID{
+			Call:    "ord",
+			Finding: "no_first",
+			Key:     "internal/admit/admit.go:ClosureOnly",
+		})
+	})
+}
+
+func TestConstructionBoundaryLocalTypeShadow(t *testing.T) {
+	t.Run("same-package local type shadowing package type is ignored outside owner", func(t *testing.T) {
+		files := map[string]string{
+			"internal/reg/reg.go": `package reg
+
+type Registry struct{ ID int }
+
+func NewRegistry() *Registry {
+	return &Registry{ID: 1}
+}
+
+func ShadowLocal() {
+	type Registry struct{ Local int }
+	_ = Registry{Local: 1}
+	_ = &Registry{}
+	_ = new(Registry)
+	var x Registry
+	_ = x
+}
+`,
+		}
+		c := snibtest.Fixture(t, archLayout, modHeader(""), files)
+		defer c.Close()
+
+		rule := snib.Invariant{
+			Name:    "local-shadow-ok",
+			Claim:   "Local type shadowing Registry is not a construction of package Registry.",
+			Anchors: []snib.Anchor{snib.Func("internal/reg", "NewRegistry")},
+			Check: func(r *snib.Run) {
+				arch.ConstructionBoundary(r, "ctor",
+					arch.Packages("internal/reg"),
+					snib.Identity{Pkg: testMod + "/internal/reg", Name: "Registry"},
+					arch.Func(snib.Identity{Pkg: testMod + "/internal/reg", Name: "NewRegistry"}, "Owner."),
+				)
+			},
+		}
+		snibtest.Expect(t, snib.Evaluate(c, rule), snibtest.Passes, 0)
+	})
+
+	t.Run("local type inside owner does not satisfy owner liveness", func(t *testing.T) {
+		files := map[string]string{
+			"internal/reg/reg.go": `package reg
+
+type Registry struct{ ID int }
+
+func NewRegistry() {
+	type Registry struct{ Local int }
+	_ = Registry{Local: 1}
+}
+`,
+		}
+		c := snibtest.Fixture(t, archLayout, modHeader(""), files)
+		defer c.Close()
+
+		rule := snib.Invariant{
+			Name:    "local-shadow-stale-owner",
+			Claim:   "Owner constructing only a local shadow type is stale.",
+			Anchors: []snib.Anchor{snib.Func("internal/reg", "NewRegistry")},
+			Check: func(r *snib.Run) {
+				arch.ConstructionBoundary(r, "ctor",
+					arch.Packages("internal/reg"),
+					snib.Identity{Pkg: testMod + "/internal/reg", Name: "Registry"},
+					arch.Func(snib.Identity{Pkg: testMod + "/internal/reg", Name: "NewRegistry"}, "Owner."),
+				)
+			},
+		}
+		snibtest.Expect(t, snib.Evaluate(c, rule), snibtest.StaleExemption, 0)
+	})
+}
+
+func TestExternalDoesNotMatchMainModule(t *testing.T) {
+	files := map[string]string{
+		"internal/dep/dep.go": "package dep\n\nfunc F() {}\n",
+		"internal/app/app.go": "package app\n\nimport \"" + testMod + "/internal/dep\"\n\nfunc Run() { dep.F() }\n",
+	}
+	c := snibtest.Fixture(t, archLayout, modHeader(""), files)
+	defer c.Close()
+
+	forbidRule := snib.Invariant{
+		Name:    "ext-no-main",
+		Claim:   "arch.External does not match main-module imports.",
+		Anchors: []snib.Anchor{snib.Package("internal/app")},
+		Check: func(r *snib.Run) {
+			arch.ForbidImports(r, "ext",
+				arch.Packages("internal/app"),
+				arch.External(testMod+"/..."))
+		},
+	}
+	snibtest.Expect(t, snib.Evaluate(c, forbidRule), snibtest.Passes, 0)
+
+	reqRule := snib.Invariant{
+		Name:    "ext-req-no-main",
+		Claim:   "RequireImports with arch.External rejects main-module-only targets.",
+		Anchors: []snib.Anchor{snib.Package("internal/app")},
+		Check: func(r *snib.Run) {
+			arch.RequireImports(r, "req",
+				arch.Packages("internal/app"),
+				arch.External(testMod+"/internal/dep"))
+		},
+	}
+	snibtest.Expect(t, snib.Evaluate(c, reqRule), snibtest.Fails, 0)
+}
+
+func TestIncompleteCgoEvidenceFailsClosed(t *testing.T) {
+	files := map[string]string{
+		"internal/reg/reg.go": "package reg\n\ntype Registry struct{}\n\nfunc New() *Registry { return &Registry{} }\n",
+		"internal/cgopkg/c.go": `package cgopkg
+
+/*
+#include <stdlib.h>
+*/
+import "C"
+
+import "` + testMod + `/internal/reg"
+
+func Broken() {
+	_ = C.int(0)
+	_ = missingSymbol()
+	var bad unresolvedType
+	_ = bad
+	_ = reg.New()
+}
+`,
+	}
+	layout := snib.Layout{
+		GoRoots:     []string{"."},
+		SourceRoots: []string{"."},
+		Contexts:    []snib.BuildContext{{Cgo: true}},
+	}
+	c := snibtest.Fixture(t, layout, modHeader(""), files)
+	defer c.Close()
+
+	t.Run("ForbidReferences reports unresolved instead of passing", func(t *testing.T) {
+		rule := snib.Invariant{
+			Name:    "cgo-forbid-ref",
+			Claim:   "Unresolved cgo references cannot silently pass a ban.",
+			Anchors: []snib.Anchor{snib.Package("internal/cgopkg")},
+			Check: func(r *snib.Run) {
+				arch.ForbidReferences(r, "ref",
+					arch.Packages("internal/cgopkg"),
+					snib.Identity{Pkg: "os", Name: "Remove"})
+			},
+		}
+		snibtest.Expect(t, snib.Evaluate(c, rule), snibtest.Unresolved, 0)
+	})
+
+	t.Run("ExclusiveOwner reports unresolved instead of passing", func(t *testing.T) {
+		rule := snib.Invariant{
+			Name:    "cgo-owner",
+			Claim:   "Unresolved cgo references cannot silently pass ExclusiveOwner.",
+			Anchors: []snib.Anchor{snib.Package("internal/cgopkg")},
+			Check: func(r *snib.Run) {
+				arch.ExclusiveOwner(r, "own",
+					arch.Packages("internal/cgopkg"),
+					[]snib.Identity{{Pkg: testMod + "/internal/reg", Name: "New"}},
+					arch.Func(snib.Identity{Pkg: testMod + "/internal/cgopkg", Name: "Broken"}, "Calls reg.New."),
+				)
+			},
+		}
+		snibtest.Expect(t, snib.Evaluate(c, rule), snibtest.Unresolved, 0)
+	})
+
+	t.Run("ConstructionBoundary reports unresolved instead of passing", func(t *testing.T) {
+		rule := snib.Invariant{
+			Name:    "cgo-ctor",
+			Claim:   "Unresolved cgo constructions cannot silently pass ConstructionBoundary.",
+			Anchors: []snib.Anchor{snib.Package("internal/cgopkg")},
+			Check: func(r *snib.Run) {
+				arch.ConstructionBoundary(r, "ctor",
+					arch.Packages("internal/..."),
+					snib.Identity{Pkg: testMod + "/internal/reg", Name: "Registry"},
+					arch.Func(snib.Identity{Pkg: testMod + "/internal/reg", Name: "New"}, "Owner."),
+				)
+			},
+		}
+		snibtest.Expect(t, snib.Evaluate(c, rule), snibtest.Unresolved, 0)
+	})
+}
+
+func TestContextSpecificAliasesAndArchSizes(t *testing.T) {
+	t.Run("alias resolving to different named types across contexts", func(t *testing.T) {
+		files := map[string]string{
+			"internal/plat/types.go": `package plat
+
+type TargetA struct{}
+type TargetB struct{}
+`,
+			"internal/plat/plat_linux.go": `//go:build linux
+
+package plat
+
+type PlatformAlias = TargetA
+
+func Owner() {
+	_ = TargetA{}
+}
+
+func BadLinux() {
+	_ = TargetA{}
+}
+`,
+			"internal/plat/plat_darwin.go": `//go:build darwin
+
+package plat
+
+type PlatformAlias = TargetB
+
+func Owner() {
+	_ = TargetB{}
+}
+
+func BadDarwin() {
+	_ = TargetB{}
+}
+`,
+		}
+		layout := snib.Layout{
+			GoRoots:     []string{"."},
+			SourceRoots: []string{"."},
+			Contexts: []snib.BuildContext{
+				{GOOS: "linux", GOARCH: "amd64"},
+				{GOOS: "darwin", GOARCH: "arm64"},
+			},
+		}
+		c := snibtest.Fixture(t, layout, modHeader(""), files)
+		defer c.Close()
+
+		rule := snib.Invariant{
+			Name:    "plat-alias-ctor",
+			Claim:   "PlatformAlias constructions resolve per context.",
+			Anchors: []snib.Anchor{snib.Package("internal/plat")},
+			Check: func(r *snib.Run) {
+				arch.ConstructionBoundary(r, "ctor",
+					arch.Packages("internal/plat"),
+					snib.Identity{Pkg: testMod + "/internal/plat", Name: "PlatformAlias"},
+					arch.Func(snib.Identity{Pkg: testMod + "/internal/plat", Name: "Owner"}, "Platform owner."),
+				)
+			},
+		}
+		res := snib.Evaluate(c, rule)
+		snibtest.Expect(t, res, snibtest.Violates, 2)
+		snibtest.ExpectSite(t, res.Violations, "internal/plat/plat_linux.go", 12, 6, snib.ID{
+			Call:    "ctor",
+			Finding: "construction",
+			Key:     "internal/plat/plat_linux.go:BadLinux:" + testMod + "/internal/plat.TargetA",
+		})
+		snibtest.ExpectSite(t, res.Violations, "internal/plat/plat_darwin.go", 12, 6, snib.ID{
+			Call:    "ctor",
+			Finding: "construction",
+			Key:     "internal/plat/plat_darwin.go:BadDarwin:" + testMod + "/internal/plat.TargetB",
+		})
+	})
+
+	t.Run("GOARCH sizes match context architecture (386 vs amd64)", func(t *testing.T) {
+		files := map[string]string{
+			"internal/sz/sz_386.go": `//go:build 386
+
+package sz
+
+import "unsafe"
+
+var _ [4 - unsafe.Sizeof(int(0))]byte
+var _ [unsafe.Sizeof(int(0)) - 4]byte
+
+func Arch386() {}
+`,
+			"internal/sz/sz_amd64.go": `//go:build amd64
+
+package sz
+
+import "unsafe"
+
+var _ [8 - unsafe.Sizeof(int(0))]byte
+var _ [unsafe.Sizeof(int(0)) - 8]byte
+
+func ArchAMD64() {}
+`,
+		}
+		layout := snib.Layout{
+			GoRoots:     []string{"."},
+			SourceRoots: []string{"."},
+			Contexts: []snib.BuildContext{
+				{GOOS: "linux", GOARCH: "386"},
+				{GOOS: "linux", GOARCH: "amd64"},
+			},
+		}
+		c := snibtest.Fixture(t, layout, modHeader(""), files)
+		defer c.Close()
+
+		rule := snib.Invariant{
+			Name:    "arch-sizes",
+			Claim:   "Type checker uses context GOARCH sizes.",
+			Anchors: []snib.Anchor{snib.Package("internal/sz")},
+			Check: func(r *snib.Run) {
+				arch.ForbidImports(r, "imp", arch.Packages("internal/sz"), arch.External("net/http"))
+			},
+		}
+		snibtest.Expect(t, snib.Evaluate(c, rule), snibtest.Passes, 0)
+	})
+}

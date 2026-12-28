@@ -160,21 +160,30 @@ func validateTarget(r *snib.Run, progs []*snib.Program, id snib.Identity, allowe
 	return false
 }
 
-// resolveNamedTarget validates typ as a named type and returns its canonical
-// (pkgPath, typeName) pair after resolving any type alias.
-func resolveNamedTarget(r *snib.Run, progs []*snib.Program, typ snib.Identity) (pkgPath, typeName string, ok bool) {
+// resolveNamedTargetInProgram resolves typ as a package-scope named type in
+// prog after resolving any type alias, returning its canonical snib.Identity.
+func resolveNamedTargetInProgram(g *snib.GoCorpus, prog *snib.Program, typ snib.Identity) (snib.Identity, bool) {
+	res := lookupTargetInProgram(g, prog, typ, kindNamedType)
+	if !res.found || res.named == nil || res.named.Obj() == nil {
+		return snib.Identity{}, false
+	}
+	id, kind, ok := snib.IdentityOf(res.named.Obj())
+	if !ok || kind != snib.ObjType {
+		return snib.Identity{}, false
+	}
+	return id, true
+}
+
+// validateNamedTarget verifies that typ resolves to a named type in at least
+// one build context, recording a TargetFailure otherwise.
+func validateNamedTarget(r *snib.Run, progs []*snib.Program, typ snib.Identity) bool {
 	g := r.Go()
 	bestReason := snib.TargetUndeclared
 	for _, prog := range progs {
-		res := lookupTargetInProgram(g, prog, typ, kindNamedType)
-		if res.found && res.named != nil && res.named.Obj() != nil {
-			obj := res.named.Obj()
-			var p string
-			if obj.Pkg() != nil {
-				p = obj.Pkg().Path()
-			}
-			return p, obj.Name(), true
+		if _, ok := resolveNamedTargetInProgram(g, prog, typ); ok {
+			return true
 		}
+		res := lookupTargetInProgram(g, prog, typ, kindNamedType)
 		if res.reason == snib.TargetUnknown {
 			bestReason = snib.TargetUnknown
 		}
@@ -183,7 +192,7 @@ func resolveNamedTarget(r *snib.Run, progs []*snib.Program, typ snib.Identity) (
 		Target: typ,
 		Reason: bestReason,
 	})
-	return "", "", false
+	return false
 }
 
 // checkUnexamined verifies build-context coverage for every non-test Go file in
@@ -299,37 +308,10 @@ func (c *findingCollector) emit(r *snib.Run, callID string) {
 	}
 }
 
-func unwrapCallTargetIdent(fun ast.Expr) *ast.Ident {
-	for {
-		fun = ast.Unparen(fun)
-		switch x := fun.(type) {
-		case *ast.IndexExpr:
-			fun = x.X
-		case *ast.IndexListExpr:
-			fun = x.X
-		case *ast.SelectorExpr:
-			return x.Sel
-		case *ast.Ident:
-			return x
-		default:
-			return nil
-		}
-	}
-}
-
-func resolveDirectCall(tp *snib.TypedPackage, call *ast.CallExpr) (snib.Identity, bool) {
-	ident := unwrapCallTargetIdent(call.Fun)
-	if ident == nil {
+func resolveDirectCall(r *snib.Run, tp *snib.TypedPackage, call *ast.CallExpr) (snib.Identity, bool) {
+	res := r.ResolveCallIn(tp, call)
+	if !res.IsResolved() {
 		return snib.Identity{}, false
 	}
-	obj := tp.Info.Uses[ident]
-	if obj == nil {
-		return snib.Identity{}, false
-	}
-	fn, ok := obj.(*types.Func)
-	if !ok {
-		return snib.Identity{}, false
-	}
-	id, _, ok := snib.IdentityOf(fn)
-	return id, ok
+	return res.Object, true
 }

@@ -45,6 +45,91 @@ type Reference struct {
 	Use     RefUse
 }
 
+// RefsInPackage visits every resolved reference to a package-level declaration
+// or method below node in a specific typed package (such as one from
+// Corpus.Programs), and records any unresolved reference on r.
+func (r *Run) RefsInPackage(tp *TypedPackage, f *GoFile, node ast.Node, visit func(Reference)) {
+	if node == nil || f == nil || tp == nil {
+		return
+	}
+	skip := map[ast.Node]bool{}
+	ast.Inspect(node, func(n ast.Node) bool {
+		switch x := n.(type) {
+		case *ast.ImportSpec:
+			return false
+		case *ast.CallExpr:
+			res := tp.resolveCall(x)
+			if res.IsUnresolved() {
+				r.recordUnresolved(res)
+			}
+			fun := unwrapCallFun(x)
+			if res.IsResolved() {
+				markHandledCallee(skip, fun, res)
+				if visit != nil {
+					visit(Reference{
+						file:    f,
+						Node:    x,
+						Pos:     res.pos,
+						Object:  res.Object,
+						ObjKind: res.objKind,
+						Use:     RefCall,
+					})
+				}
+			} else if res.IsUnresolved() {
+				markHandledCallee(skip, fun, res)
+			} else if res.notRef == notRefBuiltin {
+				if id, ok := fun.(*ast.Ident); ok {
+					skip[id] = true
+				}
+			}
+			return true
+		case *ast.SelectorExpr:
+			skip[x.Sel] = true
+			if skip[x] {
+				return true
+			}
+			res := tp.resolveSelector(x)
+			if res.IsUnresolved() {
+				r.recordUnresolved(res)
+			}
+			if shouldSkipSelectorBase(x, res) {
+				skip[ast.Unparen(x.X)] = true
+			}
+			if res.IsResolved() && visit != nil {
+				visit(Reference{
+					file:    f,
+					Node:    x,
+					Pos:     res.pos,
+					Object:  res.Object,
+					ObjKind: res.objKind,
+					Use:     RefValue,
+				})
+			}
+			return true
+		case *ast.Ident:
+			if skip[x] {
+				return true
+			}
+			res := tp.resolveIdent(x)
+			if res.IsUnresolved() {
+				r.recordUnresolved(res)
+			}
+			if res.IsResolved() && visit != nil {
+				visit(Reference{
+					file:    f,
+					Node:    x,
+					Pos:     res.pos,
+					Object:  res.Object,
+					ObjKind: res.objKind,
+					Use:     RefValue,
+				})
+			}
+			return true
+		}
+		return true
+	})
+}
+
 // references visits every resolved reference to a package-level declaration or
 // method below node, tagged RefCall or a value use, and records any unresolved
 // reference on r.
