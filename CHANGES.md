@@ -1,5 +1,38 @@
 # Changelog
 
+## v0.4.0
+
+### Findings, exemptions, and reporting
+
+Every finding now carries a four-part identity: rule name, call ID, finding
+name, and key. `snib.ID{Call, Finding, Key}` is validated on use: `Call` and
+`Finding` must match `^[a-z][a-z0-9_]*$`. Call IDs must be unique across
+built-in checks in a rule and may not collide with custom call IDs in either
+order.
+
+| Previous call or type | Write instead |
+|---|---|
+| `r.Agree(left, right)` | `r.ExactCoverage(callID, declared, registered)` (or `EquivalentSets`, `Subset`, `Unique`) |
+| Repeated key in a comparison side (was a usage error) | Reported as a `violation` (`duplicate_in_declared`, `duplicate_in_registered`, `duplicate`) with the first occurrence in `Finding.Evidence` |
+| `snib.Exemption{Key, Reason}` | `snib.Exemption{Call, Finding, Key, Reason}` (all four required; matches only a `violation` with the same call, finding, and key) |
+| `r.Exempt(key)` | `r.Exempt(snib.ID{Call, Finding, Key})` |
+| `r.ReportAt(pos, key, format, args...)` | `r.ReportAt(pos, snib.ID{Call, Finding, Key}, format, args...)` |
+| `r.ReportInput(site, format, args...)` | `r.ReportInput(site, snib.ID{Call, Finding, Key}, format, args...)` |
+| `r.Report(format, args...)` | `r.Report(snib.ID{Call, Finding}, format, args...)` (siteless findings require an empty `Key` and cannot be exempted) |
+| `Finding` (`File`, `Line`, `Key`, `Message`, `Reason`) | `Finding` gains `Call`, `Name`, `Column` (1-based byte column), and `Evidence []InputSite` |
+| `InputSite` (`File`, `Line`, `Key`) | `InputSite` gains `Column` (1-based byte column; `0` means unknown) |
+| `Result.StaleExemptions []string` | `Result.StaleExemptions []snib.ID`; `Result` also gains `ConsumedExemptions []snib.ID` |
+| `GoFile.Site(pos)` returning `file:Name` for methods | `GoFile.Site(pos)` now includes the receiver (`file:T.Name` or `file:(*T).Name`) and `file:<package>` for package-level sites; update method exemption keys accordingly |
+| `snibtest.ExpectSite(t, findings, file, line, key)` | `snibtest.ExpectSite(t, findings, file, line, column, snib.ID{Call, Finding, Key})` |
+| `snibtest.ExpectSites(t, findings, want)` | Now asserts `Call`, `Name`, `File`, `Line`, `Column`, `Key`, and `Evidence` in order |
+
+### Collection checks and Go evidence
+
+Added `(*Run).ExactCoverage`, `(*Run).EquivalentSets`, `(*Run).Subset`, and
+`(*Run).Unique`, plus `Projection` (`Value`, `ByIdentity`) and the Go evidence
+methods `(*Run).StringConstants`, `(*Run).ArrayKeys`, `(*Run).MapKeys`, and
+`(*Run).Strings`.
+
 ## v0.3.0
 
 ### Update the rules and runner

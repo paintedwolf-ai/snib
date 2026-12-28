@@ -214,6 +214,22 @@ func findVarMutation(tp *TypedPackage, varObj *types.Var) (token.Pos, string, bo
 						return false
 					}
 				}
+			case *ast.RangeStmt:
+				if node.Tok == token.ASSIGN {
+					for _, expr := range []ast.Expr{node.Key, node.Value} {
+						if id := rootIdent(expr); id != nil && tp.Info.Uses[id] == varObj {
+							mutPos = expr.Pos()
+							mutMsg = fmt.Sprintf("%s is mutated by range assignment", varObj.Name())
+							return false
+						}
+					}
+				}
+			case *ast.IncDecStmt:
+				if id := rootIdent(node.X); id != nil && tp.Info.Uses[id] == varObj {
+					mutPos = node.X.Pos()
+					mutMsg = fmt.Sprintf("%s is mutated after initialization", varObj.Name())
+					return false
+				}
 			case *ast.UnaryExpr:
 				if node.Op == token.AND {
 					if id := rootIdent(node.X); id != nil && tp.Info.Uses[id] == varObj {
@@ -330,9 +346,78 @@ func (r *Run) precheckDuplicateStructField(pkg, symbol, field string) bool {
 	return false
 }
 
+// resolveDenseSequence validates that a slice or array composite literal has
+// dense, complete index coverage with no holes or omitted zero elements.
+// For a fixed-length array [N]T, all N indices 0..N-1 must be populated.
+// Returns element expressions in index order 0..len-1.
+func (r *Run) resolveDenseSequence(tp *TypedPackage, lit *ast.CompositeLit, fixedLen int64) ([]ast.Expr, bool) {
+	if len(lit.Elts) == 0 {
+		if fixedLen > 0 {
+			r.recordEvidenceUnresolved(lit.Pos(), "array literal omits elements (expected %d, got 0)", fixedLen)
+			return nil, false
+		}
+		return []ast.Expr{}, true
+	}
+	byIdx := make(map[int64]ast.Expr, len(lit.Elts))
+	var nextIdx int64
+	var maxIdx int64 = -1
+	for _, elt := range lit.Elts {
+		var idx int64
+		var val ast.Expr
+		if kv, ok := elt.(*ast.KeyValueExpr); ok {
+			tv, ok := tp.Info.Types[kv.Key]
+			if !ok || tv.Value == nil || tv.Value.Kind() != constant.Int {
+				r.recordEvidenceUnresolved(kv.Key.Pos(), "non-constant index in composite literal")
+				return nil, false
+			}
+			v, exact := constant.Int64Val(tv.Value)
+			if !exact || v < 0 {
+				r.recordEvidenceUnresolved(kv.Key.Pos(), "invalid index in composite literal")
+				return nil, false
+			}
+			idx = v
+			val = kv.Value
+		} else {
+			idx = nextIdx
+			val = elt
+		}
+		if _, dup := byIdx[idx]; dup {
+			r.recordEvidenceUnresolved(elt.Pos(), "duplicate index %d in composite literal", idx)
+			return nil, false
+		}
+		byIdx[idx] = val
+		if idx > maxIdx {
+			maxIdx = idx
+		}
+		nextIdx = idx + 1
+	}
+	wantLen := maxIdx + 1
+	if fixedLen >= 0 && wantLen != fixedLen {
+		r.recordEvidenceUnresolved(lit.Pos(), "incomplete array literal: got %d elements for length %d", len(byIdx), fixedLen)
+		return nil, false
+	}
+	if int64(len(byIdx)) != wantLen {
+		r.recordEvidenceUnresolved(lit.Pos(), "sparse composite literal has omitted index in 0..%d", maxIdx)
+		return nil, false
+	}
+	out := make([]ast.Expr, wantLen)
+	for i := int64(0); i < wantLen; i++ {
+		e, ok := byIdx[i]
+		if !ok {
+			r.recordEvidenceUnresolved(lit.Pos(), "sparse composite literal omits index %d", i)
+			return nil, false
+		}
+		out[i] = e
+	}
+	return out, true
+}
+
 // ArrayKeys returns one item per element of a package-level var initialized
-// with a slice or array literal of keyed struct literals, extracting field
-// according to proj.
+// with a dense slice or array literal of keyed struct literals, extracting
+// field according to proj. Direct mutations, range assignments, address-taking,
+// and builtin mutations on the var within its package are rejected as
+// unresolved; aliasing the slice header through another variable or mutating an
+// exported var from another package is not tracked.
 func (r *Run) ArrayKeys(pkg, symbol, field string, proj Projection) []Item {
 	r.validateProjection(proj)
 	if strings.TrimSpace(field) == "" {
@@ -346,11 +431,13 @@ func (r *Run) ArrayKeys(pkg, symbol, field string, proj Projection) []Item {
 		return nil
 	}
 	var elemType types.Type
+	var fixedLen int64 = -1
 	switch u := varObj.Type().Underlying().(type) {
 	case *types.Slice:
 		elemType = u.Elem()
 	case *types.Array:
 		elemType = u.Elem()
+		fixedLen = u.Len()
 	default:
 		r.recordEvidenceUnresolved(varObj.Pos(), "%s.%s is not a slice or array", pkg, symbol)
 		return nil
@@ -368,12 +455,13 @@ func (r *Run) ArrayKeys(pkg, symbol, field string, proj Projection) []Item {
 		r.recordEvidenceUnresolved(initExpr.Pos(), "%s.%s is not initialized with a composite literal", pkg, symbol)
 		return nil
 	}
+	elts, ok := r.resolveDenseSequence(tp, lit, fixedLen)
+	if !ok {
+		return nil
+	}
 	g := r.Go()
-	items := make([]Item, 0, len(lit.Elts))
-	for _, elt := range lit.Elts {
-		if kv, ok := elt.(*ast.KeyValueExpr); ok {
-			elt = kv.Value
-		}
+	items := make([]Item, 0, len(elts))
+	for _, elt := range elts {
 		elt = ast.Unparen(elt)
 		if u, ok := elt.(*ast.UnaryExpr); ok && u.Op == token.AND {
 			elt = ast.Unparen(u.X)
@@ -420,7 +508,10 @@ func (r *Run) ArrayKeys(pkg, symbol, field string, proj Projection) []Item {
 }
 
 // MapKeys returns one item per key of a package-level var initialized with a
-// map literal, extracting each key according to proj.
+// map literal, extracting each key according to proj. Direct mutations, range
+// assignments, address-taking, and builtin mutations on the var within its
+// package are rejected as unresolved; aliasing the map header through another
+// variable or mutating an exported var from another package is not tracked.
 func (r *Run) MapKeys(pkg, symbol string, proj Projection) []Item {
 	r.validateProjection(proj)
 	tp, varObj, initExpr, ok := r.lookupPackageVar(pkg, symbol)
@@ -459,18 +550,24 @@ func (r *Run) MapKeys(pkg, symbol string, proj Projection) []Item {
 }
 
 // Strings returns one value-projected item per element of a package-level var
-// initialized with a []string or string array literal.
+// initialized with a dense []string or string array literal. Direct mutations,
+// range assignments, address-taking, and builtin mutations on the var within
+// its package are rejected as unresolved; aliasing the slice header through
+// another variable or mutating an exported var from another package is not
+// tracked.
 func (r *Run) Strings(pkg, symbol string) []Item {
 	tp, varObj, initExpr, ok := r.lookupPackageVar(pkg, symbol)
 	if !ok {
 		return nil
 	}
 	var elemType types.Type
+	var fixedLen int64 = -1
 	switch u := varObj.Type().Underlying().(type) {
 	case *types.Slice:
 		elemType = u.Elem()
 	case *types.Array:
 		elemType = u.Elem()
+		fixedLen = u.Len()
 	default:
 		r.recordEvidenceUnresolved(varObj.Pos(), "%s.%s is not a string slice or array", pkg, symbol)
 		return nil
@@ -485,12 +582,13 @@ func (r *Run) Strings(pkg, symbol string) []Item {
 		r.recordEvidenceUnresolved(initExpr.Pos(), "%s.%s is not initialized with a slice or array literal", pkg, symbol)
 		return nil
 	}
+	elts, ok := r.resolveDenseSequence(tp, lit, fixedLen)
+	if !ok {
+		return nil
+	}
 	g := r.Go()
-	items := make([]Item, 0, len(lit.Elts))
-	for _, elt := range lit.Elts {
-		if kv, ok := elt.(*ast.KeyValueExpr); ok {
-			elt = kv.Value
-		}
+	items := make([]Item, 0, len(elts))
+	for _, elt := range elts {
 		key, ok := r.extractExprKey(tp, elt, Value)
 		if !ok {
 			return nil

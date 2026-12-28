@@ -29,7 +29,7 @@ var packages = snib.Family{Name: "packages", Invariants: []snib.Invariant{
 }}
 
 func TestMain(m *testing.M) {
-	os.Exit(Run(m, packages, enums))
+	os.Exit(Run(m, packages, enums, collections))
 }
 
 func TestPackageNames(t *testing.T) {
