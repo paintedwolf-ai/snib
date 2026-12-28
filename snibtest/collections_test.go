@@ -897,6 +897,62 @@ func init() {
 			},
 			line: 5, col: 9,
 		},
+		{
+			name: "discarded reslice append mutates Strings",
+			src: `package p
+var names = []string{"a"}
+func init() {
+	_ = append(names[:0], "b")
+}
+`,
+			check: func(r *snib.Run) {
+				r.Unique("u", snib.Side{Name: "t", Items: r.Strings("p", "names")})
+			},
+			line: 4, col: 6,
+		},
+		{
+			name: "rebound reslice append mutates Strings",
+			src: `package p
+var names = []string{"a"}
+func init() {
+	other := append(names[:0], "b")
+	_ = other
+}
+`,
+			check: func(r *snib.Run) {
+				r.Unique("u", snib.Side{Name: "t", Items: r.Strings("p", "names")})
+			},
+			line: 4, col: 11,
+		},
+		{
+			name: "discarded reslice append mutates ArrayKeys",
+			src: `package p
+type Entry struct{ Key string }
+var table = []Entry{{Key: "a"}}
+func init() {
+	_ = append(table[:0], Entry{Key: "b"})
+}
+`,
+			check: func(r *snib.Run) {
+				r.Unique("u", snib.Side{Name: "t", Items: r.ArrayKeys("p", "table", "Key", snib.Value)})
+			},
+			line: 5, col: 6,
+		},
+		{
+			name: "rebound reslice append mutates ArrayKeys",
+			src: `package p
+type Entry struct{ Key string }
+var table = []Entry{{Key: "a"}}
+func init() {
+	other := append((table[:0]), Entry{Key: "b"})
+	_ = other
+}
+`,
+			check: func(r *snib.Run) {
+				r.Unique("u", snib.Side{Name: "t", Items: r.ArrayKeys("p", "table", "Key", snib.Value)})
+			},
+			line: 5, col: 11,
+		},
 	}
 
 	for _, tc := range cases {
@@ -973,6 +1029,142 @@ var list = []string{prefix + "a", "b"}
 		if !slices.Equal(got, []string{"pre:a", "b"}) {
 			t.Fatalf("Strings = %v, want [pre:a b]", got)
 		}
+	})
+
+	t.Run("capacity-limited append and shadowed append controls pass for Strings and ArrayKeys", func(t *testing.T) {
+		t.Parallel()
+		src := `package p
+
+type Entry struct{ Key string }
+
+var names = []string{"a"}
+var table = []Entry{{Key: "a"}}
+
+func init() {
+	_ = append(names[:0:0], "b")
+	i, j := 0, 0
+	_ = append(names[i:j:j], "b")
+	_ = append(table[:0:0], Entry{Key: "b"})
+	_ = append(table[i:j:j], Entry{Key: "b"})
+}
+
+func shadowed() {
+	append := func(s []string, x ...string) []string { return s }
+	_ = append(names[:0], "b")
+}
+
+func shadowedTable() {
+	append := func(s []Entry, x ...Entry) []Entry { return s }
+	_ = append(table[:0], Entry{Key: "b"})
+}
+`
+		c := Fixture(t, snib.Layout{}, "", map[string]string{"p/p.go": src})
+		defer c.Close()
+		var gotStrings, gotRows []string
+		rule := snib.Invariant{
+			Name:    "append-controls",
+			Claim:   "Capacity-limited and shadowed append do not mutate evidence.",
+			Anchors: []snib.Anchor{snib.Package("p")},
+			Check: func(r *snib.Run) {
+				for _, item := range r.Strings("p", "names") {
+					gotStrings = append(gotStrings, item.Key())
+				}
+				for _, item := range r.ArrayKeys("p", "table", "Key", snib.Value) {
+					gotRows = append(gotRows, item.Key())
+				}
+			},
+		}
+		Expect(t, snib.Evaluate(c, rule), Passes, 0)
+		if !slices.Equal(gotStrings, []string{"a"}) {
+			t.Fatalf("Strings = %v, want [a]", gotStrings)
+		}
+		if !slices.Equal(gotRows, []string{"a"}) {
+			t.Fatalf("ArrayKeys = %v, want [a]", gotRows)
+		}
+	})
+
+	t.Run("ByIdentity rejects external constants while accepting local module constants and Value mode", func(t *testing.T) {
+		t.Parallel()
+		const mod = "module example.org/m\n\ngo 1.23.0\n"
+		localRuntime := `package runtime
+
+type OS string
+
+const GOOS OS = "local"
+`
+		stdlibUse := `package use
+
+import "runtime"
+
+var m = map[string]int{
+	runtime.GOOS: 1,
+}
+`
+		localUse := `package use
+
+import "example.org/m/runtime"
+
+var m = map[runtime.OS]int{
+	runtime.GOOS: 1,
+}
+`
+		valueUse := `package use
+
+import "runtime"
+
+var m = map[string]int{
+	runtime.GOOS: 1,
+}
+
+var list = []string{runtime.GOOS}
+`
+		idRule := snib.Invariant{
+			Name:    "by-identity-module-boundary",
+			Claim:   "ByIdentity must not conflate external constants with local module packages.",
+			Anchors: []snib.Anchor{snib.Package("runtime"), snib.Package("use")},
+			Check: func(r *snib.Run) {
+				r.EquivalentSets("eq",
+					snib.Side{Name: "declared", Items: r.StringConstants("runtime", "OS", snib.ByIdentity)},
+					snib.Side{Name: "registered", Items: r.MapKeys("use", "m", snib.ByIdentity)},
+				)
+			},
+		}
+
+		// Stdlib runtime.GOOS must be unresolved under ByIdentity, not conflated with example.org/m/runtime.GOOS.
+		cExt := Fixture(t, snib.Layout{}, mod, map[string]string{
+			"runtime/runtime.go": localRuntime,
+			"use/use.go":         stdlibUse,
+		})
+		defer cExt.Close()
+		resExt := snib.Evaluate(cExt, idRule)
+		Expect(t, resExt, Unresolved, 1)
+		ExpectSite(t, resExt.Unresolved, "use/use.go", 6, 2, snib.ID{})
+
+		// Local example.org/m/runtime.GOOS passes under ByIdentity.
+		cLocal := Fixture(t, snib.Layout{}, mod, map[string]string{
+			"runtime/runtime.go": localRuntime,
+			"use/use.go":         localUse,
+		})
+		defer cLocal.Close()
+		Expect(t, snib.Evaluate(cLocal, idRule), Passes, 0)
+
+		// Value projection still resolves external constants.
+		cVal := Fixture(t, snib.Layout{}, mod, map[string]string{
+			"use/use.go": valueUse,
+		})
+		defer cVal.Close()
+		valRule := snib.Invariant{
+			Name:    "value-external-const",
+			Claim:   "Value projection resolves external string constants.",
+			Anchors: []snib.Anchor{snib.Package("use")},
+			Check: func(r *snib.Run) {
+				r.EquivalentSets("eq",
+					snib.Side{Name: "map", Items: r.MapKeys("use", "m", snib.Value)},
+					snib.Side{Name: "list", Items: r.Strings("use", "list")},
+				)
+			},
+		}
+		Expect(t, snib.Evaluate(cVal, valRule), Passes, 0)
 	})
 }
 
