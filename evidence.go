@@ -15,17 +15,15 @@ func (r *Run) validateProjection(proj Projection) {
 	}
 }
 
-func pkgDirFor(g *GoCorpus, pkgPath string) (string, bool) {
-	if g.Module == "" {
+func pkgDirFor(prog *Program, pkgPath string) (string, bool) {
+	if prog == nil {
 		return "", false
 	}
-	if pkgPath == g.Module {
-		return ".", true
+	tp, ok := prog.Packages[pkgPath]
+	if !ok || len(tp.Files) == 0 || tp.Files[0].Dir == "" {
+		return "", false
 	}
-	if strings.HasPrefix(pkgPath, g.Module+"/") {
-		return strings.TrimPrefix(pkgPath, g.Module+"/"), true
-	}
-	return "", false
+	return tp.Files[0].Dir, true
 }
 
 func (r *Run) evidencePackage(pkg string) (*TypedPackage, bool) {
@@ -70,7 +68,7 @@ func (r *Run) extractExprKey(tp *TypedPackage, expr ast.Expr, proj Projection) (
 			r.recordEvidenceUnresolved(expr.Pos(), "ByIdentity requires a package-level named string constant")
 			return "", false
 		}
-		dir, ok := pkgDirFor(r.Go(), c.Pkg().Path())
+		dir, ok := pkgDirFor(r.Types(), c.Pkg().Path())
 		if !ok {
 			r.recordEvidenceUnresolved(expr.Pos(), "ByIdentity requires a constant in the main module (got %s)", c.Pkg().Path())
 			return "", false
@@ -145,7 +143,7 @@ func (r *Run) StringConstants(pkg, typeName string, proj Projection) []Item {
 					case Value:
 						key = constant.StringVal(c.Val())
 					case ByIdentity:
-						dir, ok := pkgDirFor(g, c.Pkg().Path())
+						dir, ok := pkgDirFor(r.Types(), c.Pkg().Path())
 						if !ok {
 							r.recordEvidenceUnresolved(ident.Pos(), "ByIdentity requires a constant in the main module (got %s)", c.Pkg().Path())
 							return nil

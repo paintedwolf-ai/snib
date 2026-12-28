@@ -1166,6 +1166,64 @@ var list = []string{runtime.GOOS}
 		}
 		Expect(t, snib.Evaluate(cVal, valRule), Passes, 0)
 	})
+
+	t.Run("ByIdentity rejects external nested module with same prefix while Value accepts it", func(t *testing.T) {
+		t.Parallel()
+		const nestedMod = `module example.org/m
+
+go 1.23.0
+
+require example.org/m/other v1.0.0
+
+replace example.org/m/other => ./other
+`
+		const otherMod = "module example.org/m/other\n\ngo 1.23.0\n"
+		const otherSrc = `package other
+
+const Key = "nested"
+`
+		const useSrc = `package use
+
+import "example.org/m/other"
+
+var m = map[string]int{
+	other.Key: 1,
+}
+
+var list = []string{other.Key}
+`
+		c := Fixture(t, snib.Layout{}, nestedMod, map[string]string{
+			"other/go.mod":   otherMod,
+			"other/other.go": otherSrc,
+			"use/use.go":     useSrc,
+		})
+		defer c.Close()
+
+		idRule := snib.Invariant{
+			Name:    "by-identity-nested-module",
+			Claim:   "ByIdentity must reject constants from an external nested module.",
+			Anchors: []snib.Anchor{snib.Package("use")},
+			Check: func(r *snib.Run) {
+				r.Unique("u", snib.Side{Name: "registered", Items: r.MapKeys("use", "m", snib.ByIdentity)})
+			},
+		}
+		resID := snib.Evaluate(c, idRule)
+		Expect(t, resID, Unresolved, 1)
+		ExpectSite(t, resID.Unresolved, "use/use.go", 6, 2, snib.ID{})
+
+		valRule := snib.Invariant{
+			Name:    "value-nested-module",
+			Claim:   "Value projection resolves constants from an external nested module.",
+			Anchors: []snib.Anchor{snib.Package("use")},
+			Check: func(r *snib.Run) {
+				r.EquivalentSets("eq",
+					snib.Side{Name: "map", Items: r.MapKeys("use", "m", snib.Value)},
+					snib.Side{Name: "list", Items: r.Strings("use", "list")},
+				)
+			},
+		}
+		Expect(t, snib.Evaluate(c, valRule), Passes, 0)
+	})
 }
 
 func TestGoFileSiteIncludesReceiver(t *testing.T) {
