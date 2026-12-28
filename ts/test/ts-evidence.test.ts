@@ -323,6 +323,24 @@ describe("TypeScript evidence", () => {
         unresolvedCode: `export const ARR = ["a",\n`,
         extract: (r) => r.ts.stringArray("case.ts", "ARR"),
       },
+      {
+        name: "duplicate top-level type alias",
+        acceptedCode: `export type T = "a" | "b";\n`,
+        unresolvedCode: `export type T = "a";\ntype T = "b";\n`,
+        extract: (r) => r.ts.stringUnion("case.ts", "T"),
+      },
+      {
+        name: "duplicate top-level const declaration",
+        acceptedCode: `export const ARR = ["a"] as const;\n`,
+        unresolvedCode: `export const ARR = ["a"] as const;\nconst ARR = ["b"] as const;\n`,
+        extract: (r) => r.ts.stringArray("case.ts", "ARR"),
+      },
+      {
+        name: "duplicate top-level const and var declaration",
+        acceptedCode: `export const ARR = ["a"] as const;\n`,
+        unresolvedCode: `export const ARR = ["a"] as const;\nvar ARR = ["b"];\n`,
+        extract: (r) => r.ts.stringArray("case.ts", "ARR"),
+      },
     ];
 
     for (const pair of pairs) {

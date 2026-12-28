@@ -237,42 +237,84 @@ export class TsProject {
   ):
     | { readonly ok: true; readonly decl: ts.VariableDeclaration; readonly initializer: ts.Expression }
     | { readonly ok: false; readonly failure: EvidenceFailure } {
+    type ValueMatch =
+      | { readonly kind: "var"; readonly stmt: ts.VariableStatement; readonly decl: ts.VariableDeclaration; readonly nameNode: ts.Identifier }
+      | { readonly kind: "other"; readonly nameNode: ts.Identifier };
+
+    const matches: ValueMatch[] = [];
     for (const stmt of sourceFile.statements) {
-      if (!ts.isVariableStatement(stmt)) continue;
-      for (const decl of stmt.declarationList.declarations) {
-        if (!ts.isIdentifier(decl.name) || decl.name.text !== symbol) continue;
-        const isConst = (stmt.declarationList.flags & ts.NodeFlags.Const) !== 0;
-        if (!isConst) {
-          return {
-            ok: false,
-            failure: {
-              kind: "unresolved",
-              site: offsetToSite(sourceFile, normFile, decl.name.getStart(sourceFile)),
-              message: `"${symbol}" must be declared with const, not let or var`,
-            },
-          };
+      if (ts.isVariableStatement(stmt)) {
+        for (const decl of stmt.declarationList.declarations) {
+          if (ts.isIdentifier(decl.name) && decl.name.text === symbol) {
+            matches.push({ kind: "var", stmt, decl, nameNode: decl.name });
+          }
         }
-        if (!decl.initializer) {
-          return {
-            ok: false,
-            failure: {
-              kind: "unresolved",
-              site: offsetToSite(sourceFile, normFile, decl.name.getStart(sourceFile)),
-              message: `"${symbol}" has no initializer`,
-            },
-          };
-        }
-        return { ok: true, decl, initializer: decl.initializer };
+      } else if (
+        (ts.isFunctionDeclaration(stmt) || ts.isClassDeclaration(stmt) || ts.isEnumDeclaration(stmt)) &&
+        stmt.name &&
+        stmt.name.text === symbol
+      ) {
+        matches.push({ kind: "other", nameNode: stmt.name });
       }
     }
-    return {
-      ok: false,
-      failure: {
-        kind: "missing_anchor",
-        site: fileSite(normFile),
-        message: `top-level declaration "${symbol}" not found in "${normFile}"`,
-      },
-    };
+
+    if (matches.length === 0) {
+      return {
+        ok: false,
+        failure: {
+          kind: "missing_anchor",
+          site: fileSite(normFile),
+          message: `top-level declaration "${symbol}" not found in "${normFile}"`,
+        },
+      };
+    }
+
+    if (matches.length > 1) {
+      const second = matches[1]!;
+      return {
+        ok: false,
+        failure: {
+          kind: "unresolved",
+          site: offsetToSite(sourceFile, normFile, second.nameNode.getStart(sourceFile)),
+          message: `ambiguous duplicate top-level declaration "${symbol}" in "${normFile}"`,
+        },
+      };
+    }
+
+    const only = matches[0]!;
+    if (only.kind !== "var") {
+      return {
+        ok: false,
+        failure: {
+          kind: "unresolved",
+          site: offsetToSite(sourceFile, normFile, only.nameNode.getStart(sourceFile)),
+          message: `"${symbol}" is not a const variable declaration`,
+        },
+      };
+    }
+
+    const isConst = (only.stmt.declarationList.flags & ts.NodeFlags.Const) !== 0;
+    if (!isConst) {
+      return {
+        ok: false,
+        failure: {
+          kind: "unresolved",
+          site: offsetToSite(sourceFile, normFile, only.nameNode.getStart(sourceFile)),
+          message: `"${symbol}" must be declared with const, not let or var`,
+        },
+      };
+    }
+    if (!only.decl.initializer) {
+      return {
+        ok: false,
+        failure: {
+          kind: "unresolved",
+          site: offsetToSite(sourceFile, normFile, only.nameNode.getStart(sourceFile)),
+          message: `"${symbol}" has no initializer`,
+        },
+      };
+    }
+    return { ok: true, decl: only.decl, initializer: only.decl.initializer };
   }
 
   stringUnion(file: string, symbol: string): EvidenceResult {
@@ -280,20 +322,43 @@ export class TsProject {
     if (!loaded.ok) return loaded;
     const { normFile, sourceFile } = loaded;
 
-    let alias: ts.TypeAliasDeclaration | undefined;
+    const typeMatches: (ts.TypeAliasDeclaration | ts.InterfaceDeclaration | ts.ClassDeclaration | ts.EnumDeclaration)[] = [];
     for (const stmt of sourceFile.statements) {
-      if (ts.isTypeAliasDeclaration(stmt) && stmt.name.text === symbol) {
-        alias = stmt;
-        break;
+      if (
+        (ts.isTypeAliasDeclaration(stmt) ||
+          ts.isInterfaceDeclaration(stmt) ||
+          ts.isClassDeclaration(stmt) ||
+          ts.isEnumDeclaration(stmt)) &&
+        stmt.name &&
+        stmt.name.text === symbol
+      ) {
+        typeMatches.push(stmt);
       }
     }
-    if (!alias) {
+    if (typeMatches.length === 0) {
       return fail(
         "missing_anchor",
         fileSite(normFile),
         `top-level type alias "${symbol}" not found in "${normFile}"`,
       );
     }
+    if (typeMatches.length > 1) {
+      const second = typeMatches[1]!;
+      return fail(
+        "unresolved",
+        offsetToSite(sourceFile, normFile, second.name!.getStart(sourceFile)),
+        `ambiguous duplicate top-level type declaration "${symbol}" in "${normFile}"`,
+      );
+    }
+    const match = typeMatches[0]!;
+    if (!ts.isTypeAliasDeclaration(match)) {
+      return fail(
+        "unresolved",
+        offsetToSite(sourceFile, normFile, match.name!.getStart(sourceFile)),
+        `top-level declaration "${symbol}" is not a type alias`,
+      );
+    }
+    const alias = match;
 
     const aliasSite = offsetToSite(sourceFile, normFile, alias.name.getStart(sourceFile));
     if (alias.typeParameters && alias.typeParameters.length > 0) {

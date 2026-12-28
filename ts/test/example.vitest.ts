@@ -1,3 +1,4 @@
+import { spawnSync } from "node:child_process";
 import { describe, expect, it } from "vitest";
 import {
   enrolled,
@@ -7,6 +8,16 @@ import {
   open,
 } from "../src/index.js";
 import { withTempFixture } from "./helpers.js";
+
+if (process.env["SNIB_EXPECT_NO_GO"] === "1") {
+  describe("environment", () => {
+    it("runs with go absent inside test process", () => {
+      const res = spawnSync("go", ["version"]);
+      const err = res.error as NodeJS.ErrnoException | undefined;
+      expect(err?.code).toBe("ENOENT");
+    });
+  });
+}
 
 const tabs = invariant({
   name: "tabs-registered",

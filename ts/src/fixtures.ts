@@ -73,6 +73,21 @@ export function expectViolation(result: Result, expected: ExpectViolationSpec): 
  * `fixtures` that produces a sited violation (with no non-violation errors).
  */
 export function enrolled(rules: readonly Invariant[], fixtures: readonly Result[]): void {
+  const seenNames = new Set<string>();
+  const duplicates = new Set<string>();
+  for (const r of rules) {
+    if (seenNames.has(r.name)) {
+      duplicates.add(r.name);
+    } else {
+      seenNames.add(r.name);
+    }
+  }
+  if (duplicates.size > 0) {
+    throw new Error(
+      `duplicate rule names in enrolled check: ${[...duplicates].join(", ")}`,
+    );
+  }
+
   const covered = new Set<string>();
   for (const res of fixtures) {
     const hasNonViolation = res.findings.some((f) => f.kind !== "violation");

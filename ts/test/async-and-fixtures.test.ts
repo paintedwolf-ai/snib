@@ -247,6 +247,18 @@ describe("async fail-closed and fixtures API", () => {
           () => enrolled([ruleWithExemption, otherRule], [res]),
           /unenrolled-rule/,
         );
+
+        // enrolled rejects duplicate rule names so two rules cannot share one fixture.
+        const duplicateNameRule = invariant({
+          name: ruleWithExemption.name,
+          claim: "Second rule with duplicate name.",
+          anchors: ["tabs.ts"],
+          check() {},
+        });
+        assert.throws(
+          () => enrolled([ruleWithExemption, duplicateNameRule], [res]),
+          /duplicate rule names/i,
+        );
       },
     );
   });
