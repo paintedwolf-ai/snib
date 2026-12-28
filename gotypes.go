@@ -41,6 +41,7 @@ type Program struct {
 	onDemandUnits  *atomic.Int64
 	onDemandChecks *atomic.Int64
 	extCache       sync.Map // pkgPath -> *onceValue[*types.Package]
+	pkgMainCache   sync.Map // pkgPath -> bool (derived from go list Module.Main)
 
 	listingOnce sync.Once
 	listingErr  error
@@ -139,6 +140,7 @@ func (p *Program) ImportPackage(pkgPath string) (*types.Package, error) {
 		var targetPkg *listedPackage
 		for i := range deps {
 			dp := &deps[i]
+			p.recordListedModule(*dp)
 			if dp.ImportPath == pkgPath {
 				targetPkg = dp
 			}
@@ -163,18 +165,65 @@ func (p *Program) ImportPackage(pkgPath string) (*types.Package, error) {
 	})
 }
 
+func (p *Program) recordListedModule(pkg listedPackage) {
+	if p == nil || pkg.ImportPath == "" {
+		return
+	}
+	if pkg.Module != nil {
+		p.pkgMainCache.Store(pkg.ImportPath, pkg.Module.Main)
+	} else if pkg.Error == nil {
+		p.pkgMainCache.Store(pkg.ImportPath, false)
+	}
+}
+
+// IsMainModulePackage reports whether pkgPath belongs to the main module in
+// this program's build context, based on go list module metadata.
+func (p *Program) IsMainModulePackage(pkgPath string) bool {
+	if p == nil || pkgPath == "" {
+		return false
+	}
+	if _, ok := p.Packages[pkgPath]; ok {
+		return true
+	}
+	if v, ok := p.pkgMainCache.Load(pkgPath); ok {
+		return v.(bool)
+	}
+	mod := p.corpus.Module
+	if pkgPath != mod && !strings.HasPrefix(pkgPath, mod+"/") {
+		p.pkgMainCache.Store(pkgPath, false)
+		return false
+	}
+	args := append(append([]string(nil), p.listFlags...), pkgPath)
+	listed, err := goListRaw(p.corpus.ModuleDir, p.env, "ImportPath,Module,Error", args...)
+	isMain := false
+	if err == nil {
+		for _, pkg := range listed {
+			if pkg.ImportPath != pkgPath {
+				continue
+			}
+			if pkg.Module != nil {
+				isMain = pkg.Module.Main
+			}
+			break
+		}
+	}
+	p.pkgMainCache.Store(pkgPath, isMain)
+	return isMain
+}
+
 // ResolveImportPattern resolves a Go import path or subtree pattern (e.g.
 // "net/http" or "golang.org/x/...") in this program's build context and returns
 // the matching import paths that resolved without error. Real package load
 // errors (anything other than a build-excluded package) are returned as errors.
 func (p *Program) ResolveImportPattern(pattern string) ([]string, error) {
 	args := append(append([]string(nil), p.listFlags...), pattern)
-	listed, err := goListRaw(p.corpus.ModuleDir, p.env, "ImportPath,Dir,GoFiles,CgoFiles,InvalidGoFiles,IgnoredGoFiles,Error", args...)
+	listed, err := goListRaw(p.corpus.ModuleDir, p.env, "ImportPath,Dir,GoFiles,CgoFiles,InvalidGoFiles,IgnoredGoFiles,Module,Error", args...)
 	if err != nil {
 		return nil, err
 	}
 	var out []string
 	for _, pkg := range listed {
+		p.recordListedModule(pkg)
 		if pkg.Error != nil {
 			if isBuildExcludedPackage(pkg) {
 				continue
@@ -427,8 +476,7 @@ func upFrontMainPackages(moduleDir, module string, listed []listedPackage, layou
 	var queue []string
 	for _, pkg := range listed {
 		isMain := (pkg.Module != nil && pkg.Module.Main) ||
-			pkg.ImportPath == module ||
-			strings.HasPrefix(pkg.ImportPath, module+"/")
+			(pkg.Module == nil && (pkg.ImportPath == module || strings.HasPrefix(pkg.ImportPath, module+"/")))
 		if !isMain || isListedPackageExcluded(moduleDir, module, pkg, layout) {
 			continue
 		}
@@ -463,8 +511,7 @@ func (g *GoCorpus) buildCoverageIndex() {
 			g.listedPkgNames[pkg.ImportPath] = pkg.Name
 		}
 		isMain := (pkg.Module != nil && pkg.Module.Main) ||
-			pkg.ImportPath == g.Module ||
-			strings.HasPrefix(pkg.ImportPath, g.Module+"/")
+			(pkg.Module == nil && (pkg.ImportPath == g.Module || strings.HasPrefix(pkg.ImportPath, g.Module+"/")))
 		if !isMain || isListedPackageExcluded(g.ModuleDir, g.Module, pkg, g.layout) {
 			continue
 		}
@@ -585,6 +632,9 @@ func typeCheckContext(g *GoCorpus, rc resolvedContext, fixtureEnv []string, isPr
 		imp:            imp,
 		onDemandUnits:  onDemandUnits,
 		onDemandChecks: onDemandChecks,
+	}
+	for _, pkg := range listed {
+		prog.recordListedModule(pkg)
 	}
 	done := map[string]chan struct{}{}
 	for _, pkg := range local {

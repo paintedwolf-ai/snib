@@ -82,7 +82,7 @@ func (rc resolvedContext) goEnv(fixtureEnv []string) []string {
 }
 
 func (rc resolvedContext) goListFlags() []string {
-	if !rc.explicit || len(rc.ctx.Tags) == 0 {
+	if !rc.explicit {
 		return nil
 	}
 	var tags []string
@@ -91,9 +91,6 @@ func (rc resolvedContext) goListFlags() []string {
 		if t != "" {
 			tags = append(tags, t)
 		}
-	}
-	if len(tags) == 0 {
-		return nil
 	}
 	return []string{"-tags=" + strings.Join(tags, ",")}
 }
@@ -241,6 +238,14 @@ func (c *Corpus) Unexamined() []UnexaminedFile {
 	}
 	out := make([]UnexaminedFile, len(c.layout.Unexamined))
 	copy(out, c.layout.Unexamined)
+	return out
+}
+
+// GoRoots returns a copy of the module-relative Go roots indexed by the corpus.
+func (c *Corpus) GoRoots() []string {
+	roots := c.layout.goRoots()
+	out := make([]string, len(roots))
+	copy(out, roots)
 	return out
 }
 

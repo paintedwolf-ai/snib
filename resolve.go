@@ -6,6 +6,8 @@ import (
 	"go/constant"
 	"go/token"
 	"go/types"
+	"sort"
+	"strings"
 )
 
 // resolutionKind classifies what a reference resolves to.
@@ -330,6 +332,9 @@ func (r Resolution) IsDynamicCall() bool {
 	return r.kind == notAReference && r.notRef == notRefDynamicCall
 }
 
+// Pos returns the token position of the resolved symbol or callee identifier.
+func (r Resolution) Pos() token.Pos { return r.pos }
+
 // String renders r for diagnostics.
 func (r Resolution) String() string {
 	switch r.kind {
@@ -453,10 +458,7 @@ func (p *TypedPackage) resolveSelector(sel *ast.SelectorExpr) Resolution {
 	if s, ok := p.Info.Selections[sel]; ok {
 		switch s.Kind() {
 		case types.MethodVal, types.MethodExpr:
-			if ident, okind, ok := IdentityOf(s.Obj()); ok {
-				return Resolution{kind: resolved, Object: ident, objKind: okind, pos: pos}
-			}
-			return Resolution{kind: notAReference, notRef: notRefOther, pos: pos}
+			return resolveMethodSelection(s, pos, notRefOther)
 		case types.FieldVal:
 			return Resolution{kind: notAReference, notRef: notRefOther, pos: pos}
 		}
@@ -539,10 +541,7 @@ func (p *TypedPackage) resolveCall(call *ast.CallExpr) Resolution {
 		if s, ok := p.Info.Selections[f]; ok {
 			switch s.Kind() {
 			case types.MethodVal, types.MethodExpr:
-				if ident, okind, ok := IdentityOf(s.Obj()); ok {
-					return Resolution{kind: resolved, Object: ident, objKind: okind, pos: pos}
-				}
-				return Resolution{kind: notAReference, notRef: notRefDynamicCall, pos: pos}
+				return resolveMethodSelection(s, pos, notRefDynamicCall)
 			case types.FieldVal:
 				if p.hasInvalidType(s.Obj().Type()) {
 					return p.unresolvedFor(pos, call.Pos(), call.End())
@@ -578,6 +577,109 @@ func (p *TypedPackage) resolveCall(call *ast.CallExpr) Resolution {
 		}
 		return Resolution{kind: notAReference, notRef: notRefDynamicCall, pos: pos}
 	}
+}
+
+func resolveMethodSelection(s *types.Selection, pos token.Pos, noIDNotRef notRefKind) Resolution {
+	if fn, ok := s.Obj().(*types.Func); ok {
+		isIface, origins, unnamedCount := InterfaceMethodOrigins(s.Recv(), s.Index(), fn)
+		if isIface {
+			if len(origins) > 1 || (len(origins) == 1 && unnamedCount > 0) {
+				names := make([]string, len(origins))
+				for i, o := range origins {
+					names[i] = o.String()
+				}
+				if unnamedCount > 0 {
+					names = append(names, "<unnamed interface>")
+				}
+				return Resolution{
+					kind:   unresolved,
+					reason: ReasonUnresolvedEvidence,
+					detail: fmt.Sprintf("ambiguous embedded interface method %s (%s)", fn.Name(), strings.Join(names, ", ")),
+					pos:    pos,
+				}
+			}
+			if len(origins) == 1 {
+				return Resolution{kind: resolved, Object: origins[0], objKind: ObjMethod, pos: pos}
+			}
+			return Resolution{kind: notAReference, notRef: noIDNotRef, pos: pos}
+		}
+	}
+	if ident, okind, ok := IdentityOf(s.Obj()); ok {
+		return Resolution{kind: resolved, Object: ident, objKind: okind, pos: pos}
+	}
+	return Resolution{kind: notAReference, notRef: noIDNotRef, pos: pos}
+}
+
+// InterfaceMethodOrigins collects every explicitly declared origin of method
+// when selected through an interface receiver (including through struct
+// embedding of an interface along index). It matches methods by types.Func.Id
+// so unexported methods from different packages do not collide, and stops
+// descending into embedded interfaces when an interface explicitly declares
+// the method itself.
+func InterfaceMethodOrigins(recv types.Type, index []int, method *types.Func) (isIface bool, origins []Identity, unnamedCount int) {
+	if method == nil {
+		return false, nil, 0
+	}
+	t := recv
+	for i := 0; i < len(index)-1; i++ {
+		t = types.Unalias(t)
+		if ptr, ok := t.(*types.Pointer); ok {
+			t = ptr.Elem()
+		}
+		st, ok := t.Underlying().(*types.Struct)
+		if !ok || index[i] < 0 || index[i] >= st.NumFields() {
+			return false, nil, 0
+		}
+		t = st.Field(index[i]).Type()
+	}
+	t = types.Unalias(t)
+	if ptr, ok := t.(*types.Pointer); ok {
+		t = ptr.Elem()
+	}
+	iface, ok := t.Underlying().(*types.Interface)
+	if !ok {
+		return false, nil, 0
+	}
+	targetID := method.Id()
+	seenIface := map[*types.Interface]bool{}
+	seenID := map[Identity]bool{}
+	var walk func(*types.Interface)
+	walk = func(cur *types.Interface) {
+		if cur == nil || seenIface[cur] {
+			return
+		}
+		seenIface[cur] = true
+		explicitMatch := false
+		for i := 0; i < cur.NumExplicitMethods(); i++ {
+			m := cur.ExplicitMethod(i)
+			if m.Id() != targetID {
+				continue
+			}
+			explicitMatch = true
+			if id, _, ok := IdentityOf(m); ok {
+				if !seenID[id] {
+					seenID[id] = true
+					origins = append(origins, id)
+				}
+			} else {
+				unnamedCount++
+			}
+		}
+		if explicitMatch {
+			return
+		}
+		for i := 0; i < cur.NumEmbeddeds(); i++ {
+			et := types.Unalias(cur.EmbeddedType(i))
+			if sub, ok := et.Underlying().(*types.Interface); ok {
+				walk(sub)
+			}
+		}
+	}
+	walk(iface)
+	sort.Slice(origins, func(i, j int) bool {
+		return origins[i].String() < origins[j].String()
+	})
+	return true, origins, unnamedCount
 }
 
 func callPos(call *ast.CallExpr, fun ast.Expr) token.Pos {

@@ -16,7 +16,8 @@ type allowedKinds uint8
 
 const (
 	kindRefTarget    allowedKinds = iota + 1 // func, method, var, const
-	kindFuncOrMethod                         // func, method
+	kindFuncOrMethod                         // func, method (including interface methods)
+	kindFuncDecl                             // func or concrete method with an *ast.FuncDecl
 	kindNamedType                            // named type (Recv == "")
 )
 
@@ -24,7 +25,7 @@ func (k allowedKinds) accepts(ok snib.ObjectKind) bool {
 	switch k {
 	case kindRefTarget:
 		return ok == snib.ObjFunc || ok == snib.ObjMethod || ok == snib.ObjVar || ok == snib.ObjConst
-	case kindFuncOrMethod:
+	case kindFuncOrMethod, kindFuncDecl:
 		return ok == snib.ObjFunc || ok == snib.ObjMethod
 	case kindNamedType:
 		return ok == snib.ObjType
@@ -70,16 +71,17 @@ type targetLookup struct {
 
 func lookupTargetInProgram(g *snib.GoCorpus, prog *snib.Program, id snib.Identity, allowed allowedKinds) targetLookup {
 	if id.Pkg == "" && id.Recv == "error" && id.Name == "Error" {
-		if allowed.accepts(snib.ObjMethod) {
+		if allowed == kindRefTarget || allowed == kindFuncOrMethod {
 			return targetLookup{status: lookupValid, kind: snib.ObjMethod}
 		}
 		return targetLookup{status: lookupWrongKind}
 	}
 
 	var pkg *types.Package
-	if tp, ok := prog.Packages[id.Pkg]; ok {
+	tp, inProg := prog.Packages[id.Pkg]
+	if inProg {
 		pkg = tp.Types
-	} else if _, inMain := pkgPathToDir(g.Module, id.Pkg); inMain {
+	} else if prog.IsMainModulePackage(id.Pkg) {
 		return targetLookup{status: lookupAbsent}
 	} else {
 		var err error
@@ -123,6 +125,14 @@ func lookupTargetInProgram(g *snib.GoCorpus, prog *snib.Program, id snib.Identit
 		if allowed == kindNamedType && named == nil {
 			return targetLookup{status: lookupWrongKind}
 		}
+		if allowed == kindFuncDecl {
+			if tp == nil {
+				return targetLookup{status: lookupWrongKind}
+			}
+			if _, decl := findFuncDecl(tp, id); decl == nil {
+				return targetLookup{status: lookupWrongKind}
+			}
+		}
 		return targetLookup{status: lookupValid, kind: kind, named: named}
 	}
 
@@ -148,6 +158,11 @@ func lookupTargetInProgram(g *snib.GoCorpus, prog *snib.Program, id snib.Identit
 	if !ok {
 		return targetLookup{status: lookupWrongKind}
 	}
+	if isIface, origins, unnamedCount := snib.InterfaceMethodOrigins(tn.Type(), index, fn); isIface {
+		if len(origins) > 1 || (len(origins) == 1 && unnamedCount > 0) {
+			return targetLookup{status: lookupUnknown}
+		}
+	}
 	actual, kind, ok := snib.IdentityOf(fn)
 	if !ok {
 		return targetLookup{status: lookupUnknown}
@@ -157,6 +172,14 @@ func lookupTargetInProgram(g *snib.GoCorpus, prog *snib.Program, id snib.Identit
 	}
 	if !allowed.accepts(kind) {
 		return targetLookup{status: lookupWrongKind}
+	}
+	if allowed == kindFuncDecl {
+		if tp == nil {
+			return targetLookup{status: lookupWrongKind}
+		}
+		if _, decl := findFuncDecl(tp, id); decl == nil {
+			return targetLookup{status: lookupWrongKind}
+		}
 	}
 	return targetLookup{status: lookupValid, kind: kind}
 }
@@ -232,6 +255,7 @@ func validateNamedTarget(r *snib.Run, progs []*snib.Program, typ snib.Identity) 
 // scopeDirs, records Result.Unexamined, fails closed on unlisted unexamined
 // files, and marks stale Layout.Unexamined entries.
 func checkUnexamined(r *snib.Run, callID string, progs []*snib.Program, scopeDirs []string) {
+	validateGoRoots(r)
 	g := r.Go()
 
 	// Validate Layout.Unexamined entries.
@@ -341,10 +365,10 @@ func (c *findingCollector) emit(r *snib.Run, callID string) {
 	}
 }
 
-func resolveDirectCall(r *snib.Run, tp *snib.TypedPackage, call *ast.CallExpr) (snib.Identity, bool) {
+func resolveDirectCall(r *snib.Run, tp *snib.TypedPackage, call *ast.CallExpr) (snib.Identity, token.Pos, bool) {
 	res := r.ResolveCallIn(tp, call)
 	if !res.IsResolved() {
-		return snib.Identity{}, false
+		return snib.Identity{}, token.NoPos, false
 	}
-	return res.Object, true
+	return res.Object, res.Pos(), true
 }
