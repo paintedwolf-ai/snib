@@ -25,6 +25,77 @@ jobs:
       - name: Test
         run: go test -race -count=1 ./...
 
+  ts:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-24.04, macos-15]
+        node: [20, 24]
+    runs-on: ${{ matrix.os }}
+    defaults:
+      run:
+        working-directory: ts
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
+        with:
+          node-version: ${{ matrix.node }}
+      - name: Install dependencies
+        run: npm install
+      - name: Typecheck and test without go in PATH
+        run: |
+          NODE_DIR="$(dirname "$(command -v node)")"
+          CLEAN_PATH="$NODE_DIR:/usr/bin:/bin"
+          if PATH="$CLEAN_PATH" command -v go >/dev/null 2>&1; then
+            echo "go unexpectedly present in CLEAN_PATH"
+            exit 1
+          fi
+          PATH="$CLEAN_PATH" npm run typecheck
+          PATH="$CLEAN_PATH" npm test
+          PATH="$CLEAN_PATH" npm run test:vitest
+      - name: Pack and verify tarball install in clean project
+        run: |
+          TARBALL="$(npm pack --silent)"
+          TMPDIR="$(mktemp -d)"
+          trap 'rm -rf "$TMPDIR"' EXIT
+          cp "$TARBALL" "$TMPDIR/"
+          cd "$TMPDIR"
+          npm init -y >/dev/null
+          npm pkg set type=module
+          npm install "./$TARBALL" typescript@^6.0.3 >/dev/null
+          cat <<'EOF' > tsconfig.json
+          {"compilerOptions":{"target":"ES2022","module":"NodeNext","moduleResolution":"NodeNext","strict":true,"noEmit":true},"include":["*.ts"]}
+          EOF
+          cat <<'EOF' > tabs.ts
+          export type Tab = "general" | "editor";
+          export const MENU = [{ id: "general" }, { id: "editor" }] as const;
+          EOF
+          cat <<'EOF' > check.mjs
+          import { invariant, open } from "@paintedwolf/snib";
+          const rule = invariant({
+            name: "tabs",
+            claim: "Declared tabs match menu.",
+            anchors: ["tabs.ts"],
+            check(r) {
+              r.exactCoverage(
+                "menu",
+                { name: "declared", items: r.ts.stringUnion("tabs.ts", "Tab") },
+                { name: "registered", items: r.ts.arrayKeys("tabs.ts", "MENU", "id") },
+              );
+            },
+          });
+          const snib = await open({ root: "." });
+          try {
+            await snib.assert(rule);
+          } finally {
+            await snib.close();
+          }
+          EOF
+          node check.mjs
+          rm -f "$OLDPWD/$TARBALL"
+
   dco:
     runs-on: ubuntu-24.04
     steps:
