@@ -1,0 +1,14 @@
+{
+  "findings": [
+    {
+      "kind": "unresolved",
+      "rule": "ts-unresolved-let",
+      "call": "",
+      "finding": "",
+      "key": "",
+      "file": "names.ts",
+      "line": 1,
+      "column": 12
+    }
+  ]
+}

@@ -1,0 +1,40 @@
+{
+  "name": "ts-string-array",
+  "claim": "TS stringArray extracts const string array elements.",
+  "anchors": [
+    "names.ts"
+  ],
+  "ts_project_dir": ".",
+  "tsconfig": "tsconfig.json",
+  "check": {
+    "kind": "exact_coverage",
+    "call": "names",
+    "sides": [
+      {
+        "name": "declared",
+        "items": [
+          {
+            "key": "alpha",
+            "file": "names.ts",
+            "line": 2,
+            "column": 3
+          },
+          {
+            "key": "gamma",
+            "file": "names.ts",
+            "line": 1,
+            "column": 1
+          }
+        ]
+      },
+      {
+        "name": "registered",
+        "query": {
+          "kind": "ts_string_array",
+          "file": "names.ts",
+          "symbol": "NAMES"
+        }
+      }
+    ]
+  }
+}

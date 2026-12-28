@@ -1,3 +1,4 @@
+import fs from "node:fs";
 import { createRequire } from "node:module";
 import path from "node:path";
 import process from "node:process";
@@ -64,19 +65,53 @@ async function readStdin(): Promise<string> {
   return Buffer.concat(chunks).toString("utf8");
 }
 
+const LONE_SURROGATE_RE = /[\uD800-\uDBFF](?![\uDC00-\uDFFF])|(?<![\uD800-\uDBFF])[\uDC00-\uDFFF]/;
+
+function hasLoneSurrogate(s: string): boolean {
+  return LONE_SURROGATE_RE.test(s);
+}
+
 function loadProjectTypeScript(
   root: string,
   projectDir: string,
 ): { readonly ok: true; readonly tsLib: typeof ts } | { readonly ok: false; readonly message: string } {
-  const resolveDir = path.resolve(root, projectDir || ".");
-  const req = createRequire(path.join(resolveDir, "_snib_resolve_.js"));
+  const absRoot = path.resolve(root);
+  const resolveDir = path.resolve(absRoot, projectDir || ".");
+  let foundDir: string | undefined;
+  let cur = resolveDir;
+  for (;;) {
+    const candidatePkg = path.join(cur, "node_modules", "typescript", "package.json");
+    if (fs.existsSync(candidatePkg)) {
+      foundDir = cur;
+      break;
+    }
+    if (cur === absRoot) {
+      break;
+    }
+    const parent = path.dirname(cur);
+    if (parent === cur) {
+      break;
+    }
+    const relParent = path.relative(absRoot, parent);
+    if (relParent.startsWith("..") || path.isAbsolute(relParent)) {
+      break;
+    }
+    cur = parent;
+  }
+  if (foundDir === undefined) {
+    return {
+      ok: false,
+      message: `typescript not found in project node_modules for "${projectDir || "."}"; install typescript 6.0 in the project (npm install -D typescript@^6.0.0)`,
+    };
+  }
+  const req = createRequire(path.join(foundDir, "_snib_resolve_.js"));
   let tsLib: typeof ts;
   try {
     tsLib = req("typescript") as typeof ts;
   } catch {
     return {
       ok: false,
-      message: `typescript not found in node_modules for "${projectDir || "."}"; install typescript 6.0 in the project (npm install -D typescript@^6.0.0)`,
+      message: `failed to load typescript from node_modules for "${projectDir || "."}"; install typescript 6.0 in the project (npm install -D typescript@^6.0.0)`,
     };
   }
   if (!tsLib || typeof tsLib.version !== "string") {
@@ -172,6 +207,23 @@ async function main(): Promise<void> {
   for (const q of req.queries) {
     const res = runQuery(project, q);
     if (res.ok) {
+      let surrogateErr: ExportedFinding | undefined;
+      for (const it of res.items) {
+        if (hasLoneSurrogate(it.key) || hasLoneSurrogate(it.file)) {
+          surrogateErr = {
+            kind: "error",
+            file: hasLoneSurrogate(it.file) ? "" : it.file,
+            line: it.line,
+            column: it.column,
+            message: "extracted TypeScript string contains an unpaired UTF-16 surrogate",
+          };
+          break;
+        }
+      }
+      if (surrogateErr) {
+        results.push({ id: q.id, finding: surrogateErr });
+        continue;
+      }
       results.push({
         id: q.id,
         items: res.items.map((it) => ({

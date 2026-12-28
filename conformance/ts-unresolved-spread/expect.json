@@ -1,0 +1,14 @@
+{
+  "findings": [
+    {
+      "kind": "unresolved",
+      "rule": "ts-unresolved-spread",
+      "call": "",
+      "finding": "",
+      "key": "",
+      "file": "names.ts",
+      "line": 2,
+      "column": 23
+    }
+  ]
+}

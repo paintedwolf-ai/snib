@@ -1,0 +1,34 @@
+{
+  "name": "ts-string-union-derived",
+  "claim": "Derived union resolves through type checker and reports at alias site.",
+  "anchors": [
+    "triggers.ts"
+  ],
+  "ts_project_dir": ".",
+  "tsconfig": "tsconfig.json",
+  "check": {
+    "kind": "equivalent_sets",
+    "call": "triggers",
+    "sides": [
+      {
+        "name": "expected",
+        "items": [
+          {
+            "key": "message",
+            "file": "triggers.ts",
+            "line": 2,
+            "column": 9
+          }
+        ]
+      },
+      {
+        "name": "derived",
+        "query": {
+          "kind": "ts_string_union",
+          "file": "triggers.ts",
+          "symbol": "WaitTrigger"
+        }
+      }
+    ]
+  }
+}

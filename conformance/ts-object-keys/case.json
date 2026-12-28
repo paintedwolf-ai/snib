@@ -1,0 +1,40 @@
+{
+  "name": "ts-object-keys",
+  "claim": "TS objectKeys resolves identifier, string literal, and constant computed property names.",
+  "anchors": [
+    "map.ts"
+  ],
+  "ts_project_dir": ".",
+  "tsconfig": "tsconfig.json",
+  "check": {
+    "kind": "exact_coverage",
+    "call": "map",
+    "sides": [
+      {
+        "name": "expected",
+        "items": [
+          {
+            "key": "alpha",
+            "file": "map.ts",
+            "line": 3,
+            "column": 3
+          },
+          {
+            "key": "beta",
+            "file": "map.ts",
+            "line": 4,
+            "column": 3
+          }
+        ]
+      },
+      {
+        "name": "actual",
+        "query": {
+          "kind": "ts_object_keys",
+          "file": "map.ts",
+          "symbol": "MAP"
+        }
+      }
+    ]
+  }
+}

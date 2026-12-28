@@ -1,0 +1,14 @@
+{
+  "findings": [
+    {
+      "kind": "violation",
+      "rule": "ts-string-union-derived",
+      "call": "triggers",
+      "finding": "only_in_right",
+      "key": "done",
+      "file": "triggers.ts",
+      "line": 6,
+      "column": 13
+    }
+  ]
+}

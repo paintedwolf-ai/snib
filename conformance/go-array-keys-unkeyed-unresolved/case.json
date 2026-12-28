@@ -1,0 +1,25 @@
+{
+  "name": "go-array-keys-unkeyed-unresolved",
+  "claim": "Unkeyed struct literal in Go ArrayKeys is unresolved.",
+  "anchors": [
+    "go.mod",
+    "pkg/reg.go"
+  ],
+  "go_module": ".",
+  "check": {
+    "kind": "unique",
+    "call": "menu",
+    "sides": [
+      {
+        "name": "registered",
+        "query": {
+          "kind": "go_array_keys",
+          "pkg": "pkg",
+          "symbol": "Menu",
+          "field": "ID",
+          "projection": "value"
+        }
+      }
+    ]
+  }
+}

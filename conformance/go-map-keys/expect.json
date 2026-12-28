@@ -1,0 +1,14 @@
+{
+  "findings": [
+    {
+      "kind": "violation",
+      "rule": "go-map-keys",
+      "call": "handlers",
+      "finding": "only_in_declared",
+      "key": "close",
+      "file": "pkg/handlers.go",
+      "line": 7,
+      "column": 2
+    }
+  ]
+}

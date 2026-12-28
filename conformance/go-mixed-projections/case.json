@@ -1,0 +1,33 @@
+{
+  "name": "go-mixed-projections",
+  "claim": "Comparing Value and ByIdentity items is an error.",
+  "anchors": [
+    "go.mod",
+    "pkg/vocab.go"
+  ],
+  "go_module": ".",
+  "check": {
+    "kind": "exact_coverage",
+    "call": "mix",
+    "sides": [
+      {
+        "name": "vals",
+        "query": {
+          "kind": "go_string_constants",
+          "pkg": "pkg",
+          "type": "Trigger",
+          "projection": "value"
+        }
+      },
+      {
+        "name": "ids",
+        "query": {
+          "kind": "go_map_keys",
+          "pkg": "pkg",
+          "symbol": "Map",
+          "projection": "identity"
+        }
+      }
+    ]
+  }
+}

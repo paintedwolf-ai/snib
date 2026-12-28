@@ -1,0 +1,23 @@
+{
+  "name": "go-strings",
+  "claim": "Go Strings reports duplicate string with supporting site.",
+  "anchors": [
+    "go.mod",
+    "pkg/names.go"
+  ],
+  "go_module": ".",
+  "check": {
+    "kind": "unique",
+    "call": "names",
+    "sides": [
+      {
+        "name": "names",
+        "query": {
+          "kind": "go_strings",
+          "pkg": "pkg",
+          "symbol": "Names"
+        }
+      }
+    ]
+  }
+}

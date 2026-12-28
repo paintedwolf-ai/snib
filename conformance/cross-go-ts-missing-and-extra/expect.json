@@ -1,0 +1,24 @@
+{
+  "findings": [
+    {
+      "kind": "violation",
+      "rule": "cross-go-ts-missing-and-extra",
+      "call": "presentation",
+      "finding": "only_in_declared",
+      "key": "timer",
+      "file": "server/internal/wait/trigger.go",
+      "line": 7,
+      "column": 2
+    },
+    {
+      "kind": "violation",
+      "rule": "cross-go-ts-missing-and-extra",
+      "call": "presentation",
+      "finding": "only_in_registered",
+      "key": "ghost",
+      "file": "web/src/wait/triggers.ts",
+      "line": 4,
+      "column": 9
+    }
+  ]
+}

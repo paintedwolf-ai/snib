@@ -18,6 +18,7 @@ import (
 	"strings"
 	"sync"
 	"time"
+	"unicode/utf8"
 
 	"github.com/paintedwolf-ai/snib"
 )
@@ -140,23 +141,31 @@ type exporterRequest struct {
 }
 
 type exportedItem struct {
-	Key     string `json:"key"`
-	File    string `json:"file"`
-	Line    int    `json:"line"`
-	Column  int    `json:"column"`
-	Derived bool   `json:"derived"`
+	Key     *string `json:"key"`
+	File    *string `json:"file"`
+	Line    *int    `json:"line"`
+	Column  *int    `json:"column"`
+	Derived *bool   `json:"derived"`
 }
 
 type exportedFinding struct {
-	Kind    string `json:"kind"`
-	File    string `json:"file"`
-	Line    int    `json:"line"`
-	Column  int    `json:"column"`
-	Message string `json:"message"`
+	Kind    *string `json:"kind"`
+	File    *string `json:"file"`
+	Line    *int    `json:"line"`
+	Column  *int    `json:"column"`
+	Message *string `json:"message"`
+}
+
+type validatedFinding struct {
+	Kind    string
+	File    string
+	Line    int
+	Column  int
+	Message string
 }
 
 type exporterQueryResult struct {
-	ID      string           `json:"id"`
+	ID      *string          `json:"id"`
 	Items   []exportedItem   `json:"items"`
 	Finding *exportedFinding `json:"finding"`
 }
@@ -170,7 +179,7 @@ type exporterResponse struct {
 
 type cachedQueryResult struct {
 	items   []snib.Item
-	finding *exportedFinding
+	finding *validatedFinding
 }
 
 type corpusBatch struct {
@@ -451,6 +460,7 @@ func executeExporter(
 	defer cancel()
 
 	cmd := exec.CommandContext(ctx, resolvedNode, scriptPath)
+	configureProcessGroup(cmd)
 	cmd.Dir = c.Root()
 	if env != nil {
 		cmd.Env = env
@@ -525,12 +535,74 @@ func lookPathInEnv(bin string, env []string) string {
 	return ""
 }
 
+func hasUnpairedSurrogateEscape(data []byte) bool {
+	isHex := func(b byte) bool {
+		return (b >= '0' && b <= '9') || (b >= 'a' && b <= 'f') || (b >= 'A' && b <= 'F')
+	}
+	hexVal := func(b byte) uint16 {
+		switch {
+		case b >= '0' && b <= '9':
+			return uint16(b - '0')
+		case b >= 'a' && b <= 'f':
+			return uint16(b-'a') + 10
+		default:
+			return uint16(b-'A') + 10
+		}
+	}
+	parseHex4 := func(s []byte) (uint16, bool) {
+		if len(s) < 4 || !isHex(s[0]) || !isHex(s[1]) || !isHex(s[2]) || !isHex(s[3]) {
+			return 0, false
+		}
+		return (hexVal(s[0]) << 12) | (hexVal(s[1]) << 8) | (hexVal(s[2]) << 4) | hexVal(s[3]), true
+	}
+	for i := 0; i < len(data); i++ {
+		if data[i] != '\\' || i+1 >= len(data) {
+			continue
+		}
+		if data[i+1] == '\\' {
+			i++
+			continue
+		}
+		if data[i+1] == 'u' && i+5 < len(data) {
+			code, ok := parseHex4(data[i+2 : i+6])
+			if !ok {
+				continue
+			}
+			if code >= 0xD800 && code <= 0xDBFF {
+				if i+11 < len(data) && data[i+6] == '\\' && data[i+7] == 'u' {
+					if low, ok2 := parseHex4(data[i+8 : i+12]); ok2 && low >= 0xDC00 && low <= 0xDFFF {
+						i += 11
+						continue
+					}
+				}
+				return true
+			}
+			if code >= 0xDC00 && code <= 0xDFFF {
+				return true
+			}
+			i += 5
+		}
+	}
+	return false
+}
+
+func isValidCorpusRel(rel string) bool {
+	if rel == "" || rel == "." || strings.Contains(rel, `\`) || strings.HasPrefix(rel, "/") || !fs.ValidPath(rel) || !filepath.IsLocal(rel) {
+		return false
+	}
+	return true
+}
+
 func decodeSingleResponse(data []byte) (exporterResponse, bool) {
 	if len(bytes.TrimSpace(data)) == 0 {
 		return exporterResponse{}, false
 	}
+	if !utf8.Valid(data) || hasUnpairedSurrogateEscape(data) {
+		return exporterResponse{}, false
+	}
 	var resp exporterResponse
 	dec := json.NewDecoder(bytes.NewReader(data))
+	dec.DisallowUnknownFields()
 	if err := dec.Decode(&resp); err != nil {
 		return exporterResponse{}, false
 	}
@@ -549,34 +621,47 @@ func validateAndConvertResults(
 	out := make(map[Query]cachedQueryResult, len(byID))
 
 	for _, entry := range raw {
-		q, known := byID[entry.ID]
+		if entry.ID == nil {
+			return nil, fmt.Errorf("tsfacts: exporter response entry is missing id")
+		}
+		id := *entry.ID
+		q, known := byID[id]
 		if !known {
-			return nil, fmt.Errorf("tsfacts: exporter response contains unknown query id %q", entry.ID)
+			return nil, fmt.Errorf("tsfacts: exporter response contains unknown query id %q", id)
 		}
-		if seen[entry.ID] {
-			return nil, fmt.Errorf("tsfacts: exporter response contains duplicate query id %q", entry.ID)
+		if seen[id] {
+			return nil, fmt.Errorf("tsfacts: exporter response contains duplicate query id %q", id)
 		}
-		seen[entry.ID] = true
+		seen[id] = true
 
 		hasItems := entry.Items != nil
 		hasFinding := entry.Finding != nil
 		if hasItems == hasFinding {
-			return nil, fmt.Errorf("tsfacts: exporter response for %q must contain exactly one of items or finding", entry.ID)
+			return nil, fmt.Errorf("tsfacts: exporter response for %q must contain exactly one of items or finding", id)
 		}
 
 		if hasItems {
 			items := make([]snib.Item, 0, len(entry.Items))
 			for _, it := range entry.Items {
-				if it.Line < 0 || it.Column < 0 {
-					return nil, fmt.Errorf("tsfacts: exporter response for %q contains negative line/column", entry.ID)
+				if it.Key == nil || it.File == nil || it.Line == nil || it.Column == nil || it.Derived == nil {
+					return nil, fmt.Errorf("tsfacts: exporter response for %q contains incomplete item", id)
+				}
+				if !utf8.ValidString(*it.Key) || !utf8.ValidString(*it.File) {
+					return nil, fmt.Errorf("tsfacts: exporter response for %q contains invalid UTF-8", id)
+				}
+				if !isValidCorpusRel(*it.File) {
+					return nil, fmt.Errorf("tsfacts: exporter response for %q contains invalid item path %q", id, *it.File)
+				}
+				if *it.Line < 1 || *it.Column < 1 {
+					return nil, fmt.Errorf("tsfacts: exporter response for %q contains invalid item site %d:%d", id, *it.Line, *it.Column)
 				}
 				item := snib.InputItem(snib.InputSite{
-					File:   it.File,
-					Line:   it.Line,
-					Column: it.Column,
-					Key:    it.Key,
+					File:   *it.File,
+					Line:   *it.Line,
+					Column: *it.Column,
+					Key:    *it.Key,
 				})
-				if it.Derived {
+				if *it.Derived {
 					item = item.AsDerived()
 				}
 				items = append(items, item)
@@ -584,16 +669,29 @@ func validateAndConvertResults(
 			out[q] = cachedQueryResult{items: items}
 		} else {
 			f := entry.Finding
-			switch f.Kind {
+			if f.Kind == nil || f.File == nil || f.Line == nil || f.Column == nil || f.Message == nil {
+				return nil, fmt.Errorf("tsfacts: exporter response for %q contains incomplete finding", id)
+			}
+			switch *f.Kind {
 			case "unresolved", "missing_anchor", "invalid_target", "error":
 			default:
-				return nil, fmt.Errorf("tsfacts: exporter response for %q contains invalid finding kind %q", entry.ID, f.Kind)
+				return nil, fmt.Errorf("tsfacts: exporter response for %q contains invalid finding kind %q", id, *f.Kind)
 			}
-			if f.Line < 0 || f.Column < 0 {
-				return nil, fmt.Errorf("tsfacts: exporter response for %q contains negative finding line/column", entry.ID)
+			if *f.File != "" && !isValidCorpusRel(*f.File) {
+				return nil, fmt.Errorf("tsfacts: exporter response for %q contains invalid finding path %q", id, *f.File)
 			}
-			fc := *f
-			out[q] = cachedQueryResult{finding: &fc}
+			if *f.Line < 0 || *f.Column < 0 {
+				return nil, fmt.Errorf("tsfacts: exporter response for %q contains negative finding line/column", id)
+			}
+			out[q] = cachedQueryResult{
+				finding: &validatedFinding{
+					Kind:    *f.Kind,
+					File:    *f.File,
+					Line:    *f.Line,
+					Column:  *f.Column,
+					Message: *f.Message,
+				},
+			}
 		}
 	}
 

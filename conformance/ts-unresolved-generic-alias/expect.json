@@ -1,0 +1,14 @@
+{
+  "findings": [
+    {
+      "kind": "unresolved",
+      "rule": "ts-unresolved-generic-alias",
+      "call": "",
+      "finding": "",
+      "key": "",
+      "file": "types.ts",
+      "line": 1,
+      "column": 13
+    }
+  ]
+}

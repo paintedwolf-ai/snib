@@ -1,4 +1,5 @@
 // src/exporter.ts
+import fs2 from "node:fs";
 import { createRequire } from "node:module";
 import path3 from "node:path";
 import process from "node:process";
@@ -582,16 +583,48 @@ async function readStdin() {
   }
   return Buffer.concat(chunks).toString("utf8");
 }
+var LONE_SURROGATE_RE = /[\uD800-\uDBFF](?![\uDC00-\uDFFF])|(?<![\uD800-\uDBFF])[\uDC00-\uDFFF]/;
+function hasLoneSurrogate(s) {
+  return LONE_SURROGATE_RE.test(s);
+}
 function loadProjectTypeScript(root, projectDir) {
-  const resolveDir = path3.resolve(root, projectDir || ".");
-  const req = createRequire(path3.join(resolveDir, "_snib_resolve_.js"));
+  const absRoot = path3.resolve(root);
+  const resolveDir = path3.resolve(absRoot, projectDir || ".");
+  let foundDir;
+  let cur = resolveDir;
+  for (; ; ) {
+    const candidatePkg = path3.join(cur, "node_modules", "typescript", "package.json");
+    if (fs2.existsSync(candidatePkg)) {
+      foundDir = cur;
+      break;
+    }
+    if (cur === absRoot) {
+      break;
+    }
+    const parent = path3.dirname(cur);
+    if (parent === cur) {
+      break;
+    }
+    const relParent = path3.relative(absRoot, parent);
+    if (relParent.startsWith("..") || path3.isAbsolute(relParent)) {
+      break;
+    }
+    cur = parent;
+  }
+  if (foundDir === void 0) {
+    return {
+      ok: false,
+      message: `typescript not found in project node_modules for "${projectDir || "."}"; install typescript 6.0 in the project (npm install -D typescript@^6.0.0)`
+    };
+  }
+  const req = createRequire(path3.join(foundDir, "_snib_resolve_.js"));
   let tsLib;
   try {
     tsLib = req("typescript");
   } catch {
     return {
       ok: false,
-      message: `typescript not found in node_modules for "${projectDir || "."}"; install typescript 6.0 in the project (npm install -D typescript@^6.0.0)`
+      message: `failed to load typescript from node_modules for "${projectDir || "."}"; install typescript 6.0 in the project (npm install -D typescript@^6.0.0)`
     };
   }
   if (!tsLib || typeof tsLib.version !== "string") {
@@ -679,6 +712,23 @@ async function main() {
   for (const q of req.queries) {
     const res = runQuery(project, q);
     if (res.ok) {
+      let surrogateErr;
+      for (const it of res.items) {
+        if (hasLoneSurrogate(it.key) || hasLoneSurrogate(it.file)) {
+          surrogateErr = {
+            kind: "error",
+            file: hasLoneSurrogate(it.file) ? "" : it.file,
+            line: it.line,
+            column: it.column,
+            message: "extracted TypeScript string contains an unpaired UTF-16 surrogate"
+          };
+          break;
+        }
+      }
+      if (surrogateErr) {
+        results.push({ id: q.id, finding: surrogateErr });
+        continue;
+      }
       results.push({
         id: q.id,
         items: res.items.map((it) => ({

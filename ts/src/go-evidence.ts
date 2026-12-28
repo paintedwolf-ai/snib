@@ -28,10 +28,18 @@ interface GoFactsRequestQuery {
   readonly projection?: GoProjection;
 }
 
+interface GoFactsBuildContext {
+  readonly goos?: string;
+  readonly goarch?: string;
+  readonly tags?: readonly string[];
+  readonly cgo?: boolean;
+}
+
 interface GoFactsRequest {
   readonly release: string;
   readonly root: string;
   readonly module: string;
+  readonly buildContext?: GoFactsBuildContext;
   readonly queries: readonly GoFactsRequestQuery[];
 }
 
@@ -229,10 +237,71 @@ function toRequestQuery(id: string, q: GoQuery): GoFactsRequestQuery {
   }
 }
 
+const LONE_SURROGATE_RE = /[\uD800-\uDBFF](?![\uDC00-\uDFFF])|(?<![\uD800-\uDBFF])[\uDC00-\uDFFF]/;
+
+function hasUnpairedSurrogateEscape(rawJson: string): boolean {
+  for (let i = 0; i < rawJson.length; i++) {
+    if (rawJson[i] !== "\\") continue;
+    const next = rawJson[i + 1];
+    if (next === "\\") {
+      i++;
+      continue;
+    }
+    if (next === "u" && i + 5 < rawJson.length) {
+      const hex = rawJson.slice(i + 2, i + 6);
+      if (/^[0-9a-fA-F]{4}$/.test(hex)) {
+        const code = Number.parseInt(hex, 16);
+        if (code >= 0xd800 && code <= 0xdbff) {
+          // High surrogate: must be immediately followed by \uDC00..\uDFFF.
+          if (
+            rawJson[i + 6] === "\\" &&
+            rawJson[i + 7] === "u" &&
+            i + 11 < rawJson.length &&
+            /^[0-9a-fA-F]{4}$/.test(rawJson.slice(i + 8, i + 12))
+          ) {
+            const low = Number.parseInt(rawJson.slice(i + 8, i + 12), 16);
+            if (low >= 0xdc00 && low <= 0xdfff) {
+              i += 11;
+              continue;
+            }
+          }
+          return true;
+        }
+        if (code >= 0xdc00 && code <= 0xdfff) {
+          return true;
+        }
+        i += 5;
+      }
+    }
+  }
+  return false;
+}
+
+function decodeUtf8Strict(buf: Buffer): string | null {
+  try {
+    return new TextDecoder("utf-8", { fatal: true }).decode(buf);
+  } catch {
+    return null;
+  }
+}
+
 function parseAndValidateResponse(
-  stdout: string,
+  stdoutBuf: Buffer,
   orderedQueries: readonly { readonly id: string; readonly key: string; readonly query: GoQuery }[],
 ): GoBatchResult {
+  const stdout = decodeUtf8Strict(stdoutBuf);
+  if (stdout === null) {
+    return {
+      ok: false,
+      message: "snib-facts produced invalid UTF-8 output",
+    };
+  }
+  if (hasUnpairedSurrogateEscape(stdout)) {
+    return {
+      ok: false,
+      message: "snib-facts output contains an unpaired UTF-16 surrogate escape",
+    };
+  }
   let parsed: GoFactsResponse;
   try {
     parsed = JSON.parse(stdout) as GoFactsResponse;
@@ -321,14 +390,18 @@ function parseAndValidateResponse(
         if (
           !rawItem ||
           typeof rawItem !== "object" ||
+          Array.isArray(rawItem) ||
           typeof rawItem.key !== "string" ||
+          LONE_SURROGATE_RE.test(rawItem.key) ||
           typeof rawItem.file !== "string" ||
+          !isValidCorpusRel(rawItem.file) ||
           typeof rawItem.line !== "number" ||
           !Number.isInteger(rawItem.line) ||
-          rawItem.line < 0 ||
+          rawItem.line < 1 ||
           typeof rawItem.column !== "number" ||
           !Number.isInteger(rawItem.column) ||
-          rawItem.column < 0
+          rawItem.column < 1 ||
+          typeof rawItem.derived !== "boolean"
         ) {
           return {
             ok: false,
@@ -340,7 +413,7 @@ function parseAndValidateResponse(
           file: rawItem.file,
           line: rawItem.line,
           column: rawItem.column,
-          derived: rawItem.derived === true,
+          derived: rawItem.derived,
           projection: proj,
         });
       }
@@ -350,9 +423,11 @@ function parseAndValidateResponse(
       if (
         !f ||
         typeof f !== "object" ||
+        Array.isArray(f) ||
         typeof f.kind !== "string" ||
         !VALID_FINDING_KINDS.has(f.kind as OutcomeKind) ||
         typeof f.file !== "string" ||
+        (f.file !== "" && !isValidCorpusRel(f.file)) ||
         typeof f.line !== "number" ||
         !Number.isInteger(f.line) ||
         f.line < 0 ||
@@ -417,6 +492,7 @@ function executeGoFacts(
     release: RELEASE_VERSION,
     root: corpusRoot,
     module: moduleRel === "." ? "" : moduleRel,
+    buildContext: {},
     queries: ordered.map((e) => toRequestQuery(e.id, e.query)),
   };
   const payload = JSON.stringify(req);
@@ -425,7 +501,15 @@ function executeGoFacts(
   const cmd = override?.command ?? "go";
   const args = override?.args ?? ["run", "github.com/paintedwolf-ai/snib/cmd/snib-facts"];
   const timeoutMs = override?.timeoutMs ?? DEFAULT_TIMEOUT_MS;
-  const env = override?.env ?? process.env;
+  const env: NodeJS.ProcessEnv = {
+    ...(override?.env ?? process.env),
+    GOWORK: "off",
+    GOTOOLCHAIN: "local",
+    GOPROXY: "off",
+    GONOPROXY: "none",
+    GOSUMDB: "off",
+    GOFLAGS: "-mod=readonly",
+  };
 
   return new Promise<GoBatchResult>((resolve) => {
     let settled = false;
@@ -438,10 +522,12 @@ function executeGoFacts(
 
     override?.onSpawn?.();
 
+    const useProcessGroup = process.platform !== "win32";
     const child = spawn(cmd, args, {
       cwd: moduleAbs,
       env,
       shell: false,
+      detached: useProcessGroup,
       stdio: ["pipe", "pipe", "pipe"],
     });
 
@@ -452,6 +538,13 @@ function executeGoFacts(
     child.stderr.on("data", (chunk: Buffer) => stderrChunks.push(chunk));
 
     const timer = setTimeout(() => {
+      if (useProcessGroup && child.pid !== undefined) {
+        try {
+          process.kill(-child.pid, "SIGKILL");
+        } catch {
+          // Ignore kill race.
+        }
+      }
       try {
         child.kill("SIGKILL");
       } catch {
@@ -479,14 +572,15 @@ function executeGoFacts(
     });
 
     child.on("close", (code, signal) => {
-      const stdout = Buffer.concat(stdoutChunks).toString("utf8");
+      const stdoutBuf = Buffer.concat(stdoutChunks);
       const stderr = Buffer.concat(stderrChunks).toString("utf8").trim();
 
       if (code !== 0) {
         // Check if stdout still contains a structured JSON error or release mismatch.
-        if (stdout.trim() !== "") {
+        const stdoutText = decodeUtf8Strict(stdoutBuf);
+        if (stdoutText !== null && stdoutText.trim() !== "") {
           try {
-            const parsed = JSON.parse(stdout) as GoFactsResponse;
+            const parsed = JSON.parse(stdoutText) as GoFactsResponse;
             if (parsed && typeof parsed === "object") {
               if (typeof parsed.release === "string" && parsed.release !== RELEASE_VERSION) {
                 finish({
@@ -519,7 +613,7 @@ function executeGoFacts(
         return;
       }
 
-      finish(parseAndValidateResponse(stdout, ordered));
+      finish(parseAndValidateResponse(stdoutBuf, ordered));
     });
 
     child.stdin.on("error", () => {

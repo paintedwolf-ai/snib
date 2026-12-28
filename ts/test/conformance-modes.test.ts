@@ -1,0 +1,345 @@
+import assert from "node:assert/strict";
+import fs from "node:fs";
+import os from "node:os";
+import path from "node:path";
+import { describe, it } from "node:test";
+import { fileURLToPath } from "node:url";
+import {
+  invariant,
+  open,
+  type Finding,
+  type GoProjection,
+  type GoQuery,
+  type Item,
+  type Side,
+} from "../src/index.js";
+
+interface ConformanceExemption {
+  readonly call: string;
+  readonly finding: string;
+  readonly key: string;
+  readonly reason: string;
+}
+
+interface ConformanceQuery {
+  readonly kind:
+    | "data_values"
+    | "data_keys"
+    | "go_string_constants"
+    | "go_array_keys"
+    | "go_map_keys"
+    | "go_strings"
+    | "ts_string_union"
+    | "ts_array_keys"
+    | "ts_string_array"
+    | "ts_object_keys";
+  readonly file?: string;
+  readonly path?: string;
+  readonly segments?: readonly string[];
+  readonly pkg?: string;
+  readonly type?: string;
+  readonly symbol?: string;
+  readonly field?: string;
+  readonly projection?: GoProjection;
+}
+
+interface ConformanceSide {
+  readonly name: string;
+  readonly allow_empty_reason?: string;
+  readonly query?: ConformanceQuery;
+  readonly items?: readonly Item[];
+}
+
+interface ConformanceCase {
+  readonly name: string;
+  readonly claim: string;
+  readonly anchors: readonly string[];
+  readonly go_module?: string;
+  readonly ts_project_dir?: string;
+  readonly tsconfig?: string;
+  readonly exempt?: readonly ConformanceExemption[];
+  readonly check: {
+    readonly kind: "exact_coverage" | "equivalent_sets" | "subset" | "unique";
+    readonly call: string;
+    readonly sides: readonly ConformanceSide[];
+  };
+}
+
+interface ConformanceSite {
+  readonly file: string;
+  readonly line: number;
+  readonly column: number;
+}
+
+interface ConformanceFinding {
+  readonly kind: string;
+  readonly rule: string;
+  readonly call: string;
+  readonly finding: string;
+  readonly key: string;
+  readonly file: string;
+  readonly line: number;
+  readonly column: number;
+  readonly evidence?: readonly ConformanceSite[];
+}
+
+interface ConformanceExpect {
+  readonly findings: readonly ConformanceFinding[];
+}
+
+function stripMessage(f: Finding): ConformanceFinding {
+  const base: ConformanceFinding = {
+    kind: f.kind,
+    rule: f.rule,
+    call: f.call,
+    finding: f.finding,
+    key: f.key,
+    file: f.file,
+    line: f.line,
+    column: f.column,
+  };
+  if (f.evidence && f.evidence.length > 0) {
+    return {
+      ...base,
+      evidence: f.evidence.map((s) => ({ file: s.file, line: s.line, column: s.column })),
+    };
+  }
+  return base;
+}
+
+function findRepoRoot(): string {
+  let dir = path.dirname(fileURLToPath(import.meta.url));
+  for (let i = 0; i < 6; i++) {
+    const candidate = path.join(dir, "conformance");
+    if (fs.existsSync(candidate) && fs.statSync(candidate).isDirectory()) {
+      return dir;
+    }
+    dir = path.dirname(dir);
+  }
+  throw new Error("could not locate repository root containing conformance/");
+}
+
+function isGoQuery(kind: string): boolean {
+  return kind.startsWith("go_");
+}
+
+function toGoQuery(q: ConformanceQuery): GoQuery {
+  switch (q.kind) {
+    case "go_string_constants":
+      return {
+        kind: "string_constants",
+        pkg: q.pkg ?? "",
+        type: q.type ?? "",
+        projection: q.projection ?? "value",
+      };
+    case "go_array_keys":
+      return {
+        kind: "array_keys",
+        pkg: q.pkg ?? "",
+        symbol: q.symbol ?? "",
+        field: q.field ?? "",
+        projection: q.projection ?? "value",
+      };
+    case "go_map_keys":
+      return {
+        kind: "map_keys",
+        pkg: q.pkg ?? "",
+        symbol: q.symbol ?? "",
+        projection: q.projection ?? "value",
+      };
+    case "go_strings":
+      return {
+        kind: "strings",
+        pkg: q.pkg ?? "",
+        symbol: q.symbol ?? "",
+      };
+    default:
+      throw new Error(`unexpected Go query kind: ${q.kind}`);
+  }
+}
+
+function copyFixtureWithSnibReplace(
+  srcRepo: string,
+  goModuleRel: string,
+  snibRoot: string,
+): { readonly dir: string; readonly cleanup: () => void } {
+  const tmp = fs.mkdtempSync(path.join(os.tmpdir(), "snib-conf-go-"));
+  fs.cpSync(srcRepo, tmp, { recursive: true });
+  const modDir = goModuleRel && goModuleRel !== "." ? path.join(tmp, goModuleRel) : tmp;
+  const goModPath = path.join(modDir, "go.mod");
+  if (fs.existsSync(goModPath)) {
+    const original = fs.readFileSync(goModPath, "utf8");
+    const rewritten = original.replace(
+      /replace github\.com\/paintedwolf-ai\/snib => [^\r\n]+/,
+      `replace github.com/paintedwolf-ai/snib => ${snibRoot}`,
+    );
+    fs.writeFileSync(goModPath, rewritten, "utf8");
+  }
+  return {
+    dir: tmp,
+    cleanup: () => fs.rmSync(tmp, { recursive: true, force: true }),
+  };
+}
+
+const repoRoot = findRepoRoot();
+const confRoot = path.join(repoRoot, "conformance");
+const caseDirs = fs
+  .readdirSync(confRoot, { withFileTypes: true })
+  .filter((d) => d.isDirectory())
+  .map((d) => d.name)
+  .sort();
+
+const expectNoGo = process.env["SNIB_EXPECT_NO_GO"] === "1";
+
+describe("conformance suite (modes 2 & 4: TS alone and TS with Go facts)", () => {
+  for (const caseName of caseDirs) {
+    const caseDir = path.join(confRoot, caseName);
+    const tc = JSON.parse(
+      fs.readFileSync(path.join(caseDir, "case.json"), "utf8"),
+    ) as ConformanceCase;
+
+    const hasGo = tc.check.sides.some((s) => s.query && isGoQuery(s.query.kind));
+    const hasNonData = tc.check.sides.some(
+      (s) => s.query && s.query.kind !== "data_values" && s.query.kind !== "data_keys",
+    );
+    if (!hasNonData) {
+      // Data-only cases are already verified in conformance.test.ts.
+      continue;
+    }
+    if (hasGo && expectNoGo) {
+      continue;
+    }
+
+    it(caseName, async () => {
+      const want = JSON.parse(
+        fs.readFileSync(path.join(caseDir, "expect.json"), "utf8"),
+      ) as ConformanceExpect;
+
+      const goQueries: GoQuery[] = [];
+      for (const s of tc.check.sides) {
+        if (s.query && isGoQuery(s.query.kind)) {
+          goQueries.push(toGoQuery(s.query));
+        }
+      }
+
+      const goModule = tc.go_module ?? ".";
+      let repoDir = path.join(caseDir, "repo");
+      let cleanup: (() => void) | undefined;
+      if (hasGo) {
+        const staged = copyFixtureWithSnibReplace(repoDir, goModule, repoRoot);
+        repoDir = staged.dir;
+        cleanup = staged.cleanup;
+      }
+
+      const tsDir = tc.ts_project_dir && tc.ts_project_dir !== "." ? tc.ts_project_dir : "";
+      const tsconfigName = tc.tsconfig ?? "tsconfig.json";
+      const tsconfigRel = tsDir ? path.posix.join(tsDir, tsconfigName) : tsconfigName;
+      const hasTsconfig = fs.existsSync(path.join(repoDir, tsconfigRel));
+
+      const rule = invariant({
+        name: tc.name,
+        claim: tc.claim,
+        anchors: tc.anchors,
+        ...(tc.exempt ? { exempt: tc.exempt } : {}),
+        async check(r) {
+          const sides: Side[] = [];
+          for (const s of tc.check.sides) {
+            let items: readonly Item[];
+            if (s.query) {
+              const q = s.query;
+              switch (q.kind) {
+                case "data_values":
+                  items = await r.data.values(
+                    q.file ?? "",
+                    q.segments && q.segments.length > 0 ? q.segments : (q.path ?? ""),
+                  );
+                  break;
+                case "data_keys":
+                  items = await r.data.keys(
+                    q.file ?? "",
+                    q.segments && q.segments.length > 0 ? q.segments : (q.path ?? ""),
+                  );
+                  break;
+                case "go_string_constants":
+                  items = await r.go.stringConstants(
+                    q.pkg ?? "",
+                    q.type ?? "",
+                    q.projection ?? "value",
+                  );
+                  break;
+                case "go_array_keys":
+                  items = await r.go.arrayKeys(
+                    q.pkg ?? "",
+                    q.symbol ?? "",
+                    q.field ?? "",
+                    q.projection ?? "value",
+                  );
+                  break;
+                case "go_map_keys":
+                  items = await r.go.mapKeys(
+                    q.pkg ?? "",
+                    q.symbol ?? "",
+                    q.projection ?? "value",
+                  );
+                  break;
+                case "go_strings":
+                  items = await r.go.strings(q.pkg ?? "", q.symbol ?? "");
+                  break;
+                case "ts_string_union":
+                  items = r.ts.stringUnion(q.file ?? "", q.symbol ?? "");
+                  break;
+                case "ts_array_keys":
+                  items = r.ts.arrayKeys(q.file ?? "", q.symbol ?? "", q.field ?? "");
+                  break;
+                case "ts_string_array":
+                  items = r.ts.stringArray(q.file ?? "", q.symbol ?? "");
+                  break;
+                case "ts_object_keys":
+                  items = r.ts.objectKeys(q.file ?? "", q.symbol ?? "");
+                  break;
+              }
+            } else {
+              items = s.items ?? [];
+            }
+            sides.push({
+              name: s.name,
+              items,
+              ...(s.allow_empty_reason !== undefined
+                ? { allowEmptyReason: s.allow_empty_reason }
+                : {}),
+            });
+          }
+
+          switch (tc.check.kind) {
+            case "exact_coverage":
+              r.exactCoverage(tc.check.call, sides[0]!, sides[1]!);
+              break;
+            case "equivalent_sets":
+              r.equivalentSets(tc.check.call, sides[0]!, sides[1]!);
+              break;
+            case "subset":
+              r.subset(tc.check.call, sides[0]!, sides[1]!);
+              break;
+            case "unique":
+              r.unique(tc.check.call, sides[0]!);
+              break;
+          }
+        },
+      });
+
+      const session = await open({
+        root: repoDir,
+        ...(hasTsconfig ? { tsconfig: tsconfigRel } : {}),
+        ...(hasGo ? { go: { module: goModule, queries: goQueries } } : {}),
+      });
+      try {
+        const res = await session.evaluate(rule);
+        const got = res.findings.map(stripMessage);
+        assert.deepEqual(got, want.findings);
+      } finally {
+        await session.close();
+        cleanup?.();
+      }
+    });
+  }
+});

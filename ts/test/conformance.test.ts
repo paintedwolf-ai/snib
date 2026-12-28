@@ -111,6 +111,13 @@ describe("conformance suite", () => {
       const tc = JSON.parse(
         fs.readFileSync(path.join(caseDir, "case.json"), "utf8"),
       ) as ConformanceCase;
+      if (
+        tc.check.sides.some(
+          (s) => s.query && s.query.kind !== "data_values" && s.query.kind !== "data_keys",
+        )
+      ) {
+        return;
+      }
       const want = JSON.parse(
         fs.readFileSync(path.join(caseDir, "expect.json"), "utf8"),
       ) as ConformanceExpect;

@@ -105,6 +105,11 @@ func TestConformance(t *testing.T) {
 			if err := json.Unmarshal(caseBytes, &tc); err != nil {
 				t.Fatalf("parse case.json: %v", err)
 			}
+			for _, s := range tc.Check.Sides {
+				if s.Query != nil && s.Query.Kind != "data_values" && s.Query.Kind != "data_keys" {
+					return
+				}
+			}
 
 			expectBytes, err := os.ReadFile(filepath.Join(caseDir, "expect.json"))
 			if err != nil {

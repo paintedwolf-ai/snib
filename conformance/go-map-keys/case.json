@@ -1,0 +1,33 @@
+{
+  "name": "go-map-keys",
+  "claim": "Go MapKeys reports missing handler at declared constant.",
+  "anchors": [
+    "go.mod",
+    "pkg/handlers.go"
+  ],
+  "go_module": ".",
+  "check": {
+    "kind": "exact_coverage",
+    "call": "handlers",
+    "sides": [
+      {
+        "name": "declared",
+        "query": {
+          "kind": "go_string_constants",
+          "pkg": "pkg",
+          "type": "Action",
+          "projection": "value"
+        }
+      },
+      {
+        "name": "registered",
+        "query": {
+          "kind": "go_map_keys",
+          "pkg": "pkg",
+          "symbol": "Handlers",
+          "projection": "value"
+        }
+      }
+    ]
+  }
+}

@@ -1,0 +1,23 @@
+{
+  "name": "ts-string-union-derived-unique-error",
+  "claim": "Unique on a derived union is an error at the alias site.",
+  "anchors": [
+    "triggers.ts"
+  ],
+  "ts_project_dir": ".",
+  "tsconfig": "tsconfig.json",
+  "check": {
+    "kind": "unique",
+    "call": "uniq",
+    "sides": [
+      {
+        "name": "derived",
+        "query": {
+          "kind": "ts_string_union",
+          "file": "triggers.ts",
+          "symbol": "WaitTrigger"
+        }
+      }
+    ]
+  }
+}

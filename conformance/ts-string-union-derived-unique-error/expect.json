@@ -1,0 +1,14 @@
+{
+  "findings": [
+    {
+      "kind": "error",
+      "rule": "ts-string-union-derived-unique-error",
+      "call": "uniq",
+      "finding": "",
+      "key": "",
+      "file": "triggers.ts",
+      "line": 2,
+      "column": 13
+    }
+  ]
+}

@@ -1,0 +1,23 @@
+{
+  "name": "ts-string-union-literal",
+  "claim": "Written literal union preserves repetition and literal sites.",
+  "anchors": [
+    "tabs.ts"
+  ],
+  "ts_project_dir": ".",
+  "tsconfig": "tsconfig.json",
+  "check": {
+    "kind": "unique",
+    "call": "tabs",
+    "sides": [
+      {
+        "name": "tabs",
+        "query": {
+          "kind": "ts_string_union",
+          "file": "tabs.ts",
+          "symbol": "Tab"
+        }
+      }
+    ]
+  }
+}

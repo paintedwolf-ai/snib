@@ -1,0 +1,14 @@
+{
+  "findings": [
+    {
+      "kind": "missing_anchor",
+      "rule": "ts-missing-anchor-symbol",
+      "call": "",
+      "finding": "",
+      "key": "",
+      "file": "types.ts",
+      "line": 0,
+      "column": 0
+    }
+  ]
+}

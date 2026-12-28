@@ -1,0 +1,23 @@
+{
+  "name": "ts-missing-anchor-symbol",
+  "claim": "Missing top-level symbol in TS file reports missing_anchor.",
+  "anchors": [
+    "types.ts"
+  ],
+  "ts_project_dir": ".",
+  "tsconfig": "tsconfig.json",
+  "check": {
+    "kind": "unique",
+    "call": "types",
+    "sides": [
+      {
+        "name": "types",
+        "query": {
+          "kind": "ts_string_union",
+          "file": "types.ts",
+          "symbol": "Missing"
+        }
+      }
+    ]
+  }
+}

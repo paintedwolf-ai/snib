@@ -12,11 +12,19 @@ import (
 	"os"
 	"path"
 	"strings"
+	"unicode/utf8"
 
 	"github.com/paintedwolf-ai/snib"
 )
 
 const releaseVersion = "0.4.0"
+
+type buildContext struct {
+	GOOS   string   `json:"goos,omitempty"`
+	GOARCH string   `json:"goarch,omitempty"`
+	Tags   []string `json:"tags,omitempty"`
+	Cgo    bool     `json:"cgo,omitempty"`
+}
 
 type requestQuery struct {
 	ID         string `json:"id"`
@@ -29,10 +37,11 @@ type requestQuery struct {
 }
 
 type request struct {
-	Release string         `json:"release"`
-	Root    string         `json:"root"`
-	Module  string         `json:"module"`
-	Queries []requestQuery `json:"queries"`
+	Release      string         `json:"release"`
+	Root         string         `json:"root"`
+	Module       string         `json:"module"`
+	BuildContext *buildContext  `json:"buildContext,omitempty"`
+	Queries      []requestQuery `json:"queries"`
 }
 
 type exportedItem struct {
@@ -242,6 +251,18 @@ func evalQuery(corpus *snib.Corpus, goModRel string, q requestQuery) queryResult
 	out := make([]exportedItem, 0, len(items))
 	for _, it := range items {
 		site := it.Site()
+		if !utf8.ValidString(it.Key()) || !utf8.ValidString(site.File) {
+			return queryResult{
+				ID: q.ID,
+				Finding: &exportedFinding{
+					Kind:    "error",
+					File:    site.File,
+					Line:    site.Line,
+					Column:  site.Column,
+					Message: "extracted Go string contains invalid UTF-8 bytes",
+				},
+			}
+		}
 		out = append(out, exportedItem{
 			Key:     it.Key(),
 			File:    site.File,
