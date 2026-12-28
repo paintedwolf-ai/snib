@@ -1,0 +1,14 @@
+{
+  "findings": [
+    {
+      "kind": "error",
+      "rule": "yaml-directive-tag",
+      "call": "",
+      "finding": "",
+      "key": "",
+      "file": "data.yaml",
+      "line": 2,
+      "column": 1
+    }
+  ]
+}

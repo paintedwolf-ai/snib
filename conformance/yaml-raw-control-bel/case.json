@@ -1,0 +1,32 @@
+{
+  "name": "yaml-raw-control-bel",
+  "claim": "Raw C0 control character U+0007 in YAML is rejected at its exact byte site.",
+  "anchors": [
+    "data.yaml"
+  ],
+  "check": {
+    "kind": "subset",
+    "call": "vals",
+    "sides": [
+      {
+        "name": "actual",
+        "query": {
+          "kind": "data_values",
+          "file": "data.yaml",
+          "path": "a"
+        }
+      },
+      {
+        "name": "allowed",
+        "items": [
+          {
+            "key": "x",
+            "file": "expected.txt",
+            "line": 1,
+            "column": 1
+          }
+        ]
+      }
+    ]
+  }
+}
