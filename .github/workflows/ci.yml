@@ -33,16 +33,15 @@ jobs:
           GOPROXY: "off"
           GOSUMDB: "off"
         run: |
-          GO_DIR="$(dirname "$(command -v go)")"
           NONODE_BIN="$(mktemp -d)"
           trap 'rm -rf "$NONODE_BIN"' EXIT
-          for tool in sh bash env dirname basename cat cp rm mv mkdir mktemp uname git cc gcc clang ld ar nm; do
+          for tool in go gofmt sh bash env dirname basename cat cp rm mv mkdir mktemp uname git cc gcc clang ld ar nm; do
             TOOL_PATH="$(command -v "$tool" || true)"
             if [ -n "$TOOL_PATH" ]; then
               ln -sf "$TOOL_PATH" "$NONODE_BIN/$tool"
             fi
           done
-          CLEAN_PATH="$GO_DIR:$NONODE_BIN"
+          CLEAN_PATH="$NONODE_BIN"
           if PATH="$CLEAN_PATH" command -v node >/dev/null 2>&1; then
             echo "node unexpectedly present in CLEAN_PATH"
             exit 1
@@ -74,16 +73,15 @@ jobs:
         run: npm ci
       - name: Typecheck and test with Go absent
         run: |
-          NODE_DIR="$(dirname "$(command -v node)")"
           NOGO_BIN="$(mktemp -d)"
           trap 'rm -rf "$NOGO_BIN"' EXIT
-          for tool in sh bash env dirname basename cat cp rm mv mkdir mktemp uname; do
+          for tool in node npm npx sh bash env dirname basename cat cp rm mv mkdir mktemp uname; do
             TOOL_PATH="$(command -v "$tool" || true)"
             if [ -n "$TOOL_PATH" ]; then
               ln -sf "$TOOL_PATH" "$NOGO_BIN/$tool"
             fi
           done
-          CLEAN_PATH="$NODE_DIR:$NOGO_BIN"
+          CLEAN_PATH="$NOGO_BIN"
           if PATH="$CLEAN_PATH" command -v go >/dev/null 2>&1; then
             echo "go unexpectedly present in CLEAN_PATH"
             exit 1
