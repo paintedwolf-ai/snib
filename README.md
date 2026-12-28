@@ -175,6 +175,28 @@ Enrollment (`snibtest.Run` and `enrolled`) tracks coverage per rule by design:
 a single matched violation site credits the rule. When independent proof of two
 separate checks matters, put each check in its own rule.
 
+## Verification
+
+Repository verification runs through `./task` (shared with
+[.github/workflows/ci.yml](.github/workflows/ci.yml)). Run `./task --help` to
+list all commands and environment variables.
+
+- **Dependency priming (online, separate from offline tests):**
+  `./task setup` (or `./task setup:go` / `./task setup:ts`).
+- **Focused Go checks (Node absent, offline):**
+  `./task go:fmt`, `./task go:vet`, `./task go:test`, or `./task go:isolated`.
+- **Focused TypeScript checks (Go absent, offline):**
+  `./task ts:typecheck`, `./task ts:test`, `./task ts:vitest`, `./task ts:pack`,
+  or `./task ts:isolated`.
+- **Cross-language checks (both toolchains, offline):**
+  `./task exporter:check`, `./task crosslang:go`, `./task crosslang:ts`, or
+  `./task crosslang`.
+- **Full local verification:** `./task verify` (runs `go:isolated`,
+  `ts:isolated`, `crosslang`, and `task:test`).
+- **Shared-host queue controls:** `./task test:status` inspects host capacity,
+  active/waiting tickets, and recent receipts across checkouts;
+  `./task test:cancel -- <ticket> --reason "<why>"` withdraws one ticket.
+
 ## Upgrading
 
 See [CHANGES.md](CHANGES.md) for breaking changes and migration instructions

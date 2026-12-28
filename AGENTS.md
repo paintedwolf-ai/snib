@@ -119,17 +119,23 @@ the collection and architecture checks, and the fixture helpers.
 - Build fixtures from original minimal source with generic synthetic names.
   Keep private source, repository names, host addresses, and paths out of
   commits.
-- Verify both toolchains as [CI](.github/workflows/ci.yml) does:
-  - Go: `gofmt -l .`, `go vet ./...`, `go test -race -count=1 ./...` with
-    `GOPROXY=off GOSUMDB=off` (both with `node` absent and with `node`
-    present).
-  - TypeScript: `npm --prefix ts run typecheck`, `npm --prefix ts test`, and
-    `npm --prefix ts run test:vitest` (both with `go` absent and with `go`
-    present, offline).
-  - Exporter bundle: `npm --prefix ts run build:exporter` produces no diff in
-    `tsfacts/exporter.mjs`.
-  - Package tarball: `npm pack` includes `package/LICENSE` and installs cleanly
-    into a fresh project.
+- Verify through `./task`, which shares verification definitions with
+  [CI](.github/workflows/ci.yml) and coordinates admission across checkouts on
+  shared hosts:
+  - Inspect queue state first: `./task test:status`. Cancel a stuck or
+    unneeded ticket with `./task test:cancel -- <ticket> --reason "<why>"`.
+  - Prime dependencies online before offline verification: `./task setup`
+    (or `./task setup:go` / `./task setup:ts`).
+  - Go isolated (Node absent, offline): `./task go:isolated` (or focused
+    `./task go:fmt`, `./task go:vet`, `./task go:test`).
+  - TypeScript isolated (Go absent, offline + packed consumer check):
+    `./task ts:isolated` (or focused `./task ts:typecheck`, `./task ts:test`,
+    `./task ts:vitest`, `./task ts:pack`).
+  - Exporter bundle and cross-language (both toolchains, offline):
+    `./task exporter:check`, `./task crosslang:go`, `./task crosslang:ts`, or
+    `./task crosslang`.
+  - Task runner self-test and DCO: `./task task:test`, `./task dco`.
+  - Full local verification: `./task verify`.
 - For prose-only edits inspect the diff, links, and `git diff --check`.
 
 ## Preserve concurrent work
