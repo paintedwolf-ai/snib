@@ -21,6 +21,14 @@ export function isBlank(s: string): boolean {
 }
 
 /**
+ * Trims leading and trailing Unicode White_Space code points (matching Go's
+ * strings.TrimSpace, which uses unicode.IsSpace).
+ */
+export function trimUnicodeSpace(s: string): string {
+  return s.replace(/^\p{White_Space}+|\p{White_Space}+$/gu, "");
+}
+
+/**
  * Converts a UTF-16 offset in a TypeScript SourceFile to a 1-based line and
  * 1-based UTF-8 byte column.
  */

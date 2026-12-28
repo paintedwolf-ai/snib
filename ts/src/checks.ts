@@ -1,26 +1,11 @@
 import type { Finding, Item, Side, Site } from "./types.js";
-import { isBlank } from "./utf8.js";
+import { isBlank, isValidCorpusRel, trimUnicodeSpace } from "./utf8.js";
 
-const failedEvidenceLists = new WeakSet<readonly Item[]>();
-
-/**
- * Creates an empty item list marked as coming from a failed evidence lookup.
- * Collection checks recognize this sentinel and skip comparison so the rule
- * reports the evidence finding (unresolved / missing_anchor / error) rather
- * than a spurious empty-side or missing-key finding.
- */
-export function makeFailedEvidenceList(): readonly Item[] {
-  const list: Item[] = [];
-  failedEvidenceLists.add(list);
-  return list;
-}
-
-export function isFailedEvidenceList(items: readonly Item[]): boolean {
-  return failedEvidenceLists.has(items);
-}
+export type EvidenceListStatus = "ok" | "skip_same_run" | "foreign_failure";
 
 export interface CheckSink {
   registerBuiltInCall(call: string): boolean;
+  checkEvidenceList(call: string, items: readonly Item[]): EvidenceListStatus;
   recordError(call: string, site: Site | undefined, message: string): void;
   recordViolation(
     call: string,
@@ -36,18 +21,58 @@ function siteOf(item: Item): Site {
   return { file: item.file, line: item.line, column: item.column };
 }
 
+function isValidItemSite(item: Item): boolean {
+  return (
+    isValidCorpusRel(item.file) &&
+    Number.isInteger(item.line) &&
+    item.line >= 0 &&
+    Number.isInteger(item.column) &&
+    item.column >= 0
+  );
+}
+
 function validateSides(
   sink: CheckSink,
   call: string,
   sides: readonly Side[],
 ): "ok" | "skip" | "error" {
+  let hasForeignFailure = false;
+  let hasSameRunFailure = false;
   for (const side of sides) {
-    if (isFailedEvidenceList(side.items)) {
-      return "skip";
+    const status = sink.checkEvidenceList(call, side.items);
+    if (status === "foreign_failure") {
+      hasForeignFailure = true;
+    } else if (status === "skip_same_run") {
+      hasSameRunFailure = true;
     }
   }
+  if (hasForeignFailure) {
+    return "error";
+  }
+  if (hasSameRunFailure) {
+    return "skip";
+  }
+
   let hasError = false;
+  const seenLabels = new Set<string>();
   for (const side of sides) {
+    if (typeof side.name !== "string" || isBlank(side.name)) {
+      sink.recordError(call, undefined, `side label must be nonblank`);
+      hasError = true;
+    } else {
+      const normalizedLabel = trimUnicodeSpace(side.name);
+      if (seenLabels.has(normalizedLabel)) {
+        sink.recordError(
+          call,
+          undefined,
+          `duplicate side label "${normalizedLabel}"`,
+        );
+        hasError = true;
+      } else {
+        seenLabels.add(normalizedLabel);
+      }
+    }
+
     if (side.items.length === 0) {
       if (side.allowEmptyReason === undefined || isBlank(side.allowEmptyReason)) {
         sink.recordError(
@@ -60,8 +85,21 @@ function validateSides(
       continue;
     }
     for (const item of side.items) {
+      const validSite = isValidItemSite(item);
+      if (!validSite) {
+        sink.recordError(
+          call,
+          undefined,
+          `invalid item site in side "${side.name}": file="${item.file}" line=${item.line} column=${item.column}`,
+        );
+        hasError = true;
+      }
       if (isBlank(item.key)) {
-        sink.recordError(call, siteOf(item), `blank key in side "${side.name}"`);
+        sink.recordError(
+          call,
+          validSite ? siteOf(item) : undefined,
+          `blank key in side "${side.name}"`,
+        );
         hasError = true;
       }
     }
