@@ -15,6 +15,8 @@ jobs:
       matrix:
         os: [ubuntu-24.04, macos-15]
     runs-on: ${{ matrix.os }}
+    env:
+      SNIB_TASK_HOST: dedicated
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -23,30 +25,9 @@ jobs:
         with:
           go-version-file: go.mod
       - name: Prime Go module cache
-        run: go mod download
-      - name: Format check
-        run: test -z "$(gofmt -l .)"
-      - name: Vet
-        run: go vet ./...
-      - name: Go tests with Node absent (offline)
-        env:
-          GOPROXY: "off"
-          GOSUMDB: "off"
-        run: |
-          NONODE_BIN="$(mktemp -d)"
-          trap 'rm -rf "$NONODE_BIN"' EXIT
-          for tool in go gofmt sh bash env dirname basename cat cp rm mv mkdir mktemp uname git cc gcc clang ld ar nm; do
-            TOOL_PATH="$(command -v "$tool" || true)"
-            if [ -n "$TOOL_PATH" ]; then
-              ln -sf "$TOOL_PATH" "$NONODE_BIN/$tool"
-            fi
-          done
-          CLEAN_PATH="$NONODE_BIN"
-          if PATH="$CLEAN_PATH" command -v node >/dev/null 2>&1; then
-            echo "node unexpectedly present in CLEAN_PATH"
-            exit 1
-          fi
-          PATH="$CLEAN_PATH" go test -race -count=1 ./...
+        run: ./task setup:go
+      - name: Format, vet, and Go race tests with Node absent (offline)
+        run: ./task go:isolated
 
   ts-isolated:
     strategy:
@@ -55,9 +36,8 @@ jobs:
         os: [ubuntu-24.04, macos-15]
         node: ["20", "node"]
     runs-on: ${{ matrix.os }}
-    defaults:
-      run:
-        working-directory: ts
+    env:
+      SNIB_TASK_HOST: dedicated
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -70,92 +50,9 @@ jobs:
           node -v
           npm -v
       - name: Install dependencies
-        run: npm ci
-      - name: Typecheck and test with Go absent
-        run: |
-          NOGO_BIN="$(mktemp -d)"
-          trap 'rm -rf "$NOGO_BIN"' EXIT
-          for tool in node npm npx sh bash env dirname basename cat cp rm mv mkdir mktemp uname; do
-            TOOL_PATH="$(command -v "$tool" || true)"
-            if [ -n "$TOOL_PATH" ]; then
-              ln -sf "$TOOL_PATH" "$NOGO_BIN/$tool"
-            fi
-          done
-          CLEAN_PATH="$NOGO_BIN"
-          if PATH="$CLEAN_PATH" command -v go >/dev/null 2>&1; then
-            echo "go unexpectedly present in CLEAN_PATH"
-            exit 1
-          fi
-          PATH="$CLEAN_PATH" npm run typecheck
-          PATH="$CLEAN_PATH" SNIB_EXPECT_NO_GO=1 npm test
-          PATH="$CLEAN_PATH" SNIB_EXPECT_NO_GO=1 npm run test:vitest
-      - name: Pack, verify version consistency, typecheck and run consumer examples
-        run: |
-          REPO_ROOT="$(cd .. && pwd)"
-          PKG_VERSION="$(node -p 'JSON.parse(require("fs").readFileSync("package.json","utf8")).version')"
-          for src in \
-            "$REPO_ROOT/ts/src/go-evidence.ts" \
-            "$REPO_ROOT/ts/src/exporter.ts" \
-            "$REPO_ROOT/tsfacts/tsfacts.go" \
-            "$REPO_ROOT/cmd/snib-facts/main.go"; do
-            if ! grep -Fq "\"$PKG_VERSION\"" "$src"; then
-              echo "release version mismatch in $src (expected \"$PKG_VERSION\")"
-              exit 1
-            fi
-          done
-          TARBALL="$(npm pack --silent)"
-          tar -tzf "$TARBALL" | grep -qx "package/LICENSE"
-          TMPDIR="$(mktemp -d)"
-          trap 'rm -rf "$TMPDIR"' EXIT
-          cp "$TARBALL" "$TMPDIR/"
-          cp -R "$REPO_ROOT/examples/fixtures" "$TMPDIR/fixtures"
-          cd "$TMPDIR"
-          npm init -y >/dev/null
-          npm pkg set type=module
-          npm install "./$TARBALL" typescript@^6.0.3 @types/node@^22.0.0 >/dev/null
-          cat <<'EOF' > tsconfig.json
-          {"compilerOptions":{"target":"ES2022","module":"NodeNext","moduleResolution":"NodeNext","strict":true,"types":["node"],"noEmit":true},"include":["verify-examples.ts"]}
-          EOF
-          cat <<'EOF' > verify-examples.ts
-          import assert from "node:assert/strict";
-          import { enrolled, expectViolation, fixture, invariant, open } from "@paintedwolf/snib";
-
-          const tabs = invariant({
-            name: "tabs-registered",
-            claim: "Each declared tab appears exactly once in the menu, and the menu has no other entry.",
-            anchors: ["tabs.yaml", "menu.json"],
-            async check(r) {
-              r.exactCoverage(
-                "menu",
-                { name: "tabs", items: await r.data.values("tabs.yaml", "tabs[*]") },
-                { name: "menu", items: await r.data.values("menu.json", "ids[*]") },
-              );
-            },
-          });
-
-          const snib = await open({ root: "fixtures/complete" });
-          try {
-            await snib.assert(tabs);
-          } finally {
-            await snib.close();
-          }
-
-          const missing = await fixture(tabs, "fixtures/missing");
-          expectViolation(missing, { call: "menu", finding: "only_in_declared", key: "editor", file: "tabs.yaml", line: 3, column: 5 });
-
-          const extra = await fixture(tabs, "fixtures/extra");
-          expectViolation(extra, { call: "menu", finding: "only_in_registered", key: "search", file: "menu.json", line: 5, column: 5 });
-
-          const repeated = await fixture(tabs, "fixtures/repeated");
-          expectViolation(repeated, { call: "menu", finding: "duplicate_in_registered", key: "editor", file: "menu.json", line: 5, column: 5 });
-          assert.deepEqual(repeated.findings[0]?.evidence, [{ file: "menu.json", line: 4, column: 5 }]);
-
-          enrolled([tabs], [missing, extra, repeated]);
-          EOF
-          npx tsc --noEmit
-          npx tsc -p tsconfig.json --noEmit false
-          node verify-examples.js
-          rm -f "$OLDPWD/$TARBALL"
+        run: ./task setup:ts
+      - name: Typecheck, test with Go absent, pack, and verify consumer examples
+        run: ./task ts:isolated
 
   cross-language:
     strategy:
@@ -164,6 +61,8 @@ jobs:
         os: [ubuntu-24.04, macos-15]
         node: ["20", "node"]
     runs-on: ${{ matrix.os }}
+    env:
+      SNIB_TASK_HOST: dedicated
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -174,57 +73,19 @@ jobs:
       - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
         with:
           node-version: ${{ matrix.node }}
-      - name: Prime Go module cache
-        run: go mod download
-      - name: Install TypeScript toolchain
-        working-directory: ts
-        run: npm ci
-      - name: Verify committed exporter bundle matches rebuild
-        run: |
-          git ls-files --error-unmatch tsfacts/exporter.mjs
-          TMP_EXPORTER="$(mktemp)"
-          trap 'rm -f "$TMP_EXPORTER"' EXIT
-          cp tsfacts/exporter.mjs "$TMP_EXPORTER"
-          npm --prefix ts run build:exporter
-          cmp -s "$TMP_EXPORTER" tsfacts/exporter.mjs || {
-            echo "tsfacts/exporter.mjs differs from rebuilt bundle"
-            git diff tsfacts/exporter.mjs
-            exit 1
-          }
-      - name: Go and TypeScript tests and 4-mode conformance (offline)
+      - name: Prime Go and TypeScript dependencies
+        run: ./task setup
+      - name: Verify exporter bundle and run offline cross-language suite
         env:
-          GOPROXY: "off"
-          GOSUMDB: "off"
-          npm_config_offline: "true"
-        run: |
-          if [ "$(uname -s)" = "Linux" ]; then
-            echo "Enforcing Linux kernel network namespace isolation (sudo unshare --net)"
-            sudo unshare --net -- sudo -E -u "$USER" env "PATH=$PATH" "HOME=$HOME" bash -euo pipefail -c '
-              echo "Network interfaces inside namespace:"
-              ip -brief link show
-              if ip route show | grep -q .; then
-                echo "Expected no network routes inside isolated namespace"
-                exit 1
-              fi
-              go test -tags=crosslang -race -count=1 ./...
-              cd ts
-              npm test
-              npm run test:vitest
-              npm run test:crosslang
-              npm run test:vitest:crosslang
-            '
-          else
-            echo "Running macOS offline suite with per-process env isolation (GOPROXY=off GOSUMDB=off npm_config_offline=true)"
-            go test -tags=crosslang -race -count=1 ./...
-            cd ts
-            npm test
-            npm run test:vitest
-            npm run test:crosslang
-            npm run test:vitest:crosslang
-          fi
+          SNIB_TASK_NET_ISOLATE: ${{ runner.os == 'Linux' && 'require' || 'off' }}
+        run: ./task crosslang
+      - name: Verify task runner and admission scheduler behavior
+        run: ./task task:test
 
   dco:
     runs-on: ubuntu-24.04
+    env:
+      SNIB_TASK_HOST: dedicated
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -237,18 +98,4 @@ jobs:
           else
             RANGE="HEAD~1..HEAD"
           fi
-          COMMITS="$(git rev-list "$RANGE")"
-          if [ -z "$COMMITS" ]; then
-            echo "No commits found in range $RANGE"
-            exit 1
-          fi
-          MISSING=0
-          for sha in $COMMITS; do
-            if ! git log -1 --format='%B' "$sha" | grep -Eq '^Signed-off-by: .+ <.+>$'; then
-              echo "Missing Signed-off-by trailer on commit $sha"
-              MISSING=1
-            fi
-          done
-          if [ "$MISSING" -ne 0 ]; then
-            exit 1
-          fi
+          ./task dco -- "$RANGE"
