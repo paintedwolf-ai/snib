@@ -22,7 +22,11 @@ export async function fixture(
   const tsconfig =
     options?.tsconfig ??
     (fs.existsSync(path.join(absDir, "tsconfig.json")) ? "tsconfig.json" : undefined);
-  const session = await open(tsconfig !== undefined ? { root: absDir, tsconfig } : { root: absDir });
+  const session = await open({
+    root: absDir,
+    ...(tsconfig !== undefined ? { tsconfig } : {}),
+    ...(options?.go !== undefined ? { go: options.go } : {}),
+  });
   try {
     const bareRule: Invariant = {
       name: rule.name,

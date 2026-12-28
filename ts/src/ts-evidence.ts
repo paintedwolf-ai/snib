@@ -1,6 +1,6 @@
 import fs from "node:fs";
 import path from "node:path";
-import ts from "typescript";
+import type ts from "typescript";
 import type { Item, OutcomeKind, Site } from "./types.js";
 import { normalizeCorpusRel, offsetToSite } from "./utf8.js";
 
@@ -22,14 +22,14 @@ function fileSite(file: string): Site {
   return { file, line: 0, column: 0 };
 }
 
-function unwrapExpression(expr: ts.Expression): ts.Expression {
+function unwrapExpression(tsLib: typeof ts, expr: ts.Expression): ts.Expression {
   let cur = expr;
   for (;;) {
-    if (ts.isParenthesizedExpression(cur)) {
+    if (tsLib.isParenthesizedExpression(cur)) {
       cur = cur.expression;
-    } else if (ts.isAsExpression(cur)) {
+    } else if (tsLib.isAsExpression(cur)) {
       cur = cur.expression;
-    } else if (ts.isSatisfiesExpression(cur)) {
+    } else if (tsLib.isSatisfiesExpression(cur)) {
       cur = cur.expression;
     } else {
       return cur;
@@ -38,21 +38,25 @@ function unwrapExpression(expr: ts.Expression): ts.Expression {
 }
 
 function extractLiteralUnionNodes(
+  tsLib: typeof ts,
   typeNode: ts.TypeNode,
 ): readonly (ts.StringLiteral | ts.NoSubstitutionTemplateLiteral)[] | null {
-  if (ts.isParenthesizedTypeNode(typeNode)) {
-    return extractLiteralUnionNodes(typeNode.type);
+  if (tsLib.isParenthesizedTypeNode(typeNode)) {
+    return extractLiteralUnionNodes(tsLib, typeNode.type);
   }
-  if (ts.isLiteralTypeNode(typeNode)) {
-    if (ts.isStringLiteral(typeNode.literal) || ts.isNoSubstitutionTemplateLiteral(typeNode.literal)) {
+  if (tsLib.isLiteralTypeNode(typeNode)) {
+    if (
+      tsLib.isStringLiteral(typeNode.literal) ||
+      tsLib.isNoSubstitutionTemplateLiteral(typeNode.literal)
+    ) {
       return [typeNode.literal];
     }
     return null;
   }
-  if (ts.isUnionTypeNode(typeNode)) {
+  if (tsLib.isUnionTypeNode(typeNode)) {
     const out: (ts.StringLiteral | ts.NoSubstitutionTemplateLiteral)[] = [];
     for (const member of typeNode.types) {
-      const sub = extractLiteralUnionNodes(member);
+      const sub = extractLiteralUnionNodes(tsLib, member);
       if (sub === null) return null;
       out.push(...sub);
     }
@@ -62,13 +66,18 @@ function extractLiteralUnionNodes(
 }
 
 function resolvePropertyName(
+  tsLib: typeof ts,
   checker: ts.TypeChecker,
   name: ts.PropertyName,
 ): { readonly ok: true; readonly key: string } | { readonly ok: false; readonly reason: string } {
-  if (ts.isIdentifier(name) || ts.isStringLiteral(name) || ts.isNoSubstitutionTemplateLiteral(name)) {
+  if (
+    tsLib.isIdentifier(name) ||
+    tsLib.isStringLiteral(name) ||
+    tsLib.isNoSubstitutionTemplateLiteral(name)
+  ) {
     return { ok: true, key: name.text };
   }
-  if (ts.isComputedPropertyName(name)) {
+  if (tsLib.isComputedPropertyName(name)) {
     const type = checker.getTypeAtLocation(name.expression);
     if (type.isStringLiteral()) {
       return { ok: true, key: type.value };
@@ -103,36 +112,38 @@ export class TsProject {
   readonly compilerVersion: string;
   readonly program: ts.Program;
   readonly checker: ts.TypeChecker;
+  private readonly tsLib: typeof ts;
   private readonly sourceByNormalizedPath = new Map<string, ts.SourceFile>();
 
-  constructor(root: string, tsconfigRel: string) {
+  constructor(root: string, tsconfigRel: string, tsLib: typeof ts) {
+    this.tsLib = tsLib;
     this.root = path.resolve(root);
-    this.compilerVersion = ts.version;
+    this.compilerVersion = tsLib.version;
 
     const configPath = path.resolve(this.root, tsconfigRel);
     if (!fs.existsSync(configPath)) {
       throw new Error(`tsconfig not found: ${tsconfigRel}`);
     }
-    const configFile = ts.readConfigFile(configPath, ts.sys.readFile);
+    const configFile = tsLib.readConfigFile(configPath, tsLib.sys.readFile);
     if (configFile.error) {
-      const msg = ts.flattenDiagnosticMessageText(configFile.error.messageText, "\n");
+      const msg = tsLib.flattenDiagnosticMessageText(configFile.error.messageText, "\n");
       throw new Error(`failed to read tsconfig ${tsconfigRel}: ${msg}`);
     }
-    const parsed = ts.parseJsonConfigFileContent(
+    const parsed = tsLib.parseJsonConfigFileContent(
       configFile.config,
-      ts.sys,
+      tsLib.sys,
       path.dirname(configPath),
       undefined,
       configPath,
     );
     if (parsed.errors.length > 0) {
       const msg = parsed.errors
-        .map((d) => ts.flattenDiagnosticMessageText(d.messageText, "\n"))
+        .map((d) => tsLib.flattenDiagnosticMessageText(d.messageText, "\n"))
         .join("; ");
       throw new Error(`failed to parse tsconfig ${tsconfigRel}: ${msg}`);
     }
 
-    this.program = ts.createProgram({
+    this.program = tsLib.createProgram({
       rootNames: parsed.fileNames,
       options: parsed.options,
     });
@@ -217,7 +228,7 @@ export class TsProject {
     if (syntaxDiags.length > 0) {
       const first = syntaxDiags[0]!;
       const site = offsetToSite(sourceFile, normFile, first.start);
-      const msg = ts.flattenDiagnosticMessageText(first.messageText, " ");
+      const msg = this.tsLib.flattenDiagnosticMessageText(first.messageText, " ");
       return {
         ok: false,
         failure: {
@@ -241,16 +252,19 @@ export class TsProject {
       | { readonly kind: "var"; readonly stmt: ts.VariableStatement; readonly decl: ts.VariableDeclaration; readonly nameNode: ts.Identifier }
       | { readonly kind: "other"; readonly nameNode: ts.Identifier };
 
+    const tsLib = this.tsLib;
     const matches: ValueMatch[] = [];
     for (const stmt of sourceFile.statements) {
-      if (ts.isVariableStatement(stmt)) {
+      if (tsLib.isVariableStatement(stmt)) {
         for (const decl of stmt.declarationList.declarations) {
-          if (ts.isIdentifier(decl.name) && decl.name.text === symbol) {
+          if (tsLib.isIdentifier(decl.name) && decl.name.text === symbol) {
             matches.push({ kind: "var", stmt, decl, nameNode: decl.name });
           }
         }
       } else if (
-        (ts.isFunctionDeclaration(stmt) || ts.isClassDeclaration(stmt) || ts.isEnumDeclaration(stmt)) &&
+        (tsLib.isFunctionDeclaration(stmt) ||
+          tsLib.isClassDeclaration(stmt) ||
+          tsLib.isEnumDeclaration(stmt)) &&
         stmt.name &&
         stmt.name.text === symbol
       ) {
@@ -293,7 +307,7 @@ export class TsProject {
       };
     }
 
-    const isConst = (only.stmt.declarationList.flags & ts.NodeFlags.Const) !== 0;
+    const isConst = (only.stmt.declarationList.flags & tsLib.NodeFlags.Const) !== 0;
     if (!isConst) {
       return {
         ok: false,
@@ -322,13 +336,14 @@ export class TsProject {
     if (!loaded.ok) return loaded;
     const { normFile, sourceFile } = loaded;
 
+    const tsLib = this.tsLib;
     const typeMatches: (ts.TypeAliasDeclaration | ts.InterfaceDeclaration | ts.ClassDeclaration | ts.EnumDeclaration)[] = [];
     for (const stmt of sourceFile.statements) {
       if (
-        (ts.isTypeAliasDeclaration(stmt) ||
-          ts.isInterfaceDeclaration(stmt) ||
-          ts.isClassDeclaration(stmt) ||
-          ts.isEnumDeclaration(stmt)) &&
+        (tsLib.isTypeAliasDeclaration(stmt) ||
+          tsLib.isInterfaceDeclaration(stmt) ||
+          tsLib.isClassDeclaration(stmt) ||
+          tsLib.isEnumDeclaration(stmt)) &&
         stmt.name &&
         stmt.name.text === symbol
       ) {
@@ -351,7 +366,7 @@ export class TsProject {
       );
     }
     const match = typeMatches[0]!;
-    if (!ts.isTypeAliasDeclaration(match)) {
+    if (!tsLib.isTypeAliasDeclaration(match)) {
       return fail(
         "unresolved",
         offsetToSite(sourceFile, normFile, match.name!.getStart(sourceFile)),
@@ -369,7 +384,7 @@ export class TsProject {
       );
     }
 
-    const literalNodes = extractLiteralUnionNodes(alias.type);
+    const literalNodes = extractLiteralUnionNodes(tsLib, alias.type);
     if (literalNodes !== null) {
       const items: Item[] = literalNodes.map((lit) => ({
         key: lit.text,
@@ -416,8 +431,9 @@ export class TsProject {
     const found = this.findTopLevelConstDecl(sourceFile, normFile, symbol);
     if (!found.ok) return found;
 
-    const unwrapped = unwrapExpression(found.initializer);
-    if (!ts.isArrayLiteralExpression(unwrapped)) {
+    const tsLib = this.tsLib;
+    const unwrapped = unwrapExpression(tsLib, found.initializer);
+    if (!tsLib.isArrayLiteralExpression(unwrapped)) {
       return fail(
         "unresolved",
         offsetToSite(sourceFile, normFile, unwrapped.getStart(sourceFile)),
@@ -427,22 +443,22 @@ export class TsProject {
 
     const items: Item[] = [];
     for (const el of unwrapped.elements) {
-      if (ts.isOmittedExpression(el)) {
+      if (tsLib.isOmittedExpression(el)) {
         return fail(
           "unresolved",
           offsetToSite(sourceFile, normFile, el.getStart(sourceFile)),
           `array "${symbol}" contains a hole`,
         );
       }
-      if (ts.isSpreadElement(el)) {
+      if (tsLib.isSpreadElement(el)) {
         return fail(
           "unresolved",
           offsetToSite(sourceFile, normFile, el.getStart(sourceFile)),
           `array "${symbol}" contains a spread element`,
         );
       }
-      const elUnwrapped = unwrapExpression(el);
-      if (!ts.isObjectLiteralExpression(elUnwrapped)) {
+      const elUnwrapped = unwrapExpression(tsLib, el);
+      if (!tsLib.isObjectLiteralExpression(elUnwrapped)) {
         return fail(
           "unresolved",
           offsetToSite(sourceFile, normFile, elUnwrapped.getStart(sourceFile)),
@@ -452,14 +468,14 @@ export class TsProject {
 
       let matchedExpr: ts.Expression | undefined;
       for (const prop of elUnwrapped.properties) {
-        if (ts.isSpreadAssignment(prop)) {
+        if (tsLib.isSpreadAssignment(prop)) {
           return fail(
             "unresolved",
             offsetToSite(sourceFile, normFile, prop.getStart(sourceFile)),
             `object literal in "${symbol}" contains a spread`,
           );
         }
-        const propName = resolvePropertyName(this.checker, prop.name);
+        const propName = resolvePropertyName(tsLib, this.checker, prop.name);
         if (!propName.ok) {
           return fail(
             "unresolved",
@@ -476,9 +492,9 @@ export class TsProject {
             `field "${field}" is set more than once in "${symbol}"`,
           );
         }
-        if (ts.isPropertyAssignment(prop)) {
+        if (tsLib.isPropertyAssignment(prop)) {
           matchedExpr = prop.initializer;
-        } else if (ts.isShorthandPropertyAssignment(prop)) {
+        } else if (tsLib.isShorthandPropertyAssignment(prop)) {
           matchedExpr = prop.name;
         } else {
           return fail(
@@ -523,8 +539,9 @@ export class TsProject {
     const found = this.findTopLevelConstDecl(sourceFile, normFile, symbol);
     if (!found.ok) return found;
 
-    const unwrapped = unwrapExpression(found.initializer);
-    if (!ts.isArrayLiteralExpression(unwrapped)) {
+    const tsLib = this.tsLib;
+    const unwrapped = unwrapExpression(tsLib, found.initializer);
+    if (!tsLib.isArrayLiteralExpression(unwrapped)) {
       return fail(
         "unresolved",
         offsetToSite(sourceFile, normFile, unwrapped.getStart(sourceFile)),
@@ -534,14 +551,14 @@ export class TsProject {
 
     const items: Item[] = [];
     for (const el of unwrapped.elements) {
-      if (ts.isOmittedExpression(el)) {
+      if (tsLib.isOmittedExpression(el)) {
         return fail(
           "unresolved",
           offsetToSite(sourceFile, normFile, el.getStart(sourceFile)),
           `array "${symbol}" contains a hole`,
         );
       }
-      if (ts.isSpreadElement(el)) {
+      if (tsLib.isSpreadElement(el)) {
         return fail(
           "unresolved",
           offsetToSite(sourceFile, normFile, el.getStart(sourceFile)),
@@ -573,8 +590,9 @@ export class TsProject {
     const found = this.findTopLevelConstDecl(sourceFile, normFile, symbol);
     if (!found.ok) return found;
 
-    const unwrapped = unwrapExpression(found.initializer);
-    if (!ts.isObjectLiteralExpression(unwrapped)) {
+    const tsLib = this.tsLib;
+    const unwrapped = unwrapExpression(tsLib, found.initializer);
+    if (!tsLib.isObjectLiteralExpression(unwrapped)) {
       return fail(
         "unresolved",
         offsetToSite(sourceFile, normFile, unwrapped.getStart(sourceFile)),
@@ -584,14 +602,14 @@ export class TsProject {
 
     const items: Item[] = [];
     for (const prop of unwrapped.properties) {
-      if (ts.isSpreadAssignment(prop)) {
+      if (tsLib.isSpreadAssignment(prop)) {
         return fail(
           "unresolved",
           offsetToSite(sourceFile, normFile, prop.getStart(sourceFile)),
           `object literal "${symbol}" contains a spread`,
         );
       }
-      const propName = resolvePropertyName(this.checker, prop.name);
+      const propName = resolvePropertyName(tsLib, this.checker, prop.name);
       if (!propName.ok) {
         return fail(
           "unresolved",

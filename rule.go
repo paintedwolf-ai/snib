@@ -515,6 +515,7 @@ func (r *Run) ReportAt(pos token.Pos, id ID, format string, args ...any) {
 	if file == "" || line <= 0 {
 		r.Fatalf("ReportAt position is outside the corpus")
 	}
+	file = r.Corpus.corpusRel(file)
 	r.reportViolation(id, InputSite{File: file, Line: line, Column: col, Key: id.Key}, pos, nil, format, args...)
 }
 
@@ -526,7 +527,9 @@ func (r *Run) reportViolation(id ID, site InputSite, pos token.Pos, evidence []I
 		return
 	}
 	if pos.IsValid() && site.File == "" && r.Corpus != nil {
-		site.File, site.Line, site.Column = r.Go().fileLineCol(pos)
+		var modFile string
+		modFile, site.Line, site.Column = r.Go().fileLineCol(pos)
+		site.File = r.Corpus.corpusRel(modFile)
 	}
 	r.violations = append(r.violations, Finding{
 		Call:     id.Call,
@@ -576,6 +579,7 @@ func (r *Run) recordEvidenceUnresolved(pos token.Pos, format string, args ...any
 	var line, col int
 	if pos.IsValid() && r.Corpus != nil {
 		file, line, col = r.Go().fileLineCol(pos)
+		file = r.Corpus.corpusRel(file)
 	}
 	r.addUnresolved(Finding{
 		File:    file,
@@ -594,14 +598,16 @@ func (r *Run) recordUnresolved(res Resolution) {
 	var file string
 	var line, col int
 	if res.pos.IsValid() && r.Corpus != nil {
-		file, line, col = r.Go().fileLineCol(res.pos)
+		modFile, l, c := r.Go().fileLineCol(res.pos)
+		line, col = l, c
 		if res.reason == ReasonUnknownImportName && r.Corpus.fixture {
-			if f, ok := r.Go().file(file); ok {
+			if f, ok := r.Go().file(modFile); ok {
 				if err := f.importNameError(); err != nil {
 					panic(abort{err})
 				}
 			}
 		}
+		file = r.Corpus.corpusRel(modFile)
 	}
 	r.addUnresolved(Finding{
 		File:    file,
@@ -824,7 +830,7 @@ func (r *Run) resolveSide(callID string, side Side) ([]resolvedItem, bool) {
 			if file == "" || line <= 0 {
 				r.Fatal(&SiteError{Call: callID, Message: fmt.Sprintf("invalid Go item %q in %s: position outside corpus", item.site.Key, side.Name)})
 			}
-			site = InputSite{File: file, Line: line, Column: col, Key: item.site.Key}
+			site = InputSite{File: r.Corpus.corpusRel(file), Line: line, Column: col, Key: item.site.Key}
 		} else {
 			if !fs.ValidPath(item.site.File) || item.site.File == "." || strings.Contains(item.site.File, `\`) || !filepath.IsLocal(item.site.File) || item.site.Line < 0 || item.site.Column < 0 {
 				r.Fatal(&SiteError{Call: callID, Message: fmt.Sprintf("invalid input site %+v", item.site)})
@@ -862,7 +868,7 @@ func (r *Run) checkProjections(callID string, sides ...[]resolvedItem) {
 				continue
 			}
 			if item.proj != want {
-				r.Fatalf("mixed projections in %s: cannot compare %s and %s items", callID, want, item.proj)
+				r.Fatal(&SiteError{Call: callID, Message: fmt.Sprintf("mixed projections in %s: cannot compare %s and %s items", callID, want, item.proj)})
 			}
 		}
 	}
@@ -1019,7 +1025,13 @@ func (r *Run) Unique(callID string, members Side) {
 	r.checkProjections(callID, items)
 	for _, item := range items {
 		if item.derived {
-			r.Fatalf("Unique cannot check derived items in %s", members.Name)
+			r.Fatal(&SiteError{
+				Call:    callID,
+				File:    item.site.File,
+				Line:    item.site.Line,
+				Column:  item.site.Column,
+				Message: fmt.Sprintf("Unique cannot check derived items in %s", members.Name),
+			})
 		}
 	}
 

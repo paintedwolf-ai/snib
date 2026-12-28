@@ -2,6 +2,7 @@ import fs from "node:fs";
 import path from "node:path";
 import ts from "typescript";
 import { isValidIdentifier, SnibAssertionError, sortFindings } from "./findings.js";
+import { GoFactsSession } from "./go-evidence.js";
 import { type CallbackOutcome, RunImpl } from "./run.js";
 import { TsProject } from "./ts-evidence.js";
 import type {
@@ -163,6 +164,7 @@ class SessionImpl implements Session {
   readonly root: string;
   readonly compilerVersion: string = ts.version;
   private readonly tsconfig: string | undefined;
+  private readonly goSession: GoFactsSession;
   private tsProject: TsProject | undefined;
   private tsProjectError: Error | undefined;
   private closed = false;
@@ -170,6 +172,7 @@ class SessionImpl implements Session {
   constructor(options: SessionOptions) {
     this.root = path.resolve(options.root);
     this.tsconfig = options.tsconfig;
+    this.goSession = new GoFactsSession(this.root, options.go);
   }
 
   private getTsProject(): TsProject {
@@ -189,7 +192,7 @@ class SessionImpl implements Session {
       throw this.tsProjectError;
     }
     try {
-      this.tsProject = new TsProject(this.root, tsconfigRel);
+      this.tsProject = new TsProject(this.root, tsconfigRel, ts);
       return this.tsProject;
     } catch (err) {
       this.tsProjectError = err instanceof Error ? err : new Error(String(err));
@@ -228,7 +231,13 @@ class SessionImpl implements Session {
       };
     }
 
-    const run = new RunImpl(rule.name, this.root, rule.exempt ?? [], () => this.getTsProject());
+    const run = new RunImpl(
+      rule.name,
+      this.root,
+      rule.exempt ?? [],
+      () => this.getTsProject(),
+      this.goSession,
+    );
     let outcome: CallbackOutcome = { failed: false };
     try {
       await rule.check(run);

@@ -104,6 +104,29 @@ function validateSides(
       }
     }
   }
+  let expectedProj: "value" | "identity" | undefined;
+  let mixedProj = false;
+  for (const side of sides) {
+    if (side.items.length === 0) continue;
+    for (const item of side.items) {
+      const proj = item.projection ?? "value";
+      if (expectedProj === undefined) {
+        expectedProj = proj;
+      } else if (proj !== expectedProj) {
+        mixedProj = true;
+        break;
+      }
+    }
+    if (mixedProj) break;
+  }
+  if (mixedProj) {
+    sink.recordError(
+      call,
+      undefined,
+      `mixed projections in "${call}": cannot compare value and identity items`,
+    );
+    hasError = true;
+  }
   return hasError ? "error" : "ok";
 }
 

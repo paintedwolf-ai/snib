@@ -142,7 +142,7 @@ func (r *Run) StringConstants(pkg, typeName string, proj Projection) []Item {
 					file, line, col := g.fileLineCol(ident.Pos())
 					items = append(items, Item{
 						pos:  ident.Pos(),
-						site: InputSite{File: file, Line: line, Column: col, Key: key},
+						site: InputSite{File: r.Corpus.corpusRel(file), Line: line, Column: col, Key: key},
 						proj: proj,
 					})
 				}
@@ -500,7 +500,7 @@ func (r *Run) ArrayKeys(pkg, symbol, field string, proj Projection) []Item {
 		file, line, col := g.fileLineCol(fieldExpr.Pos())
 		items = append(items, Item{
 			pos:  fieldExpr.Pos(),
-			site: InputSite{File: file, Line: line, Column: col, Key: key},
+			site: InputSite{File: r.Corpus.corpusRel(file), Line: line, Column: col, Key: key},
 			proj: proj,
 		})
 	}
@@ -542,7 +542,7 @@ func (r *Run) MapKeys(pkg, symbol string, proj Projection) []Item {
 		file, line, col := g.fileLineCol(kv.Key.Pos())
 		items = append(items, Item{
 			pos:  kv.Key.Pos(),
-			site: InputSite{File: file, Line: line, Column: col, Key: key},
+			site: InputSite{File: r.Corpus.corpusRel(file), Line: line, Column: col, Key: key},
 			proj: proj,
 		})
 	}
@@ -596,7 +596,7 @@ func (r *Run) Strings(pkg, symbol string) []Item {
 		file, line, col := g.fileLineCol(elt.Pos())
 		items = append(items, Item{
 			pos:  elt.Pos(),
-			site: InputSite{File: file, Line: line, Column: col, Key: key},
+			site: InputSite{File: r.Corpus.corpusRel(file), Line: line, Column: col, Key: key},
 			proj: Value,
 		})
 	}

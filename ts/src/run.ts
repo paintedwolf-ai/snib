@@ -9,12 +9,15 @@ import {
 } from "./checks.js";
 import { queryDataEvidence } from "./data-evidence.js";
 import { isValidIdentifier, sortFindingIds, sortFindings } from "./findings.js";
+import type { GoFactsSession } from "./go-evidence.js";
 import type { EvidenceResult, TsProject } from "./ts-evidence.js";
 import type {
   DataEvidence,
   Exemption,
   Finding,
   FindingId,
+  GoEvidence,
+  GoQuery,
   Item,
   OutcomeKind,
   ReportSite,
@@ -55,6 +58,7 @@ export class RunImpl implements Run {
   private readonly ruleName: string;
   private readonly corpusRoot: string;
   private readonly getTsProject: () => TsProject;
+  private readonly goSession: GoFactsSession;
   private readonly exemptions = new Map<string, ExemptionState>();
   private readonly builtInCalls = new Set<string>();
   private readonly customCalls = new Set<string>();
@@ -64,16 +68,19 @@ export class RunImpl implements Run {
 
   readonly ts: TsEvidence;
   readonly data: DataEvidence;
+  readonly go: GoEvidence;
 
   constructor(
     ruleName: string,
     corpusRoot: string,
     exemptions: readonly Exemption[],
     getTsProject: () => TsProject,
+    goSession: GoFactsSession,
   ) {
     this.ruleName = ruleName;
     this.corpusRoot = corpusRoot;
     this.getTsProject = getTsProject;
+    this.goSession = goSession;
 
     for (const ex of exemptions) {
       const k = exemptionKey(ex.call, ex.finding, ex.key);
@@ -94,6 +101,59 @@ export class RunImpl implements Run {
       keys: (file, pathSpec) =>
         this.runDataEvidence("data.keys", file, pathSpec, true),
     };
+
+    this.go = {
+      stringConstants: (pkg, type, projection) =>
+        this.runGoEvidence("go.stringConstants", {
+          kind: "string_constants",
+          pkg,
+          type,
+          projection,
+        }),
+      arrayKeys: (pkg, symbol, field, projection) =>
+        this.runGoEvidence("go.arrayKeys", {
+          kind: "array_keys",
+          pkg,
+          symbol,
+          field,
+          projection,
+        }),
+      mapKeys: (pkg, symbol, projection) =>
+        this.runGoEvidence("go.mapKeys", {
+          kind: "map_keys",
+          pkg,
+          symbol,
+          projection,
+        }),
+      strings: (pkg, symbol) =>
+        this.runGoEvidence("go.strings", {
+          kind: "strings",
+          pkg,
+          symbol,
+        }),
+    };
+  }
+
+  private runGoEvidence(label: string, query: GoQuery): PromiseLike<readonly Item[]> {
+    this.assertActive(label);
+    const work = this.goSession.query(query).then((res) => {
+      if (this.settled) {
+        return this.makeScopedFailedEvidence("check callback already settled");
+      }
+      if (!res.ok) {
+        this.recordFinding(
+          res.failure.kind,
+          "",
+          "",
+          "",
+          res.failure.site,
+          res.failure.message,
+        );
+        return this.makeScopedFailedEvidence(res.failure.message);
+      }
+      return res.items;
+    });
+    return this.trackAsync(label, work);
   }
 
   private runDataEvidence(
