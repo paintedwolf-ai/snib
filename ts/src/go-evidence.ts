@@ -872,6 +872,12 @@ export class GoFactsSession {
           },
         };
       }
+      if (entry.ok) {
+        return {
+          ok: true,
+          items: entry.items.map((it) => ({ ...it })),
+        };
+      }
       return entry;
     });
   }

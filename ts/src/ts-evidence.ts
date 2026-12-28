@@ -16,8 +16,23 @@ export type EvidenceResult =
   | { readonly ok: true; readonly items: readonly Item[] }
   | { readonly ok: false; readonly failure: EvidenceFailure };
 
+const LONE_SURROGATE_RE = /[\uD800-\uDBFF](?![\uDC00-\uDFFF])|(?<![\uD800-\uDBFF])[\uDC00-\uDFFF]/;
+
 function fail(kind: OutcomeKind, site: Site, message: string): EvidenceResult {
   return { ok: false, failure: { kind, site, message } };
+}
+
+function okItems(items: readonly Item[]): EvidenceResult {
+  for (const item of items) {
+    if (LONE_SURROGATE_RE.test(item.key)) {
+      return fail(
+        "unresolved",
+        { file: item.file, line: item.line, column: item.column },
+        "extracted string contains an unpaired UTF-16 surrogate",
+      );
+    }
+  }
+  return { ok: true, items };
 }
 
 function fileSite(file: string): Site {
@@ -598,7 +613,7 @@ export class TsProject {
         ...offsetToSite(sourceFile, normFile, lit.getStart(sourceFile), hasUtf8Bom),
         derived: false,
       }));
-      return { ok: true, items };
+      return okItems(items);
     }
 
     const reachableError = this.findReachableTypeError(
@@ -635,10 +650,7 @@ export class TsProject {
 
     const resolvedType = this.checker.getTypeAtLocation(alias);
     if (resolvedType.isStringLiteral()) {
-      return {
-        ok: true,
-        items: [{ key: resolvedType.value, ...aliasSite, derived: true }],
-      };
+      return okItems([{ key: resolvedType.value, ...aliasSite, derived: true }]);
     }
     if (resolvedType.isUnion()) {
       const items: Item[] = [];
@@ -652,7 +664,7 @@ export class TsProject {
         }
         items.push({ key: member.value, ...aliasSite, derived: true });
       }
-      return { ok: true, items };
+      return okItems(items);
     }
 
     return fail(
@@ -1231,7 +1243,7 @@ export class TsProject {
       });
     }
 
-    return { ok: true, items };
+    return okItems(items);
   }
 
   stringArray(file: string, symbol: string): EvidenceResult {
@@ -1285,7 +1297,7 @@ export class TsProject {
       });
     }
 
-    return { ok: true, items };
+    return okItems(items);
   }
 
   objectKeys(file: string, symbol: string): EvidenceResult {
@@ -1345,6 +1357,6 @@ export class TsProject {
       });
     }
 
-    return { ok: true, items };
+    return okItems(items);
   }
 }

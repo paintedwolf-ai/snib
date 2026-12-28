@@ -7,6 +7,7 @@ import (
 	"go/token"
 	"go/types"
 	"strings"
+	"unicode/utf8"
 )
 
 func (r *Run) validateProjection(proj Projection) {
@@ -51,7 +52,12 @@ func (r *Run) extractExprKey(tp *TypedPackage, expr ast.Expr, proj Projection) (
 			r.recordEvidenceUnresolved(expr.Pos(), "expression is not a constant string")
 			return "", false
 		}
-		return constant.StringVal(tv.Value), true
+		val := constant.StringVal(tv.Value)
+		if !utf8.ValidString(val) {
+			r.recordEvidenceUnresolved(expr.Pos(), "constant string contains invalid UTF-8 bytes")
+			return "", false
+		}
+		return val, true
 	case ByIdentity:
 		var obj types.Object
 		switch e := inner.(type) {
@@ -147,6 +153,10 @@ func (r *Run) StringConstants(pkg, typeName string, proj Projection) []Item {
 					switch proj {
 					case Value:
 						key = constant.StringVal(c.Val())
+						if !utf8.ValidString(key) {
+							r.recordEvidenceUnresolved(ident.Pos(), "constant %s contains invalid UTF-8 bytes", ident.Name)
+							return nil
+						}
 					case ByIdentity:
 						dir, ok := pkgDirFor(r.Types(), c.Pkg().Path())
 						if !ok {

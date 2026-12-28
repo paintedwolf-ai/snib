@@ -535,4 +535,49 @@ func TestTSFactsImmutableBatchAndSingleProcess(t *testing.T) {
 			t.Fatalf("got %d items, want %d", gotCount, count)
 		}
 	})
+
+	t.Run("paired TS surrogate control: lone surrogate is unresolved while valid surrogate pair succeeds", func(t *testing.T) {
+		dir := setupSimpleTSRepo(t, true)
+		src := "export const BAD = [\"\\uD800\"] as const;\nexport const GOOD = [\"\\uD83D\\uDE00\"] as const;\n"
+		if err := os.WriteFile(filepath.Join(dir, "surrogates.ts"), []byte(src), 0o644); err != nil {
+			t.Fatal(err)
+		}
+		corpus := snib.Load(dir, snib.Layout{})
+		defer corpus.Close()
+
+		proj := tsfacts.Project{
+			Queries: []tsfacts.Query{
+				tsfacts.StringArrayQuery("surrogates.ts", "BAD"),
+				tsfacts.StringArrayQuery("surrogates.ts", "GOOD"),
+			},
+		}
+
+		badRes := snib.Evaluate(corpus, snib.Invariant{
+			Name:    "ts-lone-surrogate-source",
+			Claim:   "Lone UTF-16 surrogate in TS literal is unresolved.",
+			Anchors: []snib.Anchor{snib.File("surrogates.ts")},
+			Check: func(r *snib.Run) {
+				r.Unique("u", snib.Side{Name: "bad", Items: tsfacts.StringArray(r, proj, "surrogates.ts", "BAD")})
+			},
+		})
+		if badRes.Err != nil || len(badRes.Unresolved) != 1 || badRes.Unresolved[0].File != "surrogates.ts" || badRes.Unresolved[0].Line != 1 {
+			t.Fatalf("expected 1 unresolved at surrogates.ts:1 and nil Err, got err=%v unresolved=%+v", badRes.Err, badRes.Unresolved)
+		}
+
+		goodRes := snib.Evaluate(corpus, snib.Invariant{
+			Name:    "ts-valid-surrogate-pair",
+			Claim:   "Valid surrogate pair succeeds.",
+			Anchors: []snib.Anchor{snib.File("surrogates.ts")},
+			Check: func(r *snib.Run) {
+				items := tsfacts.StringArray(r, proj, "surrogates.ts", "GOOD")
+				r.ExactCoverage("g",
+					snib.Side{Name: "got", Items: items},
+					snib.Side{Name: "want", Items: []snib.Item{snib.InputItem(snib.InputSite{File: "surrogates.ts", Line: 2, Column: 22, Key: "\U0001F600"})}},
+				)
+			},
+		})
+		if goodRes.Failed() {
+			t.Fatalf("expected valid surrogate pair to pass, got: %s", goodRes)
+		}
+	})
 }

@@ -461,4 +461,110 @@ describe("r.go cross-language integration (requires Go toolchain)", () => {
       repo.cleanup();
     }
   });
+
+  it("protects cached Go evidence from caller array and item mutation across rules", async () => {
+    const repo = makeGoRepo("v0.4.0");
+    const snib = await open({ root: repo.dir, go: { module: "." } });
+    try {
+      await snib.assert(invariant({
+        name: "mutator-rule",
+        claim: "Rule A mutates its returned items copy.",
+        anchors: ["pkg/vocab.go"],
+        async check(r) {
+          const items = (await r.go.stringConstants("pkg", "Trigger", "value")) as unknown as Array<{ key: string }>;
+          Object.assign(items[0]!, { key: "corrupted" });
+          items.push({ key: "injected" });
+        },
+      }));
+
+      await snib.assert(invariant({
+        name: "observer-rule",
+        claim: "Rule B sees unmodified cached Go evidence.",
+        anchors: ["pkg/vocab.go"],
+        async check(r) {
+          const items = await r.go.stringConstants("pkg", "Trigger", "value");
+          r.exactCoverage(
+            "orig",
+            { name: "got", items },
+            {
+              name: "want",
+              items: [
+                { key: "message", file: "pkg/vocab.go", line: 1, column: 1 },
+                { key: "done", file: "pkg/vocab.go", line: 1, column: 1 },
+              ],
+            },
+          );
+        },
+      }));
+    } finally {
+      await snib.close();
+      repo.cleanup();
+    }
+  });
+
+  it("rejects invalid UTF-8 Go string constants as unresolved while accepting valid UTF-8", async () => {
+    const snibRoot = findSnibRoot();
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), "snib-go-utf8-"));
+    try {
+      fs.mkdirSync(path.join(dir, "pkg"), { recursive: true });
+      fs.writeFileSync(path.join(dir, "go.mod"), makeGoMod("v0.4.0", snibRoot), "utf8");
+      fs.writeFileSync(path.join(dir, "go.sum"), GO_SUM, "utf8");
+      fs.writeFileSync(
+        path.join(dir, "pkg", "v.go"),
+        `package pkg
+
+type Bad string
+const BadVal Bad = "\\xff"
+
+type Good string
+const GoodVal Good = "café"
+`,
+        "utf8",
+      );
+
+      const snib = await open({
+        root: dir,
+        go: {
+          module: ".",
+          queries: [
+            { kind: "string_constants", pkg: "pkg", type: "Bad", projection: "value" },
+            { kind: "string_constants", pkg: "pkg", type: "Good", projection: "value" },
+          ],
+        },
+      });
+      try {
+        const badRes = await snib.evaluate(invariant({
+          name: "bad-utf8",
+          claim: "Invalid UTF-8 constant is unresolved.",
+          anchors: ["pkg/v.go"],
+          async check(r) {
+            r.unique("u", { name: "bad", items: await r.go.stringConstants("pkg", "Bad", "value") });
+          },
+        }));
+        assert.equal(badRes.passed, false);
+        assert.equal(badRes.findings.length, 1);
+        assert.equal(badRes.findings[0]!.kind, "unresolved");
+        assert.equal(badRes.findings[0]!.file, "pkg/v.go");
+        assert.equal(badRes.findings[0]!.line, 4);
+
+        await snib.assert(invariant({
+          name: "good-utf8",
+          claim: "Valid UTF-8 constant passes.",
+          anchors: ["pkg/v.go"],
+          async check(r) {
+            const items = await r.go.stringConstants("pkg", "Good", "value");
+            r.exactCoverage(
+              "g",
+              { name: "got", items },
+              { name: "want", items: [{ key: "café", file: "pkg/v.go", line: 7, column: 7 }] },
+            );
+          },
+        }));
+      } finally {
+        await snib.close();
+      }
+    } finally {
+      fs.rmSync(dir, { recursive: true, force: true });
+    }
+  });
 });

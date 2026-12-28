@@ -50,8 +50,21 @@ function normalizeCorpusRel(rel) {
 
 // src/ts-evidence.ts
 var ts;
+var LONE_SURROGATE_RE = /[\uD800-\uDBFF](?![\uDC00-\uDFFF])|(?<![\uD800-\uDBFF])[\uDC00-\uDFFF]/;
 function fail(kind, site, message) {
   return { ok: false, failure: { kind, site, message } };
+}
+function okItems(items) {
+  for (const item of items) {
+    if (LONE_SURROGATE_RE.test(item.key)) {
+      return fail(
+        "unresolved",
+        { file: item.file, line: item.line, column: item.column },
+        "extracted string contains an unpaired UTF-16 surrogate"
+      );
+    }
+  }
+  return { ok: true, items };
 }
 function fileSite(file) {
   return { file, line: 0, column: 0 };
@@ -518,7 +531,7 @@ var TsProject = class {
         ...offsetToSite(sourceFile, normFile, lit.getStart(sourceFile), hasUtf8Bom),
         derived: false
       }));
-      return { ok: true, items };
+      return okItems(items);
     }
     const reachableError = this.findReachableTypeError(
       alias.type,
@@ -546,10 +559,7 @@ var TsProject = class {
     }
     const resolvedType = this.checker.getTypeAtLocation(alias);
     if (resolvedType.isStringLiteral()) {
-      return {
-        ok: true,
-        items: [{ key: resolvedType.value, ...aliasSite, derived: true }]
-      };
+      return okItems([{ key: resolvedType.value, ...aliasSite, derived: true }]);
     }
     if (resolvedType.isUnion()) {
       const items = [];
@@ -563,7 +573,7 @@ var TsProject = class {
         }
         items.push({ key: member.value, ...aliasSite, derived: true });
       }
-      return { ok: true, items };
+      return okItems(items);
     }
     return fail(
       "unresolved",
@@ -1070,7 +1080,7 @@ var TsProject = class {
         ...matchedSite
       });
     }
-    return { ok: true, items };
+    return okItems(items);
   }
   stringArray(file, symbol) {
     const loaded = this.loadSourceFile(file);
@@ -1118,7 +1128,7 @@ var TsProject = class {
         ...elSite
       });
     }
-    return { ok: true, items };
+    return okItems(items);
   }
   objectKeys(file, symbol) {
     const loaded = this.loadSourceFile(file);
@@ -1173,7 +1183,7 @@ var TsProject = class {
         ...offsetToSite(sourceFile, normFile, prop.name.getStart(sourceFile), hasUtf8Bom)
       });
     }
-    return { ok: true, items };
+    return okItems(items);
   }
 };
 
@@ -1196,9 +1206,9 @@ async function readStdin() {
   }
   return Buffer.concat(chunks).toString("utf8");
 }
-var LONE_SURROGATE_RE = /[\uD800-\uDBFF](?![\uDC00-\uDFFF])|(?<![\uD800-\uDBFF])[\uDC00-\uDFFF]/;
+var LONE_SURROGATE_RE2 = /[\uD800-\uDBFF](?![\uDC00-\uDFFF])|(?<![\uD800-\uDBFF])[\uDC00-\uDFFF]/;
 function hasLoneSurrogate(s) {
-  return LONE_SURROGATE_RE.test(s);
+  return LONE_SURROGATE_RE2.test(s);
 }
 function loadProjectTypeScript(root, projectDir) {
   const absRoot = path3.resolve(root);
