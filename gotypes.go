@@ -100,28 +100,24 @@ func (p *Program) Context() BuildContext {
 	return p.ctx
 }
 
-// ErrPackageAbsent reports that a requested package does not exist or has no
-// matching Go files in a build context.
+// ErrPackageAbsent reports that a requested package exists on disk but has no
+// active Go files in a build context (only ignored files, no invalid files).
 var ErrPackageAbsent = errors.New("package absent in build context")
 
-func isAbsentPackageError(pkg listedPackage) bool {
-	if pkg.Error == nil {
-		return false
-	}
-	if isBuildConstraintOnlyError(pkg) {
-		return true
-	}
-	msg := pkg.Error.Err
-	return strings.Contains(msg, "no required module provides package") ||
-		strings.Contains(msg, "is not in std") ||
-		strings.Contains(msg, "cannot find package") ||
-		strings.Contains(msg, "no Go files in")
+func isBuildExcludedPackage(pkg listedPackage) bool {
+	return pkg.Error != nil &&
+		pkg.Dir != "" &&
+		len(pkg.GoFiles) == 0 &&
+		len(pkg.CgoFiles) == 0 &&
+		len(pkg.InvalidGoFiles) == 0 &&
+		len(pkg.IgnoredGoFiles) > 0
 }
 
 // ImportPackage loads and caches a package's types in this program's build
 // context, using export data on demand for packages outside the main module.
-// It returns an error wrapping ErrPackageAbsent when the package is genuinely
-// absent in this build context; other errors indicate load or build failures.
+// It returns an error wrapping ErrPackageAbsent when go list reports only
+// ignored Go files in the package directory; all other errors indicate load
+// or build failures.
 func (p *Program) ImportPackage(pkgPath string) (*types.Package, error) {
 	if tp, ok := p.Packages[pkgPath]; ok {
 		return tp.Types, nil
@@ -151,11 +147,11 @@ func (p *Program) ImportPackage(pkgPath string) (*types.Package, error) {
 			}
 		}
 		if targetPkg == nil {
-			return nil, fmt.Errorf("package %s: %w", pkgPath, ErrPackageAbsent)
+			return nil, fmt.Errorf("package %s not found in go list output", pkgPath)
 		}
 		if targetPkg.Error != nil {
-			if isAbsentPackageError(*targetPkg) {
-				return nil, fmt.Errorf("package %s: %s: %w", pkgPath, targetPkg.Error.Err, ErrPackageAbsent)
+			if isBuildExcludedPackage(*targetPkg) {
+				return nil, fmt.Errorf("package %s: %w", pkgPath, ErrPackageAbsent)
 			}
 			return nil, fmt.Errorf("package %s: %s", pkgPath, targetPkg.Error.Err)
 		}
@@ -170,17 +166,17 @@ func (p *Program) ImportPackage(pkgPath string) (*types.Package, error) {
 // ResolveImportPattern resolves a Go import path or subtree pattern (e.g.
 // "net/http" or "golang.org/x/...") in this program's build context and returns
 // the matching import paths that resolved without error. Real package load
-// errors (other than absence/build-constraint exclusion) are returned as errors.
+// errors (anything other than a build-excluded package) are returned as errors.
 func (p *Program) ResolveImportPattern(pattern string) ([]string, error) {
 	args := append(append([]string(nil), p.listFlags...), pattern)
-	listed, err := goListRaw(p.corpus.ModuleDir, p.env, "ImportPath,GoFiles,CgoFiles,IgnoredGoFiles,Error", args...)
+	listed, err := goListRaw(p.corpus.ModuleDir, p.env, "ImportPath,Dir,GoFiles,CgoFiles,InvalidGoFiles,IgnoredGoFiles,Error", args...)
 	if err != nil {
 		return nil, err
 	}
 	var out []string
 	for _, pkg := range listed {
 		if pkg.Error != nil {
-			if isAbsentPackageError(pkg) {
+			if isBuildExcludedPackage(pkg) {
 				continue
 			}
 			return nil, fmt.Errorf("package %s: %s", pkg.ImportPath, pkg.Error.Err)
@@ -242,6 +238,7 @@ type listedPackage struct {
 	Dir            string
 	GoFiles        []string
 	CgoFiles       []string
+	InvalidGoFiles []string
 	TestGoFiles    []string
 	XTestGoFiles   []string
 	IgnoredGoFiles []string
@@ -278,8 +275,8 @@ func goListRaw(moduleDir string, env []string, fields string, args ...string) ([
 	return pkgs, nil
 }
 
-const listMetaFields = "ImportPath,Name,Dir,GoFiles,CgoFiles,TestGoFiles,XTestGoFiles,IgnoredGoFiles,Imports,Module,Error"
-const fullListFields = "ImportPath,Name,Dir,GoFiles,CgoFiles,TestGoFiles,XTestGoFiles,IgnoredGoFiles,Imports,ImportMap,Export,Module,ForTest,Error"
+const listMetaFields = "ImportPath,Name,Dir,GoFiles,CgoFiles,InvalidGoFiles,TestGoFiles,XTestGoFiles,IgnoredGoFiles,Imports,Module,Error"
+const fullListFields = "ImportPath,Name,Dir,GoFiles,CgoFiles,InvalidGoFiles,TestGoFiles,XTestGoFiles,IgnoredGoFiles,Imports,ImportMap,Export,Module,ForTest,Error"
 
 // FixtureImportError identifies an external package a fixture could not load.
 type FixtureImportError struct {
@@ -343,11 +340,7 @@ func listPatterns(moduleDir string, roots []string) []string {
 }
 
 func isBuildConstraintOnlyError(pkg listedPackage) bool {
-	if pkg.Error == nil {
-		return false
-	}
-	return len(pkg.GoFiles) == 0 && len(pkg.CgoFiles) == 0 &&
-		(len(pkg.IgnoredGoFiles) > 0 || strings.Contains(pkg.Error.Err, "build constraints exclude all Go files"))
+	return isBuildExcludedPackage(pkg)
 }
 
 func isExcludedByTypeCheck(dir string, layout Layout) bool {

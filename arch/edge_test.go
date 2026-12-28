@@ -547,7 +547,7 @@ func DarwinOther() {}
 		}
 	})
 
-	t.Run("broken external dependency export in one context fails UnknownTarget in both orders", func(t *testing.T) {
+	t.Run("broken external dependency export quoting absent-looking text fails UnknownTarget in both orders", func(t *testing.T) {
 		files := map[string]string{
 			"internal/app/app.go": "package app\n\nfunc Run() {}\n",
 			"local/extdep/go.mod": "module example.com/extdep\n\ngo 1.23.0\n",
@@ -562,7 +562,7 @@ func Call() {}
 package extdep
 
 func Call() {
-	var broken int = "not an int"
+	var broken int = "cannot find package: build constraints exclude all Go files"
 	_ = broken
 }
 `,
@@ -581,7 +581,7 @@ func Call() {
 
 				rule := snib.Invariant{
 					Name:    "broken-ext-in-one-ctx",
-					Claim:   "Broken external package export in any context must fail UnknownTarget.",
+					Claim:   "Broken external package export in any context must fail UnknownTarget even if diagnostic text mentions absence.",
 					Anchors: []snib.Anchor{snib.Package("internal/app")},
 					Check: func(r *snib.Run) {
 						arch.ForbidReferences(r, "ref",
@@ -590,6 +590,39 @@ func Call() {
 					},
 				}
 				snibtest.Expect(t, snib.Evaluate(c, rule), snibtest.UnknownTarget, 1)
+			})
+		}
+	})
+
+	t.Run("platform-excluded external package passes in both orders", func(t *testing.T) {
+		files := map[string]string{
+			"internal/app/app.go":    "package app\n\nfunc Run() {}\n",
+			"local/platdep/go.mod":   "module example.com/platdep\n\ngo 1.23.0\n",
+			"local/platdep/linux.go": "//go:build linux\n\npackage platdep\n\nfunc OnlyLinux() {}\n",
+		}
+		mod := modHeader("require example.com/platdep v1.0.0\nreplace example.com/platdep => ./local/platdep\n")
+		for _, ord := range ctxOrders {
+			t.Run(ord.name, func(t *testing.T) {
+				layout := snib.Layout{
+					GoRoots:          []string{"internal"},
+					SourceRoots:      []string{"internal"},
+					ExcludeTypeCheck: []string{"test", "local"},
+					Contexts:         ord.ctxs,
+				}
+				c := snibtest.Fixture(t, layout, mod, files)
+				defer c.Close()
+
+				rule := snib.Invariant{
+					Name:    "plat-excluded-ext-ok",
+					Claim:   "Platform-excluded external package is genuinely absent in the other context.",
+					Anchors: []snib.Anchor{snib.Package("internal/app")},
+					Check: func(r *snib.Run) {
+						arch.ForbidReferences(r, "ref",
+							arch.Packages("internal/app"),
+							snib.Identity{Pkg: "example.com/platdep", Name: "OnlyLinux"})
+					},
+				}
+				snibtest.Expect(t, snib.Evaluate(c, rule), snibtest.Passes, 0)
 			})
 		}
 	})
