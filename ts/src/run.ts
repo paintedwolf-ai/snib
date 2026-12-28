@@ -1,7 +1,7 @@
 import type ts from "typescript";
 import {
   type CheckSink,
-  makeFailedEvidenceList,
+  type EvidenceListStatus,
   runEquivalentSets,
   runExactCoverage,
   runSubset,
@@ -33,6 +33,17 @@ interface AsyncOpState {
   observed: boolean;
   inFlight: boolean;
 }
+
+interface FailedEvidenceMeta {
+  readonly owner: RunImpl;
+  readonly message: string;
+}
+
+const failedEvidenceByList = new WeakMap<readonly Item[], FailedEvidenceMeta>();
+
+export type CallbackOutcome =
+  | { readonly failed: false }
+  | { readonly failed: true; readonly error: unknown };
 
 function exemptionKey(call: string, finding: string, key: string): string {
   return `${call}\0${finding}\0${key}`;
@@ -80,6 +91,12 @@ export class RunImpl implements Run {
     }
   }
 
+  private makeScopedFailedEvidence(message: string): readonly Item[] {
+    const list: Item[] = [];
+    failedEvidenceByList.set(list, { owner: this, message });
+    return list;
+  }
+
   private runTsEvidence(fn: (project: TsProject) => EvidenceResult): readonly Item[] {
     this.assertActive("ts evidence");
     let project: TsProject;
@@ -88,7 +105,7 @@ export class RunImpl implements Run {
     } catch (err) {
       const msg = err instanceof Error ? err.message : String(err);
       this.recordFinding("error", "", "", "", undefined, msg);
-      return makeFailedEvidenceList();
+      return this.makeScopedFailedEvidence(msg);
     }
     const res = fn(project);
     if (!res.ok) {
@@ -100,7 +117,7 @@ export class RunImpl implements Run {
         res.failure.site,
         res.failure.message,
       );
-      return makeFailedEvidenceList();
+      return this.makeScopedFailedEvidence(res.failure.message);
     }
     return res.items;
   }
@@ -192,6 +209,21 @@ export class RunImpl implements Run {
       }
       this.builtInCalls.add(call);
       return true;
+    },
+
+    checkEvidenceList: (call: string, items: readonly Item[]): EvidenceListStatus => {
+      const meta = failedEvidenceByList.get(items);
+      if (!meta) return "ok";
+      if (meta.owner === this) return "skip_same_run";
+      this.recordFinding(
+        "error",
+        call,
+        "",
+        "",
+        undefined,
+        `reused failed evidence from another rule evaluation: ${meta.message}`,
+      );
+      return "foreign_failure";
     },
 
     recordError: (call: string, site: Site | undefined, message: string): void => {
@@ -443,17 +475,17 @@ export class RunImpl implements Run {
     this.findings.push(entry);
   }
 
-  settle(callbackError?: unknown): {
+  settle(outcome: CallbackOutcome): {
     readonly findings: readonly Finding[];
     readonly consumedExemptions: readonly FindingId[];
   } {
     this.settled = true;
 
-    if (callbackError !== undefined) {
+    if (outcome.failed) {
       const msg =
-        callbackError instanceof Error
-          ? callbackError.message
-          : String(callbackError);
+        outcome.error instanceof Error
+          ? outcome.error.message
+          : String(outcome.error);
       this.recordFinding("error", "", "", "", undefined, `check callback failed: ${msg}`);
     }
 
@@ -487,7 +519,7 @@ export class RunImpl implements Run {
           finding: state.exemption.finding,
           key: state.exemption.key,
         });
-      } else if (callbackError === undefined) {
+      } else if (!outcome.failed) {
         this.recordFinding(
           "stale_exemption",
           state.exemption.call,

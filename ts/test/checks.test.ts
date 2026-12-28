@@ -537,6 +537,140 @@ describe("collection checks, exemptions, call IDs, blankness, and sorting", () =
     });
   });
 
+  it("rejects blank or duplicate side labels and invalid item sites", async () => {
+    await withTempFixture({ "a.ts": `export const X = 1;\n` }, async (dir) => {
+      const snib = await open({ root: dir });
+      try {
+        // Blank side labels (empty, ASCII space, Unicode U+0085).
+        for (const badLabel of ["", "   ", "\u0085"]) {
+          const rule = invariant({
+            name: "blank-label",
+            claim: "Side labels must be nonblank.",
+            anchors: ["a.ts"],
+            check(r) {
+              r.unique("u", { name: badLabel, items: [item("k")] });
+            },
+          });
+          const res = await snib.evaluate(rule);
+          assert.equal(res.passed, false);
+          assert.equal(res.findings[0]!.kind, "error");
+        }
+
+        // Duplicate side labels (exact and differing only by Unicode whitespace).
+        for (const [leftLabel, rightLabel] of [
+          ["tabs", "tabs"],
+          ["tabs", "\u0085tabs "],
+        ] as const) {
+          const rule = invariant({
+            name: "dup-label",
+            claim: "Two-side checks require distinct labels.",
+            anchors: ["a.ts"],
+            check(r) {
+              r.exactCoverage(
+                "c",
+                { name: leftLabel, items: [item("k")] },
+                { name: rightLabel, items: [item("k")] },
+              );
+            },
+          });
+          const res = await snib.evaluate(rule);
+          assert.equal(res.passed, false);
+          assert.equal(res.findings[0]!.kind, "error");
+        }
+
+        // Invalid item sites: absolute path, traversal, backslash, dot, empty, bad line/column.
+        const badItems: readonly Item[] = [
+          item("k", "/etc/passwd", 1, 1),
+          item("k", "../a.ts", 1, 1),
+          item("k", "a\\b.ts", 1, 1),
+          item("k", ".", 1, 1),
+          item("k", "", 1, 1),
+          item("k", "a.ts", -1, 1),
+          item("k", "a.ts", 1.5, 1),
+          item("k", "a.ts", Number.NaN, 1),
+          item("k", "a.ts", 1, -1),
+          item("k", "a.ts", 1, Number.POSITIVE_INFINITY),
+        ];
+        for (const bad of badItems) {
+          const rule = invariant({
+            name: "bad-site",
+            claim: "Item sites must be valid.",
+            anchors: ["a.ts"],
+            check(r) {
+              r.unique("u", { name: "members", items: [bad] });
+            },
+          });
+          const res = await snib.evaluate(rule);
+          assert.equal(res.passed, false, `expected error for invalid item site ${JSON.stringify(bad)}`);
+          assert.equal(res.findings[0]!.kind, "error");
+        }
+      } finally {
+        await snib.close();
+      }
+    });
+  });
+
+  it("scopes failed evidence to its originating Run and fails closed on cross-rule reuse", async () => {
+    await withTempFixture(
+      {
+        "bad.ts": `export let ARR = ["a"] as const;\n`,
+      },
+      async (dir) => {
+        const snib = await open({ root: dir });
+        try {
+          let leakedItems: readonly Item[] = [];
+
+          // Same-rule usage: reports unresolved once and skips spurious empty-side error.
+          const rule1 = invariant({
+            name: "origin-rule",
+            claim: "Fails with unresolved.",
+            anchors: ["bad.ts"],
+            check(r) {
+              leakedItems = r.ts.stringArray("bad.ts", "ARR");
+              r.unique("u", { name: "arr", items: leakedItems });
+            },
+          });
+          const r1 = await snib.evaluate(rule1);
+          assert.equal(r1.passed, false);
+          assert.equal(r1.findings.length, 1);
+          assert.equal(r1.findings[0]!.kind, "unresolved");
+
+          // Cross-rule reuse without allowEmptyReason -> fails closed with error.
+          const rule2 = invariant({
+            name: "reuse-rule-no-reason",
+            claim: "Reusing failed evidence across rules fails closed.",
+            anchors: ["bad.ts"],
+            check(r) {
+              r.unique("u", { name: "leaked", items: leakedItems });
+            },
+          });
+          const r2 = await snib.evaluate(rule2);
+          assert.equal(r2.passed, false);
+          assert.equal(r2.findings[0]!.kind, "error");
+
+          // Cross-rule reuse WITH allowEmptyReason -> STILL fails closed with error!
+          const rule3 = invariant({
+            name: "reuse-rule-with-reason",
+            claim: "allowEmptyReason cannot mask failed evidence from another rule.",
+            anchors: ["bad.ts"],
+            check(r) {
+              r.unique("u", {
+                name: "leaked",
+                items: leakedItems,
+                allowEmptyReason: "empty is allowed",
+              });
+            },
+          });
+          const r3 = await snib.evaluate(rule3);
+          assert.equal(r3.passed, false);
+          assert.equal(r3.findings[0]!.kind, "error");
+        } finally {
+          await snib.close();
+        }
+      },
+    );
+  });
+
   it("session.assert throws SnibAssertionError on failure", async () => {
     await withTempFixture({ "a.ts": `export const X = 1;\n` }, async (dir) => {
       const snib = await open({ root: dir });

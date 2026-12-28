@@ -54,6 +54,53 @@ describe("async fail-closed and fixtures API", () => {
     });
   });
 
+  it("records error when callback throws undefined or rejects with undefined, and passes on ordinary resolution", async () => {
+    await withTempFixture({ "a.ts": `export const X = 1;\n` }, async (dir) => {
+      const snib = await open({ root: dir });
+      try {
+        const throwUndef = invariant({
+          name: "throw-undefined",
+          claim: "Throwing undefined fails with error.",
+          anchors: ["a.ts"],
+          check() {
+            throw undefined;
+          },
+        });
+        const r1 = await snib.evaluate(throwUndef);
+        assert.equal(r1.passed, false);
+        assert.equal(r1.findings.length, 1);
+        assert.equal(r1.findings[0]!.kind, "error");
+
+        const rejectUndef = invariant({
+          name: "reject-undefined",
+          claim: "Promise.reject() without argument fails with error.",
+          anchors: ["a.ts"],
+          check() {
+            return Promise.reject();
+          },
+        });
+        const r2 = await snib.evaluate(rejectUndef);
+        assert.equal(r2.passed, false);
+        assert.equal(r2.findings.length, 1);
+        assert.equal(r2.findings[0]!.kind, "error");
+
+        const ordinaryResolve = invariant({
+          name: "ordinary-resolve",
+          claim: "Ordinary async resolution passes.",
+          anchors: ["a.ts"],
+          async check() {
+            await Promise.resolve();
+          },
+        });
+        const r3 = await snib.evaluate(ordinaryResolve);
+        assert.equal(r3.passed, true);
+        assert.equal(r3.findings.length, 0);
+      } finally {
+        await snib.close();
+      }
+    });
+  });
+
   it("throws on post-settle check/report calls without mutating published Result", async () => {
     await withTempFixture({ "a.ts": `export const A = ["x"] as const;\n` }, async (dir) => {
       const snib = await open({ root: dir });

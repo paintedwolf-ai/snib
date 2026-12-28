@@ -2,7 +2,7 @@ import fs from "node:fs";
 import path from "node:path";
 import ts from "typescript";
 import { isValidIdentifier, SnibAssertionError, sortFindings } from "./findings.js";
-import { RunImpl } from "./run.js";
+import { type CallbackOutcome, RunImpl } from "./run.js";
 import { TsProject } from "./ts-evidence.js";
 import type {
   Exemption,
@@ -229,16 +229,14 @@ class SessionImpl implements Session {
     }
 
     const run = new RunImpl(rule.name, rule.exempt ?? [], () => this.getTsProject());
-    let callbackError: unknown;
-    let hasCallbackError = false;
+    let outcome: CallbackOutcome = { failed: false };
     try {
       await rule.check(run);
     } catch (err) {
-      callbackError = err;
-      hasCallbackError = true;
+      outcome = { failed: true, error: err };
     }
 
-    const settled = hasCallbackError ? run.settle(callbackError) : run.settle();
+    const settled = run.settle(outcome);
     return {
       rule: rule.name,
       claim: rule.claim,
