@@ -29,6 +29,7 @@ type importSpec struct {
 
 type funcSpan struct {
 	name    string
+	site    string
 	hasBody bool
 	start   int
 	end     int
@@ -409,6 +410,7 @@ func (g *GoCorpus) indexFile(abs string) (*GoFile, []indexedDecl, error) {
 		if fn, ok := decl.(*ast.FuncDecl); ok {
 			f.funcs = append(f.funcs, funcSpan{
 				name:    fn.Name.Name,
+				site:    funcSiteName(fn),
 				hasBody: fn.Body != nil,
 				start:   tf.Offset(fn.Pos()),
 				end:     tf.Offset(fn.End()),
@@ -615,17 +617,22 @@ func (g *GoCorpus) Position(pos token.Pos) string {
 }
 
 func (g *GoCorpus) fileLine(pos token.Pos) (string, int) {
+	file, line, _ := g.fileLineCol(pos)
+	return file, line
+}
+
+func (g *GoCorpus) fileLineCol(pos token.Pos) (string, int, int) {
 	if !pos.IsValid() {
-		return "", 0
+		return "", 0, 0
 	}
 	p := g.Fset.Position(pos)
 	if p.Filename == "" {
-		return "", p.Line
+		return "", p.Line, p.Column
 	}
 	if rel, err := filepath.Rel(g.ModuleDir, p.Filename); err == nil {
 		p.Filename = filepath.ToSlash(rel)
 	}
-	return p.Filename, p.Line
+	return p.Filename, p.Line, p.Column
 }
 
 // File returns the file at a module-relative path, if indexed.

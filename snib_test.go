@@ -22,7 +22,7 @@ var probeRule = snib.Invariant{
 	Name:    "no-exit-outside-door",
 	Claim:   "Only the exit boundary may end the process so callers can finish cleanup.",
 	Anchors: []snib.Anchor{snib.Func("internal/door", "Exit")},
-	Exempt:  []snib.Exemption{{Key: "internal/app/main.go:main", Reason: "process entry point"}},
+	Exempt:  []snib.Exemption{{Call: "no_exit", Finding: "exit", Key: "internal/app/main.go:main", Reason: "process entry point"}},
 	Check: func(r *snib.Run) {
 		for _, f := range r.GoFiles(snib.Production, "internal") {
 			snib.CallExprs(f.Syntax(), func(call *ast.CallExpr) {
@@ -32,7 +32,7 @@ var probeRule = snib.Invariant{
 				}
 				id := result.Object
 				if id.Is("os", "Exit") && !snib.Under(f, "internal/door") {
-					r.ReportAt(call.Pos(), f.Site(call.Pos()), "os.Exit outside internal/door")
+					r.ReportAt(call.Pos(), snib.ID{Call: "no_exit", Finding: "exit", Key: f.Site(call.Pos())}, "os.Exit outside internal/door")
 				}
 			})
 		}
@@ -101,7 +101,7 @@ func TestClaimPreservesFindings(t *testing.T) {
 		rule.Claim = claim
 		res := snib.Evaluate(c, rule)
 		snibtest.Expect(t, res, snibtest.Violates, 1)
-		snibtest.ExpectSite(t, res.Violations, path, 3, path+":clean")
+		snibtest.ExpectSite(t, res.Violations, path, 3, 15, snib.ID{Call: "no_exit", Finding: "exit", Key: path + ":clean"})
 		if res.Claim != claim {
 			t.Fatalf("claim = %q, want %q", res.Claim, claim)
 		}
@@ -120,8 +120,11 @@ func TestEvaluateRefusesMalformedRules(t *testing.T) {
 		"missing claim":       {Name: "x", Anchors: anchor, Check: check},
 		"no check":            {Claim: "Each selected input must be readable so missing evidence fails the rule.", Name: "x", Anchors: anchor},
 		"no anchor":           {Claim: "Each selected input must be readable so missing evidence fails the rule.", Name: "x", Check: check},
-		"unreasoned exempt":   {Claim: "Each selected input must be readable so missing evidence fails the rule.", Name: "x", Anchors: anchor, Check: check, Exempt: []snib.Exemption{{Key: "k"}}},
-		"duplicate exemption": {Claim: "Each selected input must be readable so missing evidence fails the rule.", Name: "x", Anchors: anchor, Check: check, Exempt: []snib.Exemption{{Key: "k", Reason: "a"}, {Key: "k", Reason: "b"}}},
+		"unreasoned exempt":   {Claim: "Each selected input must be readable so missing evidence fails the rule.", Name: "x", Anchors: anchor, Check: check, Exempt: []snib.Exemption{{Call: "c", Finding: "f", Key: "k"}}},
+		"duplicate exemption": {Claim: "Each selected input must be readable so missing evidence fails the rule.", Name: "x", Anchors: anchor, Check: check, Exempt: []snib.Exemption{{Call: "c", Finding: "f", Key: "k", Reason: "a"}, {Call: "c", Finding: "f", Key: "k", Reason: "b"}}},
+		"invalid exempt call": {Claim: "Each selected input must be readable so missing evidence fails the rule.", Name: "x", Anchors: anchor, Check: check, Exempt: []snib.Exemption{{Call: "Bad", Finding: "f", Key: "k", Reason: "a"}}},
+		"invalid exempt name": {Claim: "Each selected input must be readable so missing evidence fails the rule.", Name: "x", Anchors: anchor, Check: check, Exempt: []snib.Exemption{{Call: "c", Finding: "Bad", Key: "k", Reason: "a"}}},
+		"missing exempt key":  {Claim: "Each selected input must be readable so missing evidence fails the rule.", Name: "x", Anchors: anchor, Check: check, Exempt: []snib.Exemption{{Call: "c", Finding: "f", Reason: "a"}}},
 	} {
 		r := r
 		t.Run(name, func(t *testing.T) {
@@ -250,12 +253,25 @@ func TestFindingsReportAndReportAt(t *testing.T) {
 			Claim:   "Each selected input must be readable so missing evidence fails the rule.",
 			Anchors: []snib.Anchor{snib.Package("internal/app")},
 			Check: func(r *snib.Run) {
-				r.Report("plain violation")
+				r.Report(snib.ID{Call: "summary", Finding: "plain"}, "plain violation")
 			},
 		}
 		res := snib.Evaluate(corpus, rule)
 		snibtest.Expect(t, res, snibtest.Violates, 1)
-		snibtest.ExpectSites(t, res.Violations, []snib.Finding{{File: "", Line: 0, Key: ""}})
+		snibtest.ExpectSites(t, res.Violations, []snib.Finding{{Call: "summary", Name: "plain", File: "", Line: 0, Column: 0, Key: ""}})
+	})
+
+	t.Run("Report rejects non-empty key", func(t *testing.T) {
+		t.Parallel()
+		rule := snib.Invariant{
+			Name:    "report-with-key",
+			Claim:   "Each selected input must be readable so missing evidence fails the rule.",
+			Anchors: []snib.Anchor{snib.Package("internal/app")},
+			Check: func(r *snib.Run) {
+				r.Report(snib.ID{Call: "summary", Finding: "plain", Key: "k"}, "plain violation")
+			},
+		}
+		snibtest.Expect(t, snib.Evaluate(corpus, rule), snibtest.Fails, 0)
 	})
 
 	t.Run("ReportAt records key and displays it in Result.String", func(t *testing.T) {
@@ -273,26 +289,27 @@ func TestFindingsReportAndReportAt(t *testing.T) {
 					}
 					id := result.Object
 					if id.Is("os", "Exit") {
-						r.ReportAt(call.Pos(), f.Site(call.Pos()), "os.Exit call")
+						r.ReportAt(call.Pos(), snib.ID{Call: "no_exit", Finding: "exit", Key: f.Site(call.Pos())}, "os.Exit call")
 					}
 				})
 			},
 		}
 		res := snib.Evaluate(corpus, rule)
 		snibtest.Expect(t, res, snibtest.Violates, 1)
-		snibtest.ExpectSite(t, res.Violations, "internal/app/main.go", 5, "internal/app/main.go:main")
-		if !strings.Contains(res.String(), "[key: internal/app/main.go:main]") {
-			t.Fatalf("Result.String() missing key:\n%s", res)
+		snibtest.ExpectSite(t, res.Violations, "internal/app/main.go", 5, 15, snib.ID{Call: "no_exit", Finding: "exit", Key: "internal/app/main.go:main"})
+		if !strings.Contains(res.String(), "[no_exit/exit:internal/app/main.go:main]") {
+			t.Fatalf("Result.String() missing finding ID:\n%s", res)
 		}
 	})
 
 	t.Run("ReportAt with exempted key passes and consumes exemption", func(t *testing.T) {
 		t.Parallel()
+		exemptID := snib.ID{Call: "no_exit", Finding: "exit", Key: "internal/app/main.go:main"}
 		rule := snib.Invariant{
 			Name:    "report-key-exempt",
 			Claim:   "Each selected input must be readable so missing evidence fails the rule.",
 			Anchors: []snib.Anchor{snib.Func("internal/app", "main")},
-			Exempt:  []snib.Exemption{{Key: "internal/app/main.go:main", Reason: "entry point"}},
+			Exempt:  []snib.Exemption{{Call: "no_exit", Finding: "exit", Key: "internal/app/main.go:main", Reason: "entry point"}},
 			Check: func(r *snib.Run) {
 				f := r.GoFile("internal/app/main.go")
 				snib.CallExprs(f.Syntax(), func(call *ast.CallExpr) {
@@ -302,21 +319,26 @@ func TestFindingsReportAndReportAt(t *testing.T) {
 					}
 					id := result.Object
 					if id.Is("os", "Exit") {
-						r.ReportAt(call.Pos(), f.Site(call.Pos()), "os.Exit call")
+						r.ReportAt(call.Pos(), snib.ID{Call: "no_exit", Finding: "exit", Key: f.Site(call.Pos())}, "os.Exit call")
 					}
 				})
 			},
 		}
-		snibtest.Expect(t, snib.Evaluate(corpus, rule), snibtest.Passes, 0)
+		res := snib.Evaluate(corpus, rule)
+		snibtest.Expect(t, res, snibtest.Passes, 0)
+		if len(res.ConsumedExemptions) != 1 || res.ConsumedExemptions[0] != exemptID {
+			t.Fatalf("ConsumedExemptions = %+v, want [%v]", res.ConsumedExemptions, exemptID)
+		}
 	})
 
 	t.Run("ReportAt with unused exemption fails StaleExemption", func(t *testing.T) {
 		t.Parallel()
+		staleID := snib.ID{Call: "no_exit", Finding: "exit", Key: "internal/app/clean.go:clean"}
 		rule := snib.Invariant{
 			Name:    "report-key-stale",
 			Claim:   "Each selected input must be readable so missing evidence fails the rule.",
 			Anchors: []snib.Anchor{snib.Func("internal/app", "clean")},
-			Exempt:  []snib.Exemption{{Key: "internal/app/clean.go:clean", Reason: "no longer needed"}},
+			Exempt:  []snib.Exemption{{Call: "no_exit", Finding: "exit", Key: "internal/app/clean.go:clean", Reason: "no longer needed"}},
 			Check: func(r *snib.Run) {
 				f := r.GoFile("internal/app/clean.go")
 				snib.CallExprs(f.Syntax(), func(call *ast.CallExpr) {
@@ -324,11 +346,15 @@ func TestFindingsReportAndReportAt(t *testing.T) {
 					if !result.IsResolved() {
 						return
 					}
-					r.ReportAt(call.Pos(), f.Site(call.Pos()), "unexpected call")
+					r.ReportAt(call.Pos(), snib.ID{Call: "no_exit", Finding: "exit", Key: f.Site(call.Pos())}, "unexpected call")
 				})
 			},
 		}
-		snibtest.Expect(t, snib.Evaluate(corpus, rule), snibtest.StaleExemption, 0)
+		res := snib.Evaluate(corpus, rule)
+		snibtest.Expect(t, res, snibtest.StaleExemption, 0)
+		if len(res.StaleExemptions) != 1 || res.StaleExemptions[0] != staleID {
+			t.Fatalf("StaleExemptions = %+v, want [%v]", res.StaleExemptions, staleID)
+		}
 	})
 
 	t.Run("ReportAt rejects NoPos", func(t *testing.T) {
@@ -338,7 +364,7 @@ func TestFindingsReportAndReportAt(t *testing.T) {
 			Claim:   "Each selected input must be readable so missing evidence fails the rule.",
 			Anchors: []snib.Anchor{snib.Package("internal/app")},
 			Check: func(r *snib.Run) {
-				r.ReportAt(token.NoPos, "custom-key", "missing item")
+				r.ReportAt(token.NoPos, snib.ID{Call: "custom", Finding: "missing", Key: "custom-key"}, "missing item")
 			},
 		}
 		res := snib.Evaluate(corpus, rule)
@@ -362,7 +388,7 @@ func TestReformatMovesLineOnly(t *testing.T) {
 				}
 				id := result.Object
 				if id.Is("os", "Exit") {
-					r.ReportAt(call.Pos(), f.Site(call.Pos()), "os.Exit call")
+					r.ReportAt(call.Pos(), snib.ID{Call: "no_exit", Finding: "exit", Key: f.Site(call.Pos())}, "os.Exit call")
 				}
 			})
 		},
@@ -383,10 +409,10 @@ func TestReformatMovesLineOnly(t *testing.T) {
 	snibtest.Expect(t, r1, snibtest.Violates, 1)
 	snibtest.Expect(t, r2, snibtest.Violates, 1)
 	snibtest.ExpectSites(t, r1.Violations, []snib.Finding{
-		{File: "internal/app/main.go", Line: 5, Key: "internal/app/main.go:main"},
+		{Call: "no_exit", Name: "exit", File: "internal/app/main.go", Line: 5, Column: 15, Key: "internal/app/main.go:main"},
 	})
 	snibtest.ExpectSites(t, r2.Violations, []snib.Finding{
-		{File: "internal/app/main.go", Line: 8, Key: "internal/app/main.go:main"},
+		{Call: "no_exit", Name: "exit", File: "internal/app/main.go", Line: 8, Column: 2, Key: "internal/app/main.go:main"},
 	})
 	if r1.Violations[0].Message != r2.Violations[0].Message {
 		t.Fatalf("message changed across reformat: %q vs %q", r1.Violations[0].Message, r2.Violations[0].Message)

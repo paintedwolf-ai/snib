@@ -83,10 +83,14 @@ const (
 	// reasonMissingTypeInfo means a typed file had no type-checker entry for
 	// the expression.
 	ReasonMissingTypeInfo
-	// reasonTypesRequired means syntactic evidence alone cannot answer the
+	// ReasonTypesRequired means syntactic evidence alone cannot answer the
 	// question (for example a method call, a composite-literal key, or an
 	// unqualified identifier not declared in the package or predeclared).
 	ReasonTypesRequired
+	// ReasonUnresolvedEvidence means an evidence query could not establish
+	// complete items from the Go source (for example a non-constant value,
+	// unkeyed struct literal, or post-initialization mutation).
+	ReasonUnresolvedEvidence
 )
 
 func (r UnresolvedReason) String() string {
@@ -105,6 +109,8 @@ func (r UnresolvedReason) String() string {
 		return "missing type information"
 	case ReasonTypesRequired:
 		return "types required"
+	case ReasonUnresolvedEvidence:
+		return "unresolved evidence"
 	default:
 		return fmt.Sprintf("UnresolvedReason(%d)", r)
 	}

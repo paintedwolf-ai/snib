@@ -21,7 +21,7 @@ func TestRecordUnresolvedSameLineAndDedup(t *testing.T) {
 		Name:    "unresolved-same-line",
 		Claim:   "Rules sharing a scan must observe the same failures so evaluation order cannot hide a finding.",
 		Anchors: []Anchor{Func("internal/a", "f")},
-		Exempt:  []Exemption{{Key: "internal/a/a.go:f", Reason: "should not hide unresolved"}},
+		Exempt:  []Exemption{{Call: "custom", Finding: "check", Key: "internal/a/a.go:f", Reason: "should not hide unresolved"}},
 		Check: func(r *Run) {
 			f := r.GoFile("internal/a/a.go")
 			var idents []*ast.Ident
@@ -39,7 +39,7 @@ func TestRecordUnresolvedSameLineAndDedup(t *testing.T) {
 			pos2 := idents[2].Pos()
 
 			// Consume the exemption so it is not stale; it must still not hide unresolved findings.
-			_ = r.Exempt(f.Site(pos1))
+			_ = r.Exempt(ID{Call: "custom", Finding: "check", Key: f.Site(pos1)})
 
 			detail := r.ModuleDir() + "/internal/a/a.go:3: missing info"
 			r.recordUnresolved(Resolution{
@@ -234,18 +234,18 @@ func TestRunPartRejectsReportingAndExempt(t *testing.T) {
 	}{
 		{
 			name: "Report",
-			call: func(r *Run) { r.Report("bad thing") },
+			call: func(r *Run) { r.Report(ID{Call: "custom", Finding: "bad"}, "bad thing") },
 		},
 		{
 			name: "ReportAt",
 			call: func(r *Run) {
 				f := r.GoFile("internal/a/a.go")
-				r.ReportAt(f.Syntax().Package, "internal/a/a.go:f", "bad thing")
+				r.ReportAt(f.Syntax().Package, ID{Call: "custom", Finding: "bad", Key: "internal/a/a.go:f"}, "bad thing")
 			},
 		},
 		{
 			name: "Exempt",
-			call: func(r *Run) { _ = r.Exempt("internal/a/a.go:f") },
+			call: func(r *Run) { _ = r.Exempt(ID{Call: "custom", Finding: "bad", Key: "internal/a/a.go:f"}) },
 		},
 	}
 
@@ -310,7 +310,7 @@ func TestRunPartRejectsReportingAndExempt(t *testing.T) {
 			Anchors: []Anchor{Func("internal/a", "f")},
 			Check: func(r *Run) {
 				RunPart(r, "", func(rec *Run) (int, error) {
-					rec.Report("bad thing")
+					rec.Report(ID{Call: "custom", Finding: "bad"}, "bad thing")
 					return 1, nil
 				})
 			},

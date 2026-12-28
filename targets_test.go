@@ -151,14 +151,16 @@ func TestTargetTestPackages(t *testing.T) {
 			target := snib.Identity{Pkg: "example.com/fixture/a" + suffix, Name: tc.name}
 			res := snib.Evaluate(c, snib.Invariant{Name: "test-helper", Claim: "Test helpers need declared targets so references in tests remain visible.", Anchors: []snib.Anchor{snib.Package("a")}, Check: func(r *snib.Run) {
 				f := r.GoFile(tc.file)
-				r.RefsTo(f, f.Syntax(), func(ref snib.Reference) { r.ReportAt(ref.Pos, f.Site(ref.Pos), "test helper") }, target)
+				r.RefsTo(f, f.Syntax(), func(ref snib.Reference) {
+					r.ReportAt(ref.Pos, snib.ID{Call: "helpers", Finding: "test_helper", Key: f.Site(ref.Pos)}, "test helper")
+				}, target)
 			}})
 			if suffix != tc.suffix {
 				snibtest.Expect(t, res, snibtest.UndeclaredTarget, 1)
 				continue
 			}
 			snibtest.Expect(t, res, snibtest.Violates, 1)
-			snibtest.ExpectSite(t, res.Violations, tc.file, 3, tc.file+":use")
+			snibtest.ExpectSite(t, res.Violations, tc.file, 3, 14, snib.ID{Call: "helpers", Finding: "test_helper", Key: tc.file + ":use"})
 		}
 	}
 }
