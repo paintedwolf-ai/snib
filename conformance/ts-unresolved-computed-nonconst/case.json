@@ -1,0 +1,23 @@
+{
+  "name": "ts-unresolved-computed-nonconst",
+  "claim": "Computed property name that does not reduce to a single string literal is unresolved.",
+  "anchors": [
+    "map.ts"
+  ],
+  "ts_project_dir": ".",
+  "tsconfig": "tsconfig.json",
+  "check": {
+    "kind": "unique",
+    "call": "map",
+    "sides": [
+      {
+        "name": "map",
+        "query": {
+          "kind": "ts_object_keys",
+          "file": "map.ts",
+          "symbol": "MAP"
+        }
+      }
+    ]
+  }
+}

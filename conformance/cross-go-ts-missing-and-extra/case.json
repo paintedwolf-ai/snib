@@ -1,0 +1,35 @@
+{
+  "name": "cross-go-ts-missing-and-extra",
+  "claim": "Cross-language ExactCoverage reports missing at Go constant and extra at TS element.",
+  "anchors": [
+    "server/internal/wait/trigger.go",
+    "web/src/wait/triggers.ts"
+  ],
+  "go_module": "server",
+  "ts_project_dir": "web",
+  "tsconfig": "tsconfig.json",
+  "check": {
+    "kind": "exact_coverage",
+    "call": "presentation",
+    "sides": [
+      {
+        "name": "triggers",
+        "query": {
+          "kind": "go_string_constants",
+          "pkg": "internal/wait",
+          "type": "Trigger",
+          "projection": "value"
+        }
+      },
+      {
+        "name": "presented",
+        "query": {
+          "kind": "ts_array_keys",
+          "file": "web/src/wait/triggers.ts",
+          "symbol": "TRIGGERS",
+          "field": "id"
+        }
+      }
+    ]
+  }
+}

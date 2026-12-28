@@ -1,0 +1,34 @@
+{
+  "name": "go-array-keys",
+  "claim": "Go ArrayKeys catches extra registered struct element at field expression site.",
+  "anchors": [
+    "go.mod",
+    "pkg/reg.go"
+  ],
+  "go_module": ".",
+  "check": {
+    "kind": "exact_coverage",
+    "call": "menu",
+    "sides": [
+      {
+        "name": "declared",
+        "query": {
+          "kind": "go_string_constants",
+          "pkg": "pkg",
+          "type": "Tab",
+          "projection": "value"
+        }
+      },
+      {
+        "name": "registered",
+        "query": {
+          "kind": "go_array_keys",
+          "pkg": "pkg",
+          "symbol": "Menu",
+          "field": "ID",
+          "projection": "value"
+        }
+      }
+    ]
+  }
+}

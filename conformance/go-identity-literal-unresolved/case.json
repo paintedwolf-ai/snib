@@ -1,0 +1,25 @@
+{
+  "name": "go-identity-literal-unresolved",
+  "claim": "String literal under ByIdentity projection is unresolved.",
+  "anchors": [
+    "go.mod",
+    "pkg/reg.go"
+  ],
+  "go_module": ".",
+  "check": {
+    "kind": "unique",
+    "call": "reg",
+    "sides": [
+      {
+        "name": "reg",
+        "query": {
+          "kind": "go_array_keys",
+          "pkg": "pkg",
+          "symbol": "Registry",
+          "field": "ID",
+          "projection": "identity"
+        }
+      }
+    ]
+  }
+}

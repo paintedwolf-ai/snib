@@ -1,0 +1,47 @@
+{
+  "name": "go-string-constants-value",
+  "claim": "Go StringConstants with Value projection matches expected triggers.",
+  "anchors": [
+    "go.mod",
+    "pkg/vocab.go"
+  ],
+  "go_module": ".",
+  "check": {
+    "kind": "exact_coverage",
+    "call": "vocab",
+    "sides": [
+      {
+        "name": "declared",
+        "query": {
+          "kind": "go_string_constants",
+          "pkg": "pkg",
+          "type": "Trigger",
+          "projection": "value"
+        }
+      },
+      {
+        "name": "expected",
+        "items": [
+          {
+            "key": "message",
+            "file": "pkg/vocab.go",
+            "line": 6,
+            "column": 2
+          },
+          {
+            "key": "timer",
+            "file": "pkg/vocab.go",
+            "line": 7,
+            "column": 2
+          },
+          {
+            "key": "done",
+            "file": "pkg/vocab.go",
+            "line": 8,
+            "column": 2
+          }
+        ]
+      }
+    ]
+  }
+}

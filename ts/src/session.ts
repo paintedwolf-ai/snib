@@ -3,6 +3,7 @@ import path from "node:path";
 import ts from "typescript";
 import { DataCache } from "./data-evidence.js";
 import { isValidIdentifier, SnibAssertionError, sortFindings } from "./findings.js";
+import { GoFactsSession } from "./go-evidence.js";
 import { type CallbackOutcome, RunImpl } from "./run.js";
 import { TsProject } from "./ts-evidence.js";
 import type {
@@ -56,77 +57,62 @@ function snapshotInvariant(rule: Invariant): Invariant {
 }
 
 function validateRuleAndExemptions(rule: Invariant): Finding[] {
-  const errors: Finding[] = [];
-  const pushError = (call: string, finding: string, key: string, message: string): void => {
-    errors.push({
+  const singleError = (message: string): Finding[] => [
+    {
       kind: "error",
       rule: rule.name ?? "",
-      call,
-      finding,
-      key,
+      call: "",
+      finding: "",
+      key: "",
       file: "",
       line: 0,
       column: 0,
       message,
-    });
-  };
+    },
+  ];
 
   if (typeof rule.name !== "string" || isBlank(rule.name)) {
-    pushError("", "", "", "rule needs a nonblank name");
+    return singleError("rule needs a nonblank name");
   }
   if (typeof rule.claim !== "string" || isBlank(rule.claim)) {
-    pushError("", "", "", `rule "${rule.name}" needs a nonblank claim`);
+    return singleError(`rule "${rule.name}" needs a nonblank claim`);
   }
   if (!Array.isArray(rule.anchors) || rule.anchors.length === 0) {
-    pushError("", "", "", `rule "${rule.name}" names no anchors`);
+    return singleError(`rule "${rule.name}" names no anchors`);
   }
   if (typeof rule.check !== "function") {
-    pushError("", "", "", `rule "${rule.name}" has no check callback`);
+    return singleError(`rule "${rule.name}" has no check callback`);
   }
 
   const seenExemptions = new Set<string>();
   const exemptions: readonly Exemption[] = rule.exempt ?? [];
   for (const ex of exemptions) {
     if (!isValidIdentifier(ex.call)) {
-      pushError(
-        ex.call,
-        ex.finding,
-        ex.key,
+      return singleError(
         `exemption has invalid call ID "${ex.call}": must match ^[a-z][a-z0-9_]*$`,
       );
-      continue;
     }
     if (!isValidIdentifier(ex.finding)) {
-      pushError(
-        ex.call,
-        ex.finding,
-        ex.key,
+      return singleError(
         `exemption has invalid finding name "${ex.finding}": must match ^[a-z][a-z0-9_]*$`,
       );
-      continue;
     }
     if (typeof ex.key !== "string" || isBlank(ex.key)) {
-      pushError(ex.call, ex.finding, "", "exemption requires a nonblank key");
-      continue;
+      return singleError("exemption requires a nonblank key");
     }
     if (typeof ex.reason !== "string" || isBlank(ex.reason)) {
-      pushError(ex.call, ex.finding, ex.key, "exemption requires a nonblank reason");
-      continue;
+      return singleError("exemption requires a nonblank reason");
     }
     const id = `${ex.call}\0${ex.finding}\0${ex.key}`;
     if (seenExemptions.has(id)) {
-      pushError(
-        ex.call,
-        ex.finding,
-        ex.key,
+      return singleError(
         `duplicate exemption for {call: "${ex.call}", finding: "${ex.finding}", key: "${ex.key}"}`,
       );
-      continue;
     }
     seenExemptions.add(id);
   }
 
-  return errors;
+  return [];
 }
 
 async function checkAnchors(
@@ -192,6 +178,7 @@ class SessionImpl implements Session {
   readonly root: string;
   readonly compilerVersion: string = ts.version;
   private readonly tsconfig: string | undefined;
+  private readonly goSession: GoFactsSession;
   private readonly dataCache = new DataCache();
   private tsProject: TsProject | undefined;
   private tsProjectError: Error | undefined;
@@ -201,6 +188,7 @@ class SessionImpl implements Session {
   constructor(options: SessionOptions) {
     this.root = path.resolve(options.root);
     this.tsconfig = options.tsconfig;
+    this.goSession = new GoFactsSession(this.root, options.go);
   }
 
   private clearCaches(): void {
@@ -229,7 +217,7 @@ class SessionImpl implements Session {
       throw this.tsProjectError;
     }
     try {
-      this.tsProject = new TsProject(this.root, tsconfigRel);
+      this.tsProject = new TsProject(this.root, tsconfigRel, ts);
       return this.tsProject;
     } catch (err) {
       this.tsProjectError = err instanceof Error ? err : new Error(String(err));
@@ -278,6 +266,7 @@ class SessionImpl implements Session {
         this.dataCache,
         rule.exempt ?? [],
         () => this.getTsProject(),
+        this.goSession,
       );
       let outcome: CallbackOutcome = { failed: false };
       let thenable: PromiseLike<unknown> | undefined;
@@ -325,6 +314,7 @@ class SessionImpl implements Session {
 
   async close(): Promise<void> {
     this.closed = true;
+    await this.goSession.close();
     if (this.activeEvaluations === 0) {
       this.clearCaches();
     }

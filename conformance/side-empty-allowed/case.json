@@ -1,0 +1,26 @@
+{
+  "name": "side-empty-allowed",
+  "claim": "Empty side with nonblank allow_empty_reason passes.",
+  "anchors": [
+    "allowed.json"
+  ],
+  "check": {
+    "kind": "subset",
+    "call": "sub",
+    "sides": [
+      {
+        "name": "members",
+        "allow_empty_reason": "no deprecated members currently",
+        "items": []
+      },
+      {
+        "name": "allowed",
+        "query": {
+          "kind": "data_values",
+          "file": "allowed.json",
+          "path": "items[*]"
+        }
+      }
+    ]
+  }
+}

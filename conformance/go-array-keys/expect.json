@@ -1,0 +1,14 @@
+{
+  "findings": [
+    {
+      "kind": "violation",
+      "rule": "go-array-keys",
+      "call": "menu",
+      "finding": "only_in_registered",
+      "key": "extra",
+      "file": "pkg/reg.go",
+      "line": 15,
+      "column": 7
+    }
+  ]
+}

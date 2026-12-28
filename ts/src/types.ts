@@ -33,12 +33,54 @@ export interface Finding {
   readonly evidence?: readonly Site[];
 }
 
+export type GoProjection = "value" | "identity";
+
+export type GoQuery =
+  | {
+      readonly kind: "string_constants";
+      readonly pkg: string;
+      readonly type: string;
+      readonly projection: GoProjection;
+    }
+  | {
+      readonly kind: "array_keys";
+      readonly pkg: string;
+      readonly symbol: string;
+      readonly field: string;
+      readonly projection: GoProjection;
+    }
+  | {
+      readonly kind: "map_keys";
+      readonly pkg: string;
+      readonly symbol: string;
+      readonly projection: GoProjection;
+    }
+  | {
+      readonly kind: "strings";
+      readonly pkg: string;
+      readonly symbol: string;
+    };
+
+export interface GoBuildContext {
+  readonly goos?: string;
+  readonly goarch?: string;
+  readonly tags?: readonly string[];
+  readonly cgo?: boolean;
+}
+
+export interface GoOptions {
+  readonly module: string;
+  readonly queries?: readonly GoQuery[];
+  readonly buildContext?: GoBuildContext;
+}
+
 export interface Item {
   readonly key: string;
   readonly file: string;
   readonly line: number;
   readonly column: number;
   readonly derived?: boolean;
+  readonly projection?: GoProjection;
 }
 
 export interface Side {
@@ -91,9 +133,17 @@ export interface DataEvidence {
   keys(file: string, path: string | readonly string[]): PromiseLike<readonly Item[]>;
 }
 
+export interface GoEvidence {
+  stringConstants(pkg: string, type: string, projection: GoProjection): PromiseLike<readonly Item[]>;
+  arrayKeys(pkg: string, symbol: string, field: string, projection: GoProjection): PromiseLike<readonly Item[]>;
+  mapKeys(pkg: string, symbol: string, projection: GoProjection): PromiseLike<readonly Item[]>;
+  strings(pkg: string, symbol: string): PromiseLike<readonly Item[]>;
+}
+
 export interface Run {
   readonly ts: TsEvidence;
   readonly data: DataEvidence;
+  readonly go: GoEvidence;
   readonly program: ts.Program;
   readonly checker: ts.TypeChecker;
   path(file: string): string;
@@ -125,6 +175,7 @@ export interface Result {
 export interface SessionOptions {
   readonly root: string;
   readonly tsconfig?: string;
+  readonly go?: GoOptions;
 }
 
 export interface Session {
@@ -137,6 +188,7 @@ export interface Session {
 
 export interface FixtureOptions {
   readonly tsconfig?: string;
+  readonly go?: GoOptions;
 }
 
 export interface ExpectViolationSpec {

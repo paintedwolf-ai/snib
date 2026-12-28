@@ -1,0 +1,14 @@
+{
+  "findings": [
+    {
+      "kind": "error",
+      "rule": "unique-two-blank-keys",
+      "call": "uniq",
+      "finding": "",
+      "key": "",
+      "file": "data.json",
+      "line": 1,
+      "column": 12
+    }
+  ]
+}

@@ -1,6 +1,8 @@
 import fs from "node:fs";
 import path from "node:path";
-import ts from "typescript";
+import type tsTypes from "typescript";
+
+let ts!: typeof tsTypes;
 import type { Item, OutcomeKind, Site } from "./types.js";
 import { normalizeCorpusRel, offsetToSite } from "./utf8.js";
 
@@ -14,15 +16,30 @@ export type EvidenceResult =
   | { readonly ok: true; readonly items: readonly Item[] }
   | { readonly ok: false; readonly failure: EvidenceFailure };
 
+const LONE_SURROGATE_RE = /[\uD800-\uDBFF](?![\uDC00-\uDFFF])|(?<![\uD800-\uDBFF])[\uDC00-\uDFFF]/;
+
 function fail(kind: OutcomeKind, site: Site, message: string): EvidenceResult {
   return { ok: false, failure: { kind, site, message } };
+}
+
+function okItems(items: readonly Item[]): EvidenceResult {
+  for (const item of items) {
+    if (LONE_SURROGATE_RE.test(item.key)) {
+      return fail(
+        "unresolved",
+        { file: item.file, line: item.line, column: item.column },
+        "extracted string contains an unpaired UTF-16 surrogate",
+      );
+    }
+  }
+  return { ok: true, items };
 }
 
 function fileSite(file: string): Site {
   return { file, line: 0, column: 0 };
 }
 
-function isConstAssertion(expr: ts.AsExpression): boolean {
+function isConstAssertion(expr: tsTypes.AsExpression): boolean {
   return (
     ts.isTypeReferenceNode(expr.type) &&
     ts.isIdentifier(expr.type.typeName) &&
@@ -31,7 +48,7 @@ function isConstAssertion(expr: ts.AsExpression): boolean {
   );
 }
 
-function unwrapExpression(expr: ts.Expression): ts.Expression {
+function unwrapExpression(expr: tsTypes.Expression): tsTypes.Expression {
   let cur = expr;
   for (;;) {
     if (ts.isParenthesizedExpression(cur)) {
@@ -46,7 +63,7 @@ function unwrapExpression(expr: ts.Expression): ts.Expression {
   }
 }
 
-function unwrapTypeNode(typeNode: ts.TypeNode): ts.TypeNode {
+function unwrapTypeNode(typeNode: tsTypes.TypeNode): tsTypes.TypeNode {
   let cur = typeNode;
   while (ts.isParenthesizedTypeNode(cur)) {
     cur = cur.type;
@@ -54,8 +71,8 @@ function unwrapTypeNode(typeNode: ts.TypeNode): ts.TypeNode {
   return cur;
 }
 
-function isDirectAnyOperand(node: ts.Node): boolean {
-  let child: ts.Node = node;
+function isDirectAnyOperand(node: tsTypes.Node): boolean {
+  let child: tsTypes.Node = node;
   let parent = node.parent;
   while (parent && ts.isParenthesizedTypeNode(parent)) {
     child = parent;
@@ -68,7 +85,7 @@ function isDirectAnyOperand(node: ts.Node): boolean {
   if (ts.isUnionTypeNode(parent) || ts.isIntersectionTypeNode(parent)) {
     return true;
   }
-  if (ts.isTypeReferenceNode(parent) && parent.typeArguments?.includes(child as ts.TypeNode)) {
+  if (ts.isTypeReferenceNode(parent) && parent.typeArguments?.includes(child as tsTypes.TypeNode)) {
     return true;
   }
   if (
@@ -86,7 +103,7 @@ function isDirectAnyOperand(node: ts.Node): boolean {
   return false;
 }
 
-function isPrototypeSetterProperty(prop: ts.ObjectLiteralElementLike): boolean {
+function isPrototypeSetterProperty(prop: tsTypes.ObjectLiteralElementLike): boolean {
   if (!ts.isPropertyAssignment(prop)) return false;
   const { name } = prop;
   return (
@@ -96,8 +113,8 @@ function isPrototypeSetterProperty(prop: ts.ObjectLiteralElementLike): boolean {
 }
 
 function extractLiteralUnionNodes(
-  typeNode: ts.TypeNode,
-): readonly (ts.StringLiteral | ts.NoSubstitutionTemplateLiteral)[] | null {
+  typeNode: tsTypes.TypeNode,
+): readonly (tsTypes.StringLiteral | tsTypes.NoSubstitutionTemplateLiteral)[] | null {
   if (ts.isParenthesizedTypeNode(typeNode)) {
     return extractLiteralUnionNodes(typeNode.type);
   }
@@ -108,7 +125,7 @@ function extractLiteralUnionNodes(
     return null;
   }
   if (ts.isUnionTypeNode(typeNode)) {
-    const out: (ts.StringLiteral | ts.NoSubstitutionTemplateLiteral)[] = [];
+    const out: (tsTypes.StringLiteral | tsTypes.NoSubstitutionTemplateLiteral)[] = [];
     for (const member of typeNode.types) {
       const sub = extractLiteralUnionNodes(member);
       if (sub === null) return null;
@@ -120,8 +137,8 @@ function extractLiteralUnionNodes(
 }
 
 function resolvePropertyName(
-  checker: ts.TypeChecker,
-  name: ts.PropertyName,
+  checker: tsTypes.TypeChecker,
+  name: tsTypes.PropertyName,
 ): { readonly ok: true; readonly key: string } | { readonly ok: false; readonly reason: string } {
   if (ts.isIdentifier(name) || ts.isStringLiteral(name) || ts.isNoSubstitutionTemplateLiteral(name)) {
     return { ok: true, key: name.text };
@@ -143,8 +160,8 @@ function resolvePropertyName(
 }
 
 function resolveSingleStringLiteral(
-  checker: ts.TypeChecker,
-  expr: ts.Expression,
+  checker: tsTypes.TypeChecker,
+  expr: tsTypes.Expression,
 ): { readonly ok: true; readonly value: string } | { readonly ok: false; readonly reason: string } {
   const unwrapped = unwrapExpression(expr);
   if (ts.isAsExpression(unwrapped) || ts.isTypeAssertionExpression(unwrapped)) {
@@ -169,15 +186,16 @@ function resolveSingleStringLiteral(
 export class TsProject {
   readonly root: string;
   readonly compilerVersion: string;
-  readonly program: ts.Program;
-  readonly checker: ts.TypeChecker;
-  private readonly sourceByNormalizedPath = new Map<string, ts.SourceFile>();
+  readonly program: tsTypes.Program;
+  readonly checker: tsTypes.TypeChecker;
+  private readonly sourceByNormalizedPath = new Map<string, tsTypes.SourceFile>();
   private readonly utf8MetaByPath = new Map<
     string,
     { readonly invalidUtf8: boolean; readonly hasBom: boolean }
   >();
 
-  constructor(root: string, tsconfigRel: string) {
+  constructor(root: string, tsconfigRel: string, tsLib: typeof tsTypes) {
+    ts = tsLib;
     this.root = path.resolve(root);
     this.compilerVersion = ts.version;
 
@@ -274,7 +292,7 @@ export class TsProject {
     return sf ? sf.fileName : abs;
   }
 
-  private lookupSourceFile(absPath: string): ts.SourceFile | undefined {
+  private lookupSourceFile(absPath: string): tsTypes.SourceFile | undefined {
     const direct = this.program.getSourceFile(absPath);
     if (direct) return direct;
     const byNorm = this.sourceByNormalizedPath.get(absPath);
@@ -288,7 +306,7 @@ export class TsProject {
   }
 
   private getUtf8Meta(
-    sourceFile: ts.SourceFile,
+    sourceFile: tsTypes.SourceFile,
   ): { readonly invalidUtf8: boolean; readonly hasBom: boolean } {
     const resolved = path.resolve(sourceFile.fileName);
     const direct = this.utf8MetaByPath.get(resolved);
@@ -303,12 +321,12 @@ export class TsProject {
     return { invalidUtf8: false, hasBom: false };
   }
 
-  private displaySourcePath(sourceFile: ts.SourceFile): string {
+  private displaySourcePath(sourceFile: tsTypes.SourceFile): string {
     const rel = path.relative(this.root, path.resolve(sourceFile.fileName));
     return rel.split(path.sep).join("/");
   }
 
-  private resolveTargetSymbol(sym: ts.Symbol | undefined): ts.Symbol | undefined {
+  private resolveTargetSymbol(sym: tsTypes.Symbol | undefined): tsTypes.Symbol | undefined {
     if (!sym) return undefined;
     if ((sym.flags & ts.SymbolFlags.Alias) !== 0) {
       const aliased = this.checker.getAliasedSymbol(sym);
@@ -321,9 +339,9 @@ export class TsProject {
   }
 
   private checkSymbolContributingUtf8(
-    sym: ts.Symbol,
+    sym: tsTypes.Symbol,
     site: Site,
-    visitedDecls: Set<ts.Node>,
+    visitedDecls: Set<tsTypes.Node>,
   ): EvidenceFailure | null {
     if (!sym.declarations) return null;
     for (const decl of sym.declarations) {
@@ -347,12 +365,12 @@ export class TsProject {
   }
 
   private findInvalidUtf8InExpression(
-    expr: ts.Expression,
+    expr: tsTypes.Expression,
     site: Site,
-    visitedDecls: Set<ts.Node> = new Set(),
+    visitedDecls: Set<tsTypes.Node> = new Set(),
   ): EvidenceFailure | null {
     let failure: EvidenceFailure | null = null;
-    const visit = (node: ts.Node): void => {
+    const visit = (node: tsTypes.Node): void => {
       if (failure) return;
       if (ts.isIdentifier(node) || ts.isPropertyAccessExpression(node)) {
         const rawSym =
@@ -383,7 +401,7 @@ export class TsProject {
     | {
         readonly ok: true;
         readonly normFile: string;
-        readonly sourceFile: ts.SourceFile;
+        readonly sourceFile: tsTypes.SourceFile;
         readonly hasUtf8Bom: boolean;
       }
     | { readonly ok: false; readonly failure: EvidenceFailure } {
@@ -449,16 +467,16 @@ export class TsProject {
   }
 
   private findTopLevelConstDecl(
-    sourceFile: ts.SourceFile,
+    sourceFile: tsTypes.SourceFile,
     normFile: string,
     symbol: string,
     hasUtf8Bom: boolean,
   ):
-    | { readonly ok: true; readonly decl: ts.VariableDeclaration; readonly initializer: ts.Expression }
+    | { readonly ok: true; readonly decl: tsTypes.VariableDeclaration; readonly initializer: tsTypes.Expression }
     | { readonly ok: false; readonly failure: EvidenceFailure } {
     type ValueMatch =
-      | { readonly kind: "var"; readonly stmt: ts.VariableStatement; readonly decl: ts.VariableDeclaration; readonly nameNode: ts.Identifier }
-      | { readonly kind: "other"; readonly nameNode: ts.Identifier };
+      | { readonly kind: "var"; readonly stmt: tsTypes.VariableStatement; readonly decl: tsTypes.VariableDeclaration; readonly nameNode: tsTypes.Identifier }
+      | { readonly kind: "other"; readonly nameNode: tsTypes.Identifier };
 
     const matches: ValueMatch[] = [];
     for (const stmt of sourceFile.statements) {
@@ -541,7 +559,7 @@ export class TsProject {
     if (!loaded.ok) return loaded;
     const { normFile, sourceFile, hasUtf8Bom } = loaded;
 
-    const typeMatches: (ts.TypeAliasDeclaration | ts.InterfaceDeclaration | ts.ClassDeclaration | ts.EnumDeclaration)[] = [];
+    const typeMatches: (tsTypes.TypeAliasDeclaration | tsTypes.InterfaceDeclaration | tsTypes.ClassDeclaration | tsTypes.EnumDeclaration)[] = [];
     for (const stmt of sourceFile.statements) {
       if (
         (ts.isTypeAliasDeclaration(stmt) ||
@@ -595,7 +613,7 @@ export class TsProject {
         ...offsetToSite(sourceFile, normFile, lit.getStart(sourceFile), hasUtf8Bom),
         derived: false,
       }));
-      return { ok: true, items };
+      return okItems(items);
     }
 
     const reachableError = this.findReachableTypeError(
@@ -632,10 +650,7 @@ export class TsProject {
 
     const resolvedType = this.checker.getTypeAtLocation(alias);
     if (resolvedType.isStringLiteral()) {
-      return {
-        ok: true,
-        items: [{ key: resolvedType.value, ...aliasSite, derived: true }],
-      };
+      return okItems([{ key: resolvedType.value, ...aliasSite, derived: true }]);
     }
     if (resolvedType.isUnion()) {
       const items: Item[] = [];
@@ -649,7 +664,7 @@ export class TsProject {
         }
         items.push({ key: member.value, ...aliasSite, derived: true });
       }
-      return { ok: true, items };
+      return okItems(items);
     }
 
     return fail(
@@ -660,15 +675,15 @@ export class TsProject {
   }
 
   private findReachableTypeError(
-    typeNode: ts.TypeNode,
+    typeNode: tsTypes.TypeNode,
     symbol: string,
     site: Site,
-    visited: Set<ts.TypeAliasDeclaration>,
-    visitedDecls: Set<ts.Node> = new Set(),
+    visited: Set<tsTypes.TypeAliasDeclaration>,
+    visitedDecls: Set<tsTypes.Node> = new Set(),
   ): EvidenceFailure | null {
     let failure: EvidenceFailure | null = null;
 
-    const visitReachedTypeAlias = (decl: ts.TypeAliasDeclaration): void => {
+    const visitReachedTypeAlias = (decl: tsTypes.TypeAliasDeclaration): void => {
       if (
         this.program.isSourceFileDefaultLibrary(decl.getSourceFile()) ||
         visited.has(decl)
@@ -688,7 +703,7 @@ export class TsProject {
       }
     };
 
-    const checkImportType = (node: ts.ImportTypeNode, descendAliases: boolean): void => {
+    const checkImportType = (node: tsTypes.ImportTypeNode, descendAliases: boolean): void => {
       const t = this.checker.getTypeFromTypeNode(node);
       if ((t.flags & ts.TypeFlags.Any) !== 0) {
         failure = {
@@ -732,7 +747,7 @@ export class TsProject {
       }
     };
 
-    const checkIndexedObjectBase = (objectType: ts.TypeNode): void => {
+    const checkIndexedObjectBase = (objectType: tsTypes.TypeNode): void => {
       if (failure) return;
       const unwrapped = unwrapTypeNode(objectType);
       if (ts.isIndexedAccessTypeNode(unwrapped)) {
@@ -817,7 +832,7 @@ export class TsProject {
       }
     };
 
-    const checkSelectedIndexedProperties = (node: ts.IndexedAccessTypeNode): void => {
+    const checkSelectedIndexedProperties = (node: tsTypes.IndexedAccessTypeNode): void => {
       const indexType = this.checker.getTypeFromTypeNode(node.indexType);
       const keyNames: string[] = [];
       if (indexType.isStringLiteral()) {
@@ -870,7 +885,7 @@ export class TsProject {
       }
     };
 
-    const visit = (node: ts.Node): void => {
+    const visit = (node: tsTypes.Node): void => {
       if (failure) return;
 
       if (node.kind === ts.SyntaxKind.AnyKeyword) {
@@ -978,13 +993,13 @@ export class TsProject {
   }
 
   private validateExplicitUnionNode(
-    typeNode: ts.TypeNode,
-    sourceFile: ts.SourceFile,
+    typeNode: tsTypes.TypeNode,
+    sourceFile: tsTypes.SourceFile,
     normFile: string,
     symbol: string,
     hasUtf8Bom: boolean,
     overrideSite?: Site,
-    visitedAliases: Set<ts.TypeAliasDeclaration> = new Set(),
+    visitedAliases: Set<tsTypes.TypeAliasDeclaration> = new Set(),
   ): EvidenceFailure | null {
     const unwrapped = unwrapTypeNode(typeNode);
     if (ts.isUnionTypeNode(unwrapped)) {
@@ -1140,7 +1155,7 @@ export class TsProject {
         );
       }
 
-      let matchedExpr: ts.Expression | undefined;
+      let matchedExpr: tsTypes.Expression | undefined;
       for (const prop of elUnwrapped.properties) {
         if (ts.isSpreadAssignment(prop)) {
           return fail(
@@ -1228,7 +1243,7 @@ export class TsProject {
       });
     }
 
-    return { ok: true, items };
+    return okItems(items);
   }
 
   stringArray(file: string, symbol: string): EvidenceResult {
@@ -1282,7 +1297,7 @@ export class TsProject {
       });
     }
 
-    return { ok: true, items };
+    return okItems(items);
   }
 
   objectKeys(file: string, symbol: string): EvidenceResult {
@@ -1342,6 +1357,6 @@ export class TsProject {
       });
     }
 
-    return { ok: true, items };
+    return okItems(items);
   }
 }

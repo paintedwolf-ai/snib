@@ -1,0 +1,41 @@
+{
+  "name": "go-yaml-directional-catalog",
+  "claim": "Go constants vs YAML catalog enforces directional exemptions.",
+  "anchors": [
+    "go.mod",
+    "pkg/vocab.go",
+    "catalog.yaml"
+  ],
+  "go_module": ".",
+  "exempt": [
+    {
+      "call": "catalog",
+      "finding": "only_in_declared",
+      "key": "timer",
+      "reason": "Timer is host-only."
+    }
+  ],
+  "check": {
+    "kind": "exact_coverage",
+    "call": "catalog",
+    "sides": [
+      {
+        "name": "declared",
+        "query": {
+          "kind": "go_string_constants",
+          "pkg": "pkg",
+          "type": "Trigger",
+          "projection": "value"
+        }
+      },
+      {
+        "name": "catalog",
+        "query": {
+          "kind": "data_values",
+          "file": "catalog.yaml",
+          "path": "triggers[*]"
+        }
+      }
+    ]
+  }
+}

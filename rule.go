@@ -363,6 +363,9 @@ func Evaluate(c *Corpus, rule Invariant) (res Result) {
 			var file string
 			if af, ok := anchor.(anchorFunc); ok {
 				file = af.file
+				if af.moduleRel {
+					file = c.corpusRel(file)
+				}
 			}
 			res.MissingAnchors = append(res.MissingAnchors, Finding{
 				File:    file,
@@ -390,14 +393,20 @@ func Evaluate(c *Corpus, rule Invariant) (res Result) {
 			}
 			res.Err = failure.err
 		}
+		if len(run.missingAnchors) > 0 {
+			res.MissingAnchors = append(res.MissingAnchors, run.missingAnchors...)
+			sortFindings(res.MissingAnchors)
+		}
+		if len(run.violations) > 0 {
+			res.Violations = append([]Finding(nil), run.violations...)
+			sortFindings(res.Violations)
+		}
+		if len(run.unresolved) > 0 {
+			res.Unresolved = append([]Finding(nil), run.unresolved...)
+			sortFindings(res.Unresolved)
+		}
 	}()
 	rule.Check(run)
-	res.MissingAnchors = append(res.MissingAnchors, run.missingAnchors...)
-	sortFindings(res.MissingAnchors)
-	res.Violations = run.violations
-	sortFindings(res.Violations)
-	res.Unresolved = run.unresolved
-	sortFindings(res.Unresolved)
 	seenStale := map[ID]bool{}
 	for id, used := range run.exempt {
 		if used {
@@ -498,6 +507,14 @@ func (r *Run) BeginCheck(callID string) {
 	r.registerBuiltinCall(callID)
 }
 
+func (r *Run) corpusFileLineCol(pos token.Pos) (string, int, int) {
+	if !pos.IsValid() || r.Corpus == nil {
+		return "", 0, 0
+	}
+	file, line, col := r.Go().fileLineCol(pos)
+	return r.Corpus.corpusRel(file), line, col
+}
+
 // ReportCheckAt records a built-in check violation at a Go source position
 // unless id is exempt. The call ID must have been registered with BeginCheck.
 func (r *Run) ReportCheckAt(pos token.Pos, id ID, format string, args ...any) {
@@ -511,7 +528,7 @@ func (r *Run) ReportCheckAt(pos token.Pos, id ID, format string, args ...any) {
 	if !pos.IsValid() || r.Corpus == nil {
 		r.Fatalf("ReportCheckAt requires a Go position")
 	}
-	file, line, col := r.Go().fileLineCol(pos)
+	file, line, col := r.corpusFileLineCol(pos)
 	if file == "" || line <= 0 {
 		r.Fatalf("ReportCheckAt position is outside the corpus")
 	}
@@ -601,7 +618,7 @@ func (r *Run) ReportAt(pos token.Pos, id ID, format string, args ...any) {
 	if !pos.IsValid() || r.Corpus == nil {
 		r.Fatalf("ReportAt requires a Go position")
 	}
-	file, line, col := r.Go().fileLineCol(pos)
+	file, line, col := r.corpusFileLineCol(pos)
 	if file == "" || line <= 0 {
 		r.Fatalf("ReportAt position is outside the corpus")
 	}
@@ -616,7 +633,7 @@ func (r *Run) reportViolation(id ID, site InputSite, pos token.Pos, evidence []I
 		return
 	}
 	if pos.IsValid() && site.File == "" && r.Corpus != nil {
-		site.File, site.Line, site.Column = r.Go().fileLineCol(pos)
+		site.File, site.Line, site.Column = r.corpusFileLineCol(pos)
 	}
 	r.violations = append(r.violations, Finding{
 		Call:     id.Call,
@@ -665,7 +682,7 @@ func (r *Run) recordEvidenceUnresolved(pos token.Pos, format string, args ...any
 	var file string
 	var line, col int
 	if pos.IsValid() && r.Corpus != nil {
-		file, line, col = r.Go().fileLineCol(pos)
+		file, line, col = r.corpusFileLineCol(pos)
 	}
 	r.addUnresolved(Finding{
 		File:    file,
@@ -684,14 +701,16 @@ func (r *Run) recordUnresolved(res Resolution) {
 	var file string
 	var line, col int
 	if res.pos.IsValid() && r.Corpus != nil {
-		file, line, col = r.Go().fileLineCol(res.pos)
+		modFile, l, c := r.Go().fileLineCol(res.pos)
+		line, col = l, c
 		if res.reason == ReasonUnknownImportName && r.Corpus.fixture {
-			if f, ok := r.Go().file(file); ok {
+			if f, ok := r.Go().file(modFile); ok {
 				if err := f.importNameError(); err != nil {
 					panic(abort{err})
 				}
 			}
 		}
+		file = r.Corpus.corpusRel(modFile)
 	}
 	r.addUnresolved(Finding{
 		File:    file,
@@ -910,7 +929,7 @@ func (r *Run) resolveSide(callID string, side Side) ([]resolvedItem, bool) {
 			if r.Corpus == nil {
 				r.Fatal(&SiteError{Call: callID, Message: fmt.Sprintf("invalid Go item %q in %s: no corpus", item.site.Key, side.Name)})
 			}
-			file, line, col := r.Go().fileLineCol(item.pos)
+			file, line, col := r.corpusFileLineCol(item.pos)
 			if file == "" || line <= 0 {
 				r.Fatal(&SiteError{Call: callID, Message: fmt.Sprintf("invalid Go item %q in %s: position outside corpus", item.site.Key, side.Name)})
 			}
@@ -950,7 +969,7 @@ func (r *Run) checkProjections(callID string, sides ...[]resolvedItem) {
 				continue
 			}
 			if item.proj != want {
-				r.Fatalf("mixed projections in %s: cannot compare %s and %s items", callID, want, item.proj)
+				r.Fatal(&SiteError{Call: callID, Message: fmt.Sprintf("mixed projections in %s: cannot compare %s and %s items", callID, want, item.proj)})
 			}
 		}
 	}
@@ -1107,7 +1126,13 @@ func (r *Run) Unique(callID string, members Side) {
 	r.checkProjections(callID, items)
 	for _, item := range items {
 		if item.derived {
-			r.Fatalf("Unique cannot check derived items in %s", members.Name)
+			r.Fatal(&SiteError{
+				Call:    callID,
+				File:    item.site.File,
+				Line:    item.site.Line,
+				Column:  item.site.Column,
+				Message: fmt.Sprintf("Unique cannot check derived items in %s", members.Name),
+			})
 		}
 	}
 

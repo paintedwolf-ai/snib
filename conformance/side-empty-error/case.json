@@ -1,0 +1,25 @@
+{
+  "name": "side-empty-error",
+  "claim": "Empty side without allow_empty_reason fails with error on call ID.",
+  "anchors": [
+    "allowed.json"
+  ],
+  "check": {
+    "kind": "subset",
+    "call": "sub",
+    "sides": [
+      {
+        "name": "members",
+        "items": []
+      },
+      {
+        "name": "allowed",
+        "query": {
+          "kind": "data_values",
+          "file": "allowed.json",
+          "path": "items[*]"
+        }
+      }
+    ]
+  }
+}

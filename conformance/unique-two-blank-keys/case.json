@@ -1,0 +1,21 @@
+{
+  "name": "unique-two-blank-keys",
+  "claim": "Unique over two blank keys stops at the first blank-key error.",
+  "anchors": [
+    "data.json"
+  ],
+  "check": {
+    "kind": "unique",
+    "call": "uniq",
+    "sides": [
+      {
+        "name": "items",
+        "query": {
+          "kind": "data_values",
+          "file": "data.json",
+          "path": "items[*]"
+        }
+      }
+    ]
+  }
+}

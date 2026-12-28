@@ -1,0 +1,21 @@
+{
+  "findings": [
+    {
+      "kind": "violation",
+      "rule": "ts-string-union-literal",
+      "call": "tabs",
+      "finding": "duplicate",
+      "key": "general",
+      "file": "tabs.ts",
+      "line": 4,
+      "column": 5,
+      "evidence": [
+        {
+          "file": "tabs.ts",
+          "line": 2,
+          "column": 5
+        }
+      ]
+    }
+  ]
+}

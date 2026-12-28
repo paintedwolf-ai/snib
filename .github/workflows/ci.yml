@@ -18,12 +18,53 @@ jobs:
       - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
         with:
           go-version-file: go.mod
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
+        with:
+          node-version: "20"
+      - name: Install TypeScript toolchain for cross-language tests
+        working-directory: ts
+        run: npm ci
+      - name: Verify exporter bundle is up to date
+        run: |
+          npm --prefix ts run build:exporter
+          git diff --exit-code tsfacts/exporter.mjs
       - name: Format check
         run: test -z "$(gofmt -l .)"
       - name: Vet
         run: go vet ./...
-      - name: Test
-        run: go test -race -count=1 ./...
+      - name: Test Go without node in PATH (offline, zero skips)
+        env:
+          GOPROXY: "off"
+          GOSUMDB: "off"
+        run: |
+          GO_DIR="$(dirname "$(command -v go)")"
+          NONODE_BIN="$(mktemp -d)"
+          trap 'rm -rf "$NONODE_BIN"' EXIT
+          for tool in sh bash env dirname basename cat cp rm mv mkdir mktemp uname gcc cc ld git; do
+            TOOL_PATH="$(command -v "$tool" || true)"
+            if [ -n "$TOOL_PATH" ]; then
+              ln -sf "$TOOL_PATH" "$NONODE_BIN/$tool"
+            fi
+          done
+          CLEAN_PATH="$GO_DIR:$NONODE_BIN"
+          if PATH="$CLEAN_PATH" command -v node >/dev/null 2>&1; then
+            echo "node unexpectedly present in CLEAN_PATH"
+            exit 1
+          fi
+          PATH="$CLEAN_PATH" go test -race -count=1 ./...
+      - name: Test Go with node cross-language suite (offline, zero skips)
+        env:
+          GOPROXY: "off"
+          GOSUMDB: "off"
+        run: go test -tags=crosslang -race -count=1 ./...
+      - name: TypeScript cross-language tests (with Go, offline, zero skips)
+        working-directory: ts
+        env:
+          GOPROXY: "off"
+          GOSUMDB: "off"
+        run: |
+          npm run test:crosslang
+          npm run test:vitest:crosslang
 
   ts:
     strategy:

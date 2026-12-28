@@ -1,0 +1,14 @@
+{
+  "findings": [
+    {
+      "kind": "violation",
+      "rule": "go-string-constants-identity",
+      "call": "registry",
+      "finding": "only_in_declared",
+      "key": "pkg.TriggerTimer",
+      "file": "pkg/vocab.go",
+      "line": 7,
+      "column": 2
+    }
+  ]
+}

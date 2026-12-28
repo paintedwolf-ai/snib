@@ -1,0 +1,24 @@
+{
+  "findings": [
+    {
+      "kind": "stale_exemption",
+      "rule": "go-yaml-directional-catalog",
+      "call": "catalog",
+      "finding": "only_in_declared",
+      "key": "timer",
+      "file": "",
+      "line": 0,
+      "column": 0
+    },
+    {
+      "kind": "violation",
+      "rule": "go-yaml-directional-catalog",
+      "call": "catalog",
+      "finding": "only_in_registered",
+      "key": "timer",
+      "file": "catalog.yaml",
+      "line": 3,
+      "column": 5
+    }
+  ]
+}

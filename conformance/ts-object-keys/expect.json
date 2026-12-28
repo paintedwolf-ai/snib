@@ -1,0 +1,14 @@
+{
+  "findings": [
+    {
+      "kind": "violation",
+      "rule": "ts-object-keys",
+      "call": "map",
+      "finding": "only_in_registered",
+      "key": "gamma",
+      "file": "map.ts",
+      "line": 5,
+      "column": 3
+    }
+  ]
+}

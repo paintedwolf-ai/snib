@@ -1,0 +1,23 @@
+{
+  "name": "ts-unresolved-spread",
+  "claim": "Spread element in TS stringArray is unresolved.",
+  "anchors": [
+    "names.ts"
+  ],
+  "ts_project_dir": ".",
+  "tsconfig": "tsconfig.json",
+  "check": {
+    "kind": "unique",
+    "call": "names",
+    "sides": [
+      {
+        "name": "names",
+        "query": {
+          "kind": "ts_string_array",
+          "file": "names.ts",
+          "symbol": "NAMES"
+        }
+      }
+    ]
+  }
+}

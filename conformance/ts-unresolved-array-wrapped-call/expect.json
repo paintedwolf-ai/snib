@@ -1,0 +1,14 @@
+{
+  "findings": [
+    {
+      "kind": "unresolved",
+      "rule": "ts-unresolved-array-wrapped-call",
+      "call": "",
+      "finding": "",
+      "key": "",
+      "file": "items.ts",
+      "line": 2,
+      "column": 22
+    }
+  ]
+}

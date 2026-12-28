@@ -1,0 +1,23 @@
+{
+  "name": "ts-unresolved-syntax-error",
+  "claim": "Syntax error in named TS file is unresolved.",
+  "anchors": [
+    "broken.ts"
+  ],
+  "ts_project_dir": ".",
+  "tsconfig": "tsconfig.json",
+  "check": {
+    "kind": "unique",
+    "call": "items",
+    "sides": [
+      {
+        "name": "items",
+        "query": {
+          "kind": "ts_string_array",
+          "file": "broken.ts",
+          "symbol": "ITEMS"
+        }
+      }
+    ]
+  }
+}

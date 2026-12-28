@@ -1,0 +1,14 @@
+{
+  "findings": [
+    {
+      "kind": "missing_anchor",
+      "rule": "go-missing-symbol",
+      "call": "",
+      "finding": "",
+      "key": "",
+      "file": "",
+      "line": 0,
+      "column": 0
+    }
+  ]
+}

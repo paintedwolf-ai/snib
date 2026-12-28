@@ -1,0 +1,14 @@
+{
+  "findings": [
+    {
+      "kind": "violation",
+      "rule": "ts-array-keys",
+      "call": "menu",
+      "finding": "only_in_registered",
+      "key": "extra",
+      "file": "menu.ts",
+      "line": 5,
+      "column": 9
+    }
+  ]
+}

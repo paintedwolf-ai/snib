@@ -1,0 +1,24 @@
+{
+  "name": "go-missing-symbol",
+  "claim": "Missing Go symbol reports missing_anchor.",
+  "anchors": [
+    "go.mod",
+    "pkg/vocab.go"
+  ],
+  "go_module": ".",
+  "check": {
+    "kind": "unique",
+    "call": "vocab",
+    "sides": [
+      {
+        "name": "declared",
+        "query": {
+          "kind": "go_string_constants",
+          "pkg": "pkg",
+          "type": "Missing",
+          "projection": "value"
+        }
+      }
+    ]
+  }
+}

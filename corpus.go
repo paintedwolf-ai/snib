@@ -332,6 +332,18 @@ func (c *Corpus) Root() string { return c.root }
 // ModuleDir returns the absolute Go module directory.
 func (c *Corpus) ModuleDir() string { return c.layout.moduleDir(c.root) }
 
+// corpusRel converts a module-relative file path to a corpus-root-relative path.
+func (c *Corpus) corpusRel(modRel string) string {
+	if modRel == "" || c == nil {
+		return modRel
+	}
+	sub := cleanRel(c.layout.ModuleSubdir)
+	if sub == "" || sub == "." {
+		return modRel
+	}
+	return path.Join(sub, modRel)
+}
+
 // Stats reports the loads performed so far.
 func (c *Corpus) Stats() Stats {
 	return Stats{

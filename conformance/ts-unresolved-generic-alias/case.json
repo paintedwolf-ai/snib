@@ -1,0 +1,23 @@
+{
+  "name": "ts-unresolved-generic-alias",
+  "claim": "Type alias with type parameters is unresolved.",
+  "anchors": [
+    "types.ts"
+  ],
+  "ts_project_dir": ".",
+  "tsconfig": "tsconfig.json",
+  "check": {
+    "kind": "unique",
+    "call": "types",
+    "sides": [
+      {
+        "name": "types",
+        "query": {
+          "kind": "ts_string_union",
+          "file": "types.ts",
+          "symbol": "Box"
+        }
+      }
+    ]
+  }
+}

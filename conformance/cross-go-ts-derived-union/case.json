@@ -1,0 +1,34 @@
+{
+  "name": "cross-go-ts-derived-union",
+  "claim": "Cross-language EquivalentSets reports only_in_left at Go constant and only_in_right at TS alias.",
+  "anchors": [
+    "server/internal/wait/trigger.go",
+    "web/src/wait/triggers.ts"
+  ],
+  "go_module": "server",
+  "ts_project_dir": "web",
+  "tsconfig": "tsconfig.json",
+  "check": {
+    "kind": "equivalent_sets",
+    "call": "union_match",
+    "sides": [
+      {
+        "name": "triggers",
+        "query": {
+          "kind": "go_string_constants",
+          "pkg": "internal/wait",
+          "type": "Trigger",
+          "projection": "value"
+        }
+      },
+      {
+        "name": "union",
+        "query": {
+          "kind": "ts_string_union",
+          "file": "web/src/wait/triggers.ts",
+          "symbol": "WaitTrigger"
+        }
+      }
+    ]
+  }
+}
