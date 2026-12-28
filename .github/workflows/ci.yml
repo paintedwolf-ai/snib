@@ -22,6 +22,8 @@ jobs:
       - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
         with:
           go-version-file: go.mod
+      - name: Prime Go module cache
+        run: go mod download
       - name: Format check
         run: test -z "$(gofmt -l .)"
       - name: Vet
@@ -89,9 +91,20 @@ jobs:
           PATH="$CLEAN_PATH" npm run typecheck
           PATH="$CLEAN_PATH" SNIB_EXPECT_NO_GO=1 npm test
           PATH="$CLEAN_PATH" SNIB_EXPECT_NO_GO=1 npm run test:vitest
-      - name: Pack, install tarball in clean project, and run examples
+      - name: Pack, verify version consistency, typecheck and run consumer examples
         run: |
           REPO_ROOT="$(cd .. && pwd)"
+          PKG_VERSION="$(node -p 'JSON.parse(require("fs").readFileSync("package.json","utf8")).version')"
+          for src in \
+            "$REPO_ROOT/ts/src/go-evidence.ts" \
+            "$REPO_ROOT/ts/src/exporter.ts" \
+            "$REPO_ROOT/tsfacts/tsfacts.go" \
+            "$REPO_ROOT/cmd/snib-facts/main.go"; do
+            if ! grep -Fq "\"$PKG_VERSION\"" "$src"; then
+              echo "release version mismatch in $src (expected \"$PKG_VERSION\")"
+              exit 1
+            fi
+          done
           TARBALL="$(npm pack --silent)"
           tar -tzf "$TARBALL" | grep -qx "package/LICENSE"
           TMPDIR="$(mktemp -d)"
@@ -101,8 +114,11 @@ jobs:
           cd "$TMPDIR"
           npm init -y >/dev/null
           npm pkg set type=module
-          npm install "./$TARBALL" typescript@^6.0.3 >/dev/null
-          cat <<'EOF' > verify-examples.mjs
+          npm install "./$TARBALL" typescript@^6.0.3 @types/node@^22.0.0 >/dev/null
+          cat <<'EOF' > tsconfig.json
+          {"compilerOptions":{"target":"ES2022","module":"NodeNext","moduleResolution":"NodeNext","strict":true,"noEmit":true},"include":["verify-examples.ts"]}
+          EOF
+          cat <<'EOF' > verify-examples.ts
           import assert from "node:assert/strict";
           import { enrolled, expectViolation, fixture, invariant, open } from "@paintedwolf/snib";
 
@@ -138,7 +154,9 @@ jobs:
 
           enrolled([tabs], [missing, extra, repeated]);
           EOF
-          node verify-examples.mjs
+          npx tsc --noEmit
+          npx tsc --module NodeNext --moduleResolution NodeNext --target ES2022 --strict verify-examples.ts
+          node verify-examples.js
           rm -f "$OLDPWD/$TARBALL"
 
   cross-language:
@@ -158,26 +176,49 @@ jobs:
       - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
         with:
           node-version: ${{ matrix.node }}
+      - name: Prime Go module cache
+        run: go mod download
       - name: Install TypeScript toolchain
         working-directory: ts
         run: npm ci
-      - name: Rebuild exporter bundle and compare with committed file
+      - name: Verify committed exporter bundle matches rebuild
         run: |
+          git ls-files --error-unmatch tsfacts/exporter.mjs
+          TMP_EXPORTER="$(mktemp)"
+          trap 'rm -f "$TMP_EXPORTER"' EXIT
+          cp tsfacts/exporter.mjs "$TMP_EXPORTER"
           npm --prefix ts run build:exporter
-          git diff --exit-code tsfacts/exporter.mjs
+          cmp -s "$TMP_EXPORTER" tsfacts/exporter.mjs || {
+            echo "tsfacts/exporter.mjs differs from rebuilt bundle"
+            git diff tsfacts/exporter.mjs
+            exit 1
+          }
       - name: Go tests and 4-mode conformance with Node present (offline)
         env:
           GOPROXY: "off"
           GOSUMDB: "off"
-        run: go test -tags=crosslang -race -count=1 ./...
+        run: |
+          if [ "$(uname -s)" = "Linux" ] && command -v unshare >/dev/null 2>&1 && unshare -rn true 2>/dev/null; then
+            echo "Running Go cross-language suite inside network-isolated namespace (unshare -rn)"
+            unshare -rn go test -tags=crosslang -race -count=1 ./...
+          else
+            echo "Running Go cross-language suite with GOPROXY=off GOSUMDB=off"
+            go test -tags=crosslang -race -count=1 ./...
+          fi
       - name: TypeScript cross-language tests and 4-mode conformance with Go present (offline)
         working-directory: ts
         env:
           GOPROXY: "off"
           GOSUMDB: "off"
         run: |
-          npm run test:crosslang
-          npm run test:vitest:crosslang
+          if [ "$(uname -s)" = "Linux" ] && command -v unshare >/dev/null 2>&1 && unshare -rn true 2>/dev/null; then
+            echo "Running TypeScript cross-language suite inside network-isolated namespace (unshare -rn)"
+            unshare -rn bash -c 'npm run test:crosslang && npm run test:vitest:crosslang'
+          else
+            echo "Running TypeScript cross-language suite with GOPROXY=off GOSUMDB=off"
+            npm run test:crosslang
+            npm run test:vitest:crosslang
+          fi
 
   dco:
     runs-on: ubuntu-24.04

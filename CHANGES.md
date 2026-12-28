@@ -19,6 +19,7 @@ order.
 | `r.ReportAt(pos, key, format, args...)` | `r.ReportAt(pos, snib.ID{Call: call, Finding: finding, Key: key}, format, args...)` |
 | `r.ReportInput(site, format, args...)` | `r.ReportInput(site, snib.ID{Call: call, Finding: finding, Key: key}, format, args...)` |
 | `r.Report(format, args...)` | `r.Report(snib.ID{Call: call, Finding: finding}, format, args...)` (siteless findings require an empty `Key` and cannot be exempted) |
+| `r.CallsTo` / `r.StringValue` with `snib.ReportUse(...)` | Violations reported by `ReportUse` now carry `snib.ID{Call: "calls_to", Finding: "value_use", Key: f.Site(pos)}` for `CallsTo` and `snib.ID{Call: "string_value", Finding: "not_constant", Key: f.Site(pos)}` for `StringValue`; update `Exemption` and `snibtest.ExpectSite` calls accordingly |
 | `Finding` (`File`, `Line`, `Key`, `Message`, `Reason`) | `Finding` gains `Call`, `Name`, `Column` (1-based byte column), and `Evidence []InputSite`. Because `Evidence` is a slice, `Finding` is no longer comparable (`==` or map key); compare with `reflect.DeepEqual`, explicit fields, or `snibtest.ExpectSite`/`ExpectSites` |
 | `InputSite` (`File`, `Line`, `Key`) | `InputSite` gains `Column` (1-based byte column; `0` means unknown) |
 | `Result.StaleExemptions []string` | `Result.StaleExemptions []snib.ID`; `Result` also gains `ConsumedExemptions []snib.ID` and `Unexamined []string` |

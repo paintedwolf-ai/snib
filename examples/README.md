@@ -52,10 +52,15 @@ Expected findings, identical from both libraries:
 
 ## One rule across languages
 
-A Go vocabulary and a TypeScript registry. The union is derived, so only the compiler can read it.
+A Go vocabulary and a TypeScript registry. Here `WaitTrigger` is derived from
+`TRIGGERS`, so the rule checks the `TRIGGERS` registry directly (via
+`arrayKeys`) to preserve multiplicity and catch duplicate entries — a
+compiler-derived union merges duplicates and cannot show repetition.
 
 ```go
 // server/internal/wait/trigger.go
+package wait
+
 type Trigger string
 
 const (
@@ -75,9 +80,12 @@ export const TRIGGERS = [
 export type WaitTrigger = (typeof TRIGGERS)[number]["id"];
 ```
 
-Written in the Go suite, because the server owns the vocabulary:
+Written in the Go suite, because the server owns the vocabulary (load the
+corpus with `snib.Load(root, snib.Layout{ModuleSubdir: "server"})`):
 
 ```go
+var corpus = snib.Load(root, snib.Layout{ModuleSubdir: "server"})
+
 var web = tsfacts.Project{
 	Dir:      "web",
 	Tsconfig: "tsconfig.json",
@@ -102,9 +110,12 @@ var triggers = snib.Invariant{
 }
 ```
 
-Or in the web suite, if the client is the side that must keep up:
+Or in the web suite, if the client is the side that must keep up (open the
+session with `go: { module: "server" }`):
 
 ```ts
+import { invariant, open } from "@paintedwolf/snib";
+
 const triggers = invariant({
   name: "wait-triggers-presented",
   claim: "Each wait trigger has exactly one presentation entry in the web client, and the client lists no other.",
@@ -119,6 +130,17 @@ const triggers = invariant({
       { name: "presented", items: r.ts.arrayKeys("web/src/wait/triggers.ts", "TRIGGERS", "id") });
   },
 });
+
+const snib = await open({
+  root: "..",
+  tsconfig: "web/tsconfig.json",
+  go: { module: "server" },
+});
+try {
+  await snib.assert(triggers);
+} finally {
+  await snib.close();
+}
 ```
 
 The exemption allows a trigger with no entry. It does not allow an entry named `timer` with no trigger. That is `only_in_registered` and still fails, and the exemption then goes stale.

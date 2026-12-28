@@ -78,7 +78,7 @@ func isValidIdent(s string) bool {
 	return true
 }
 
-// Exemption permits one violation matching Call, Finding, and Key.
+// Exemption permits every violation in the rule matching Call, Finding, and Key.
 // All four fields are required.
 type Exemption struct {
 	Call    string

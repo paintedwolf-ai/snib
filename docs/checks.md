@@ -22,9 +22,14 @@ and 1-based UTF-8 byte columns (`0` means unknown). Findings sort by rule,
 call, file, line, column, finding name, and key using UTF-8 byte order.
 
 **Exemptions** require all four fields `{Call, Finding, Key, Reason}` (or
-`{call, finding, key, reason}` in TypeScript). An exemption matches only a
-`violation` with the exact `(call, finding, key)` triple. Repeated exemptions
-are an `error`; unused exemptions are `stale_exemption`.
+`{call, finding, key, reason}` in TypeScript). One exemption matches every
+`violation` in the rule with the exact `(call, finding, key)` triple. Repeated
+exemptions are an `error`; unused exemptions are `stale_exemption`.
+
+**Fixture enrollment** (`snibtest.Run` in Go, `enrolled` in TypeScript) tracks
+coverage per rule by design: any matched violation site credits the rule. When
+two checks need independent failing-fixture proof, place each check in its own
+rule.
 
 ## Collection checks
 
@@ -133,14 +138,19 @@ returns nothing. None returns a partial list.
 | Method | Extracts | Refuses |
 |---|---|---|
 | `r.StringConstants(pkg, typeName, proj)` | Every package-level constant of that named string type | Missing package/type (`missing_anchor`/`invalid_target`), non-string named type, dynamic/non-constant value (`unresolved`) |
-| `r.ArrayKeys(pkg, symbol, field, proj)` | One item per element of a package-level `var` initialized with a slice or array literal of keyed struct literals | Unkeyed struct literal, missing or repeated field, element added via `append` or `init`, non-constant value (or literal under `ByIdentity`) (`unresolved`) |
-| `r.MapKeys(pkg, symbol, proj)` | One item per key of a package-level `var` initialized with a map literal | Non-literal initializer, mutation in `init`, non-constant key (or literal under `ByIdentity`) (`unresolved`) |
-| `r.Strings(pkg, symbol)` | One item per element of a package-level `var` initialized with a `[]string` or string array literal | Non-literal initializer, non-constant element, mutation in `init` (`unresolved`) |
+| `r.ArrayKeys(pkg, symbol, field, proj)` | One item per element of a package-level `var` initialized with a slice or array literal of keyed struct literals | Unkeyed struct literal, missing or repeated field, direct mutation or `append` to the variable in a package `init`, non-constant value (or literal under `ByIdentity`) (`unresolved`) |
+| `r.MapKeys(pkg, symbol, proj)` | One item per key of a package-level `var` initialized with a map literal | Non-literal initializer, direct mutation of the variable in a package `init`, non-constant key (or literal under `ByIdentity`) (`unresolved`) |
+| `r.Strings(pkg, symbol)` | One item per element of a package-level `var` initialized with a `[]string` or string array literal | Non-literal initializer, non-constant element, direct mutation or `append` to the variable in a package `init` (`unresolved`) |
 
 - `snib.Value` reads the constant string value from the Go type checker
   (literals, named constants, and constant concatenations).
 - `snib.ByIdentity` requires a named constant and produces `<pkg>.<Name>`; a
   bare string literal is `unresolved`.
+- **Mutation detection limits:** `ArrayKeys`, `MapKeys`, and `Strings` detect
+  direct writes, index assignments, and `append` calls targeting the package-level
+  variable inside `init` functions of the declaring package. Mutations performed
+  through an alias (such as a pointer or copied slice/map header) or from
+  another package are not tracked.
 
 ### TypeScript evidence (`r.ts` and `tsfacts`)
 

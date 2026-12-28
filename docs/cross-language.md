@@ -16,11 +16,20 @@ other.
 
 No shell is invoked and nothing is downloaded. TypeScript runs `go run` with
 `GOWORK=off`, `GOTOOLCHAIN=local`, `GOPROXY=off`, `GONOPROXY=none`,
-`GOSUMDB=off`, and `GOFLAGS=-mod=readonly`.
+`GOSUMDB=off`, and `GOFLAGS=-mod=readonly`. Because `GOWORK=off` and
+`-mod=readonly` are enforced, `go.module` must be a standalone Go module
+containing its own `go.mod` that explicitly requires
+`github.com/paintedwolf-ai/snib` at the matching release version (and any
+dependencies already present in the local Go module cache).
 
 A missing tool is always an `error`, never a skip. The cross-language seam
 carries only the four TypeScript functions and four Go methods; a rule needing
 custom logic for a language belongs in that language's suite.
+
+**Process lifetime:** On timeout (120 s), Snib terminates the child process
+group on Unix. If the parent test process itself is abruptly killed with
+`SIGKILL`, the OS cannot run cleanup hooks and an in-flight exporter child may
+continue briefly until it finishes or observes EOF on stdin.
 
 ## Version rule
 
@@ -50,8 +59,15 @@ Cross-language fact loading runs **at most once per corpus (Go) or session
    - In TypeScript, pass `open({ root, go: { module, queries } })`.
 2. **Omitting `Queries`/`queries`** implies a singleton batch for the first
    request made on that corpus or session.
-3. **Configuration is snapshotted** on first use; mutating the slice or array
-   afterward has no effect.
+3. **Configuration snapshotting and consistency:**
+   - In **TypeScript**, `open({ root, go: { module, queries } })` snapshots
+     `go.queries` at `open` time; mutating the array afterward neither adds nor
+     removes queries from the session batch.
+   - In **Go**, `tsfacts.Project` is passed on each query call. The first call
+     snapshots `Project.Queries`, and every subsequent call on the same corpus
+     must pass the same `Dir`, `Tsconfig`, and identical query set (otherwise
+     it fails with `tsfacts: inconsistent Project.Queries batch for corpus`
+     without spawning another process).
 4. **Lazy, once-only execution:** The subprocess starts lazily on the first
    query (even under concurrent rules). Results and batch-level failures are
    cached for the corpus or session; repeated reads of a declared query reuse

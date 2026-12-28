@@ -104,20 +104,21 @@ and key.
 - Every built-in check takes a **call ID** (`^[a-z][a-z0-9_]*$`) as its first
   argument, unique within the rule. Custom findings supply their own call ID
   and finding name; custom and built-in call IDs may not collide.
-- **Exemptions** name `{Call, Finding, Key, Reason}` (all four required). An
-  exemption matches only a `violation` with the same call ID, finding name, and
-  key. Two checks in one rule cannot share an exemption, and an exemption for
-  one direction (`only_in_declared`) never hides the other
+- **Exemptions** name `{Call, Finding, Key, Reason}` (all four required). One
+  exemption matches every `violation` in the rule with the same call ID,
+  finding name, and key. Two checks in one rule cannot share an exemption, and
+  an exemption for one direction (`only_in_declared`) never hides the other
   (`only_in_registered`).
 - **Sites** use corpus-relative paths with forward slashes, 1-based lines, and
   1-based UTF-8 byte columns. A finding may carry supporting sites (such as the
   first occurrence of a duplicate key).
 
-For custom Go findings, pass a `snib.ID{Call, Finding, Key}` to `r.ReportAt`
-(for Go positions) or `r.ReportInput` (for other inputs). Use
-`r.Report(snib.ID{Call, Finding}, format, args...)` for a siteless summary
-(which has an empty key and cannot be exempted). Use `r.Exempt(snib.ID{...})`
-to consume an exemption manually.
+For custom Go findings, pass a keyed `snib.ID{Call: call, Finding: finding, Key: key}`
+to `r.ReportAt` (for Go positions) or `r.ReportInput` (for other inputs). Use
+`r.Report(snib.ID{Call: call, Finding: finding}, format, args...)` for a
+siteless summary (which has an empty key and cannot be exempted). Use
+`r.Exempt(snib.ID{Call: call, Finding: finding, Key: key})` to consume an
+exemption manually.
 
 ## Collection checks and evidence
 
@@ -169,6 +170,10 @@ control with a failing fixture, and assert the exact site with
 
 In TypeScript, use `fixture(rule, dir)`, `expectViolation(result, spec)`, and
 `enrolled(rules, fixtures)` to verify that every rule has a failing fixture.
+
+Enrollment (`snibtest.Run` and `enrolled`) tracks coverage per rule by design:
+a single matched violation site credits the rule. When independent proof of two
+separate checks matters, put each check in its own rule.
 
 ## Upgrading
 
