@@ -28,7 +28,7 @@ func TestProbeShapesOnReferences(t *testing.T) {
 			},
 			want: snibtest.Violates,
 			sites: []snib.Finding{
-				{File: "internal/a/real.go", Line: 5, Key: "internal/a/real.go:real"},
+				{Call: "refs", Name: "forbidden", File: "internal/a/real.go", Line: 5, Column: 18, Key: "internal/a/real.go:real"},
 			},
 			wantUse: snib.RefCall,
 		},
@@ -44,7 +44,7 @@ func TestProbeShapesOnReferences(t *testing.T) {
 			},
 			want: snibtest.Violates,
 			sites: []snib.Finding{
-				{File: "internal/a/dot.go", Line: 5, Key: "internal/a/dot.go:dot"},
+				{Call: "refs", Name: "forbidden", File: "internal/a/dot.go", Line: 5, Column: 14, Key: "internal/a/dot.go:dot"},
 			},
 			wantUse: snib.RefCall,
 		},
@@ -55,7 +55,7 @@ func TestProbeShapesOnReferences(t *testing.T) {
 			},
 			want: snibtest.Violates,
 			sites: []snib.Finding{
-				{File: "internal/a/ver.go", Line: 5, Key: "internal/a/ver.go:ver"},
+				{Call: "refs", Name: "forbidden", File: "internal/a/ver.go", Line: 5, Column: 19, Key: "internal/a/ver.go:ver"},
 			},
 			wantUse: snib.RefCall,
 		},
@@ -65,7 +65,7 @@ func TestProbeShapesOnReferences(t *testing.T) {
 			},
 			want: snibtest.Violates,
 			sites: []snib.Finding{
-				{File: "internal/a/val.go", Line: 5, Key: "internal/a/val.go:val"},
+				{Call: "refs", Name: "forbidden", File: "internal/a/val.go", Line: 5, Column: 22, Key: "internal/a/val.go:val"},
 			},
 			wantUse: snib.RefValue,
 		},
@@ -75,7 +75,7 @@ func TestProbeShapesOnReferences(t *testing.T) {
 			},
 			want: snibtest.Violates,
 			sites: []snib.Finding{
-				{File: "internal/a/alias.go", Line: 5, Key: "internal/a/alias.go:alias"},
+				{Call: "refs", Name: "forbidden", File: "internal/a/alias.go", Line: 5, Column: 21, Key: "internal/a/alias.go:alias"},
 			},
 			wantUse: snib.RefCall,
 		},
@@ -101,7 +101,7 @@ func TestProbeShapesOnReferences(t *testing.T) {
 								report := func(ref snib.Reference) {
 									if ref.Object == osExit || ref.Object == yamlLoad {
 										gotUses = append(gotUses, ref.Use)
-										r.ReportAt(ref.Pos, f.Site(ref.Pos), "forbidden reference %s (%s)", ref.Object, ref.Use)
+										r.ReportAt(ref.Pos, snib.ID{Call: "refs", Finding: "forbidden", Key: f.Site(ref.Pos)}, "forbidden reference %s (%s)", ref.Object, ref.Use)
 									}
 								}
 								if mode == "RefsTo" {
@@ -279,7 +279,7 @@ func use() {
 			Check: func(r *snib.Run) {
 				f := r.GoFile("internal/cgoerr/c.go")
 				r.RefsTo(f, f.Syntax(), func(ref snib.Reference) {
-					r.ReportAt(ref.Pos, f.Site(ref.Pos), "os.Exit")
+					r.ReportAt(ref.Pos, snib.ID{Call: "refs", Finding: "os_exit", Key: f.Site(ref.Pos)}, "os.Exit")
 				}, snib.Identity{Pkg: "os", Name: "Exit"})
 			},
 		}
@@ -294,13 +294,13 @@ func use() {
 			Check: func(r *snib.Run) {
 				f := r.GoFile("internal/cgoerr/c.go")
 				r.RefsTo(f, f.Syntax(), func(ref snib.Reference) {
-					r.ReportAt(ref.Pos, f.Site(ref.Pos), "G")
+					r.ReportAt(ref.Pos, snib.ID{Call: "refs", Finding: "g_call", Key: f.Site(ref.Pos)}, "G")
 				}, snib.Identity{Pkg: "example.com/fixture/internal/other", Recv: "T", Name: "G"})
 			},
 		}
 		res := snib.Evaluate(corpus, rule)
 		snibtest.Expect(t, res, snibtest.Unresolved, 1)
-		snibtest.ExpectSite(t, res.Unresolved, "internal/cgoerr/c.go", 12, "")
+		snibtest.ExpectSite(t, res.Unresolved, "internal/cgoerr/c.go", 12, 4, snib.ID{})
 		if res.Unresolved[0].Reason != snib.ReasonCgoTypeError {
 			t.Fatalf("reason = %v, want ReasonCgoTypeError", res.Unresolved[0].Reason)
 		}
@@ -342,7 +342,7 @@ func TestClean(t *testing.T) {
 			Check: func(r *snib.Run) {
 				f := r.GoFile("internal/a/a_test.go")
 				r.RefsTo(f, f.Syntax(), func(ref snib.Reference) {
-					r.ReportAt(ref.Pos, f.Site(ref.Pos), "os.Exit")
+					r.ReportAt(ref.Pos, snib.ID{Call: "refs", Finding: "os_exit", Key: f.Site(ref.Pos)}, "os.Exit")
 				}, snib.Identity{Pkg: "os", Name: "Exit"})
 			},
 		}
@@ -385,7 +385,7 @@ func TestShadowed(t *testing.T) {
 			Check: func(r *snib.Run) {
 				f := r.GoFile("internal/a/a_test.go")
 				r.RefsTo(f, f.Syntax(), func(ref snib.Reference) {
-					r.ReportAt(ref.Pos, f.Site(ref.Pos), "os.Exit")
+					r.ReportAt(ref.Pos, snib.ID{Call: "refs", Finding: "os_exit", Key: f.Site(ref.Pos)}, "os.Exit")
 				}, snib.Identity{Pkg: "os", Name: "Exit"})
 			},
 		}
@@ -423,13 +423,13 @@ func TestSync(t *testing.T) {
 			Check: func(r *snib.Run) {
 				f := r.GoFile("internal/a/a_test.go")
 				r.RefsTo(f, f.Syntax(), func(ref snib.Reference) {
-					r.ReportAt(ref.Pos, f.Site(ref.Pos), "file.Sync")
+					r.ReportAt(ref.Pos, snib.ID{Call: "refs", Finding: "file_sync", Key: f.Site(ref.Pos)}, "file.Sync")
 				}, fileSync)
 			},
 		}
 		res := snib.Evaluate(corpus, rule)
 		snibtest.Expect(t, res, snibtest.Violates, 1)
-		snibtest.ExpectSite(t, res.Violations, "internal/a/a_test.go", 11, "internal/a/a_test.go:TestSync")
+		snibtest.ExpectSite(t, res.Violations, "internal/a/a_test.go", 11, 8, snib.ID{Call: "refs", Finding: "file_sync", Key: "internal/a/a_test.go:TestSync"})
 		if stats := corpus.Stats(); stats.OnDemandUnits != 1 {
 			t.Fatalf("expected OnDemandUnits=1, got stats = %+v", stats)
 		}
@@ -461,18 +461,18 @@ func shadowed() {
 			Name:    "excluded-shadowed",
 			Claim:   "Every targeted use must resolve so forbidden calls and values are visible.",
 			Anchors: []snib.Anchor{snib.Func("internal/a", "Ok")},
-			Exempt:  []snib.Exemption{{Key: "test/ex/ex.go:shadowed", Reason: "must not hide unresolved"}},
+			Exempt:  []snib.Exemption{{Call: "refs", Finding: "os_exit", Key: "test/ex/ex.go:shadowed", Reason: "must not hide unresolved"}},
 			Check: func(r *snib.Run) {
 				f := r.GoFile("test/ex/ex.go")
-				_ = r.Exempt("test/ex/ex.go:shadowed")
+				_ = r.Exempt(snib.ID{Call: "refs", Finding: "os_exit", Key: "test/ex/ex.go:shadowed"})
 				r.RefsTo(f, f.Syntax(), func(ref snib.Reference) {
-					r.ReportAt(ref.Pos, f.Site(ref.Pos), "os.Exit")
+					r.ReportAt(ref.Pos, snib.ID{Call: "refs", Finding: "os_exit", Key: f.Site(ref.Pos)}, "os.Exit")
 				}, snib.Identity{Pkg: "os", Name: "Exit"})
 			},
 		}
 		res := snib.Evaluate(corpus, rule)
 		snibtest.Expect(t, res, snibtest.Unresolved, 1)
-		snibtest.ExpectSite(t, res.Unresolved, "test/ex/ex.go", 13, "")
+		snibtest.ExpectSite(t, res.Unresolved, "test/ex/ex.go", 13, 5, snib.ID{})
 		if res.Unresolved[0].Reason != snib.ReasonShadowedQualifier {
 			t.Fatalf("reason = %v, want ReasonShadowedQualifier", res.Unresolved[0].Reason)
 		}
@@ -560,7 +560,7 @@ func useCgo() {
 			Check: func(r *snib.Run) {
 				f := r.GoFile("internal/a/a_test.go")
 				r.PackageRefs(f, f.Syntax(), "os", func(ref snib.Reference) {
-					r.ReportAt(ref.Pos, f.Site(ref.Pos), "os ref %s", ref.Object)
+					r.ReportAt(ref.Pos, snib.ID{Call: "pkg_refs", Finding: "os_ref", Key: f.Site(ref.Pos)}, "os ref %s", ref.Object)
 				})
 			},
 		}
@@ -580,7 +580,7 @@ func useCgo() {
 				for _, f := range r.GoFiles(snib.Production, "internal/a") {
 					r.PackageRefs(f, f.Syntax(), "os", func(ref snib.Reference) {
 						got = append(got, ref.Object)
-						r.ReportAt(ref.Pos, f.Site(ref.Pos), "os ref %s", ref.Object)
+						r.ReportAt(ref.Pos, snib.ID{Call: "pkg_refs", Finding: "os_ref", Key: f.Site(ref.Pos)}, "os ref %s", ref.Object)
 					})
 				}
 			},
@@ -588,9 +588,9 @@ func useCgo() {
 		res := snib.Evaluate(corpus, rule)
 		snibtest.Expect(t, res, snibtest.Violates, 3)
 		snibtest.ExpectSites(t, res.Violations, []snib.Finding{
-			{File: "internal/a/a.go", Line: 8, Key: "internal/a/a.go:useAlias"},
-			{File: "internal/a/a.go", Line: 9, Key: "internal/a/a.go:useAlias"},
-			{File: "internal/a/dot.go", Line: 6, Key: "internal/a/dot.go:useDot"},
+			{Call: "pkg_refs", Name: "os_ref", File: "internal/a/a.go", Line: 8, Column: 11, Key: "internal/a/a.go:useAlias"},
+			{Call: "pkg_refs", Name: "os_ref", File: "internal/a/a.go", Line: 9, Column: 7, Key: "internal/a/a.go:useAlias"},
+			{Call: "pkg_refs", Name: "os_ref", File: "internal/a/dot.go", Line: 6, Column: 2, Key: "internal/a/dot.go:useDot"},
 		})
 		if len(got) != 3 {
 			t.Fatalf("got %v, want 3 refs", got)
@@ -605,13 +605,13 @@ func useCgo() {
 			Check: func(r *snib.Run) {
 				f := r.GoFile("internal/cgo/c.go")
 				r.PackageRefs(f, f.Syntax(), "os", func(ref snib.Reference) {
-					r.ReportAt(ref.Pos, f.Site(ref.Pos), "os ref %s", ref.Object)
+					r.ReportAt(ref.Pos, snib.ID{Call: "pkg_refs", Finding: "os_ref", Key: f.Site(ref.Pos)}, "os ref %s", ref.Object)
 				})
 			},
 		}
 		res := snib.Evaluate(corpus, rule)
 		snibtest.Expect(t, res, snibtest.Violates, 1)
-		snibtest.ExpectSite(t, res.Violations, "internal/cgo/c.go", 13, "internal/cgo/c.go:useCgo")
+		snibtest.ExpectSite(t, res.Violations, "internal/cgo/c.go", 13, 5, snib.ID{Call: "pkg_refs", Finding: "os_ref", Key: "internal/cgo/c.go:useCgo"})
 	})
 }
 
@@ -779,7 +779,7 @@ func shadowed() {
 				}
 				res := snib.Evaluate(corpus, rule)
 				snibtest.Expect(t, res, snibtest.Unresolved, 1)
-				snibtest.ExpectSite(t, res.Unresolved, "test/ex/ex.go", 9, "")
+				snibtest.ExpectSite(t, res.Unresolved, "test/ex/ex.go", 9, 8, snib.ID{})
 			})
 		}
 	})
@@ -955,7 +955,7 @@ func run(f *os.File, err error) {
 			Check: func(r *snib.Run) {
 				f := r.GoFile("internal/a/a.go")
 				r.RefsTo(f, f.Syntax(), func(ref snib.Reference) {
-					r.ReportAt(ref.Pos, f.Site(ref.Pos), "unexpected %s", ref.Object)
+					r.ReportAt(ref.Pos, snib.ID{Call: "refs", Finding: "unexpected", Key: f.Site(ref.Pos)}, "unexpected %s", ref.Object)
 				}, snib.Identity{Pkg: "example.com/removed/pkg", Name: "Gone"})
 			},
 		}

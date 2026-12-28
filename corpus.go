@@ -287,9 +287,11 @@ func Part[T any](c *Corpus, name string, load func() (T, error)) T {
 }
 
 type runPartResult struct {
-	targets    map[Identity]TargetFailure
-	value      any
-	unresolved []Finding
+	targets        map[Identity]TargetFailure
+	value          any
+	unresolved     []Finding
+	missingAnchors []Finding
+	evidenceFailed bool
 }
 
 // RunPart memoizes a derived input under name like Part, executing load at most
@@ -309,9 +311,11 @@ func RunPart[T any](r *Run, name string, load func(*Run) (T, error)) T {
 			return runPartResult{}, err
 		}
 		return runPartResult{
-			value:      val,
-			unresolved: rec.unresolved,
-			targets:    rec.targets,
+			value:          val,
+			unresolved:     rec.unresolved,
+			targets:        rec.targets,
+			missingAnchors: rec.missingAnchors,
+			evidenceFailed: rec.evidenceFailed,
 		}, nil
 	})
 	if err != nil {
@@ -322,6 +326,10 @@ func RunPart[T any](r *Run, name string, load func(*Run) (T, error)) T {
 	}
 	for _, f := range entry.unresolved {
 		r.addUnresolved(f)
+	}
+	r.missingAnchors = append(r.missingAnchors, entry.missingAnchors...)
+	if entry.evidenceFailed {
+		r.evidenceFailed = true
 	}
 	if entry.value == nil {
 		var zero T

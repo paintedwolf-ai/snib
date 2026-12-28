@@ -41,63 +41,120 @@ type Invariant struct {
 	Claim string
 	// Anchors must resolve in the corpus, so a rename cannot silence the invariant.
 	Anchors []Anchor
-	// Exempt entries are consumed by Run.Exempt; one never consumed fails.
+	// Exempt entries are consumed by Run.Exempt and built-in checks; one never consumed fails.
 	Exempt []Exemption
 	Check  func(*Run)
 }
 
-// Exemption permits one key the invariant would otherwise report. Reason says
-// why, in the table, for review.
+// ID identifies a finding within a rule by call ID, finding name, and key.
+// Call and Finding must match ^[a-z][a-z0-9_]*$.
+type ID struct {
+	Call    string
+	Finding string
+	Key     string
+}
+
+// String renders the finding identity.
+func (id ID) String() string {
+	if id.Key == "" {
+		return id.Call + "/" + id.Finding
+	}
+	return id.Call + "/" + id.Finding + ":" + id.Key
+}
+
+func isValidIdent(s string) bool {
+	if len(s) == 0 {
+		return false
+	}
+	if s[0] < 'a' || s[0] > 'z' {
+		return false
+	}
+	for i := 1; i < len(s); i++ {
+		c := s[i]
+		if (c < 'a' || c > 'z') && (c < '0' || c > '9') && c != '_' {
+			return false
+		}
+	}
+	return true
+}
+
+// Exemption permits one violation matching Call, Finding, and Key.
+// All four fields are required.
 type Exemption struct {
-	Key    string
-	Reason string
+	Call    string
+	Finding string
+	Key     string
+	Reason  string
+}
+
+func (e Exemption) id() ID {
+	return ID{Call: e.Call, Finding: e.Finding, Key: e.Key}
 }
 
 // Finding is one structured violation or unresolved reference recorded during
 // evaluation.
 type Finding struct {
-	File    string
-	Line    int
-	Key     string
-	Message string
-	Reason  UnresolvedReason
-	pos     token.Pos
-	origin  violationSite
+	Call     string
+	Name     string
+	File     string
+	Line     int
+	Column   int
+	Key      string
+	Message  string
+	Reason   UnresolvedReason
+	Evidence []InputSite
+	pos      token.Pos
+	origin   violationSite
 }
 
 type violationSite struct {
-	family, rule, file, key string
-	line                    int
+	family, rule, call, name, file, key string
+	line, column                        int
 }
 
 // ViolationRule identifies an unchanged violation site for the snibtest fixture check.
 // Unresolved findings and rules evaluated outside a family carry no identity.
 func (f Finding) ViolationRule() (family, rule string, ok bool) {
 	v := f.origin
-	if v.family == "" || v.rule == "" || v.file != f.File || v.line != f.Line || v.key != f.Key {
+	if v.family == "" || v.rule == "" ||
+		v.call != f.Call || v.name != f.Name ||
+		v.file != f.File || v.line != f.Line || v.column != f.Column || v.key != f.Key {
 		return "", "", false
 	}
 	return v.family, v.rule, true
 }
 
+// ID returns the finding's identity.
+func (f Finding) ID() ID {
+	return ID{Call: f.Call, Finding: f.Name, Key: f.Key}
+}
+
 // String renders the finding for diagnostic output.
 func (f Finding) String() string {
+	site := ""
+	if f.File != "" {
+		if f.Column > 0 {
+			site = fmt.Sprintf("%s:%d:%d", f.File, f.Line, f.Column)
+		} else {
+			site = fmt.Sprintf("%s:%d", f.File, f.Line)
+		}
+	}
 	if f.Reason != ReasonNone {
 		msg := f.Reason.String()
 		if f.Message != "" {
 			msg += ": " + f.Message
 		}
-		if f.File != "" {
-			return fmt.Sprintf("%s:%d: %s", f.File, f.Line, msg)
+		if site != "" {
+			return site + ": " + msg
 		}
 		return msg
 	}
 	msg := f.Message
-	if f.File != "" {
-		msg = fmt.Sprintf("%s:%d: %s", f.File, f.Line, msg)
+	if site != "" {
+		msg = site + ": " + msg
 	}
-	if f.Key != "" {
-		msg += fmt.Sprintf(" [key: %s]", f.Key)
+	if f.Call != "" || f.Name != "" || f.Key != "" {
+		msg += fmt.Sprintf(" [%s]", f.ID())
 	}
 	return msg
 }
@@ -106,15 +163,49 @@ func (f Finding) String() string {
 type Result struct {
 	TargetFailures []TargetFailure
 	// Family is empty for a rule selected without Family.Rule.
-	Family          string
-	Rule            string
-	Claim           string
-	Violations      []Finding
-	Unresolved      []Finding
-	MissingAnchors  []string
-	StaleExemptions []string
-	// Err is a load failure or an empty selection; it ends the check.
+	Family             string
+	Rule               string
+	Claim              string
+	Violations         []Finding
+	Unresolved         []Finding
+	MissingAnchors     []Finding
+	StaleExemptions    []ID
+	ConsumedExemptions []ID
+	// Err is a load failure, usage error, or empty selection; it ends the check.
 	Err error
+}
+
+// SiteError is an error associated with a call ID and source site.
+type SiteError struct {
+	Call    string
+	File    string
+	Line    int
+	Column  int
+	Message string
+}
+
+// Error renders the site error for diagnostic output.
+func (e *SiteError) Error() string {
+	var loc string
+	if e.File != "" {
+		if e.Column > 0 {
+			loc = fmt.Sprintf("%s:%d:%d", e.File, e.Line, e.Column)
+		} else if e.Line > 0 {
+			loc = fmt.Sprintf("%s:%d", e.File, e.Line)
+		} else {
+			loc = e.File
+		}
+	}
+	if loc != "" && e.Call != "" {
+		return fmt.Sprintf("%s (%s): %s", loc, e.Call, e.Message)
+	}
+	if loc != "" {
+		return fmt.Sprintf("%s: %s", loc, e.Message)
+	}
+	if e.Call != "" {
+		return fmt.Sprintf("%s: %s", e.Call, e.Message)
+	}
+	return e.Message
 }
 
 // Failed reports whether the invariant failed for any reason.
@@ -156,16 +247,23 @@ func (r Result) String() string {
 	for _, failure := range r.TargetFailures {
 		targets = append(targets, failure.String())
 	}
+	var stale []string
+	for _, id := range r.StaleExemptions {
+		stale = append(stale, id.String())
+	}
 	section("invalid targets", targets)
 	findings("violations", r.Violations)
 	findings("unresolved references", r.Unresolved)
-	section("anchors not found", r.MissingAnchors)
-	section("exemptions that match nothing", r.StaleExemptions)
+	findings("anchors not found", r.MissingAnchors)
+	section("exemptions that match nothing", stale)
 	return b.String()
 }
 
 type unresolvedKey struct {
 	pos    token.Pos
+	file   string
+	line   int
+	column int
 	reason UnresolvedReason
 }
 
@@ -177,10 +275,14 @@ type Run struct {
 	rule           *Invariant
 	partName       string
 	inPart         bool
-	exempt         map[string]bool
+	exempt         map[ID]bool
+	builtinCalls   map[string]bool
+	customCalls    map[string]bool
 	violations     []Finding
 	unresolved     []Finding
+	missingAnchors []Finding
 	seenUnresolved map[unresolvedKey]bool
+	evidenceFailed bool
 }
 
 type abort struct{ err error }
@@ -194,10 +296,22 @@ func Evaluate(c *Corpus, rule Invariant) (res Result) {
 		if rule.family != "" {
 			for i := range res.Violations {
 				f := &res.Violations[i]
-				f.origin = violationSite{rule.family, rule.Name, f.File, f.Key, f.Line}
+				f.origin = violationSite{
+					family: rule.family,
+					rule:   rule.Name,
+					call:   f.Call,
+					name:   f.Name,
+					file:   f.File,
+					key:    f.Key,
+					line:   f.Line,
+					column: f.Column,
+				}
 			}
 		}
 	}()
+	if strings.TrimSpace(rule.Name) == "" {
+		return Result{Err: fmt.Errorf("rule needs a name")}
+	}
 	if strings.TrimSpace(rule.Claim) == "" {
 		return Result{Err: fmt.Errorf("rule %s needs a claim", rule.Name)}
 	}
@@ -207,15 +321,28 @@ func Evaluate(c *Corpus, rule Invariant) (res Result) {
 	if len(rule.Anchors) == 0 {
 		return Result{Err: fmt.Errorf("rule %s names no anchor", rule.Name)}
 	}
-	run := &Run{Corpus: c, rule: &rule, exempt: map[string]bool{}}
+	run := &Run{
+		Corpus:       c,
+		rule:         &rule,
+		exempt:       map[ID]bool{},
+		builtinCalls: map[string]bool{},
+		customCalls:  map[string]bool{},
+	}
 	for _, ex := range rule.Exempt {
-		if ex.Key == "" || strings.TrimSpace(ex.Reason) == "" {
-			return Result{Err: fmt.Errorf("exemption %q needs a key and a reason", ex.Key)}
+		if !isValidIdent(ex.Call) {
+			return Result{Err: fmt.Errorf("exemption %s has invalid call ID %q", ex.id(), ex.Call)}
 		}
-		if _, dup := run.exempt[ex.Key]; dup {
-			return Result{Err: fmt.Errorf("exemption %q is listed twice", ex.Key)}
+		if !isValidIdent(ex.Finding) {
+			return Result{Err: fmt.Errorf("exemption %s has invalid finding name %q", ex.id(), ex.Finding)}
 		}
-		run.exempt[ex.Key] = false
+		if strings.TrimSpace(ex.Key) == "" || strings.TrimSpace(ex.Reason) == "" {
+			return Result{Err: fmt.Errorf("exemption %s needs a call, finding, key, and reason", ex.id())}
+		}
+		id := ex.id()
+		if _, dup := run.exempt[id]; dup {
+			return Result{Err: fmt.Errorf("exemption %s is listed twice", id)}
+		}
+		run.exempt[id] = false
 	}
 	for _, anchor := range rule.Anchors {
 		if err := anchor.resolve(c); err != nil {
@@ -223,10 +350,18 @@ func Evaluate(c *Corpus, rule Invariant) (res Result) {
 			if errors.As(err, &failure) {
 				return Result{Err: failure.err}
 			}
-			res.MissingAnchors = append(res.MissingAnchors, fmt.Sprintf("%s: %v", anchor, err))
+			var file string
+			if af, ok := anchor.(anchorFunc); ok {
+				file = af.file
+			}
+			res.MissingAnchors = append(res.MissingAnchors, Finding{
+				File:    file,
+				Message: fmt.Sprintf("%s: %v", anchor, err),
+			})
 		}
 	}
 	if len(res.MissingAnchors) > 0 {
+		sortFindings(res.MissingAnchors)
 		return res
 	}
 	defer func() {
@@ -240,21 +375,29 @@ func Evaluate(c *Corpus, rule Invariant) (res Result) {
 		}
 	}()
 	rule.Check(run)
+	res.MissingAnchors = append(res.MissingAnchors, run.missingAnchors...)
+	sortFindings(res.MissingAnchors)
 	res.Violations = run.violations
 	sortFindings(res.Violations)
 	res.Unresolved = run.unresolved
 	sortFindings(res.Unresolved)
-	for key, used := range run.exempt {
-		if !used {
-			res.StaleExemptions = append(res.StaleExemptions, key)
+	for id, used := range run.exempt {
+		if used {
+			res.ConsumedExemptions = append(res.ConsumedExemptions, id)
+		} else {
+			res.StaleExemptions = append(res.StaleExemptions, id)
 		}
 	}
-	sort.Strings(res.StaleExemptions)
+	sortIDs(res.ConsumedExemptions)
+	sortIDs(res.StaleExemptions)
 	return res
 }
 
-// Fatal ends the check with err.
+// Fatal ends the check with err. A nil error still fails the check.
 func (r *Run) Fatal(err error) {
+	if err == nil {
+		err = errors.New("snib: Fatal called with nil error")
+	}
 	panic(abort{err})
 }
 
@@ -270,60 +413,176 @@ func (r *Run) Must(err error) {
 	}
 }
 
-// InputSite locates a violation in a repository-relative input file.
-// Line is one-based. Use zero for an input without line numbers.
+// InputSite locates a violation or evidence item in a repository-relative file.
+// Line and Column are one-based byte offsets; zero means unknown.
 type InputSite struct {
-	File string
-	Line int
-	Key  string
+	File   string
+	Line   int
+	Column int
+	Key    string
 }
 
-// ReportInput records a data violation unless its key is exempt.
-func (r *Run) ReportInput(site InputSite, format string, args ...any) {
-	r.validateInput(site)
-	r.report(site, token.NoPos, format, args...)
+func (r *Run) validateID(id ID, requireKey bool) {
+	if !isValidIdent(id.Call) {
+		r.Fatalf("invalid call ID %q (must match ^[a-z][a-z0-9_]*$)", id.Call)
+	}
+	if !isValidIdent(id.Finding) {
+		r.Fatalf("invalid finding name %q (must match ^[a-z][a-z0-9_]*$)", id.Finding)
+	}
+	if requireKey {
+		if strings.TrimSpace(id.Key) == "" {
+			r.Fatalf("finding %s requires a non-blank key", id)
+		}
+	} else if id.Key != "" {
+		r.Fatalf("siteless finding %s must have an empty key", id)
+	}
 }
 
-func (r *Run) validateInput(site InputSite) {
-	if !fs.ValidPath(site.File) || site.File == "." || strings.Contains(site.File, `\`) || !filepath.IsLocal(site.File) || strings.TrimSpace(site.Key) == "" || site.Line < 0 {
+func (r *Run) registerBuiltinCall(callID string) {
+	if r.inPart {
+		r.Fatalf("RunPart %q cannot run a built-in check. Run checks from the rule instead", r.partName)
+	}
+	if !isValidIdent(callID) {
+		r.Fatalf("invalid call ID %q (must match ^[a-z][a-z0-9_]*$)", callID)
+	}
+	if r.builtinCalls[callID] {
+		r.Fatalf("duplicate call ID %q in rule", callID)
+	}
+	if r.customCalls[callID] {
+		r.Fatalf("call ID %q collides with a custom finding in the same rule", callID)
+	}
+	if r.builtinCalls == nil {
+		r.builtinCalls = map[string]bool{}
+	}
+	r.builtinCalls[callID] = true
+}
+
+func (r *Run) useCustomCall(callID string) {
+	if r.builtinCalls[callID] {
+		r.Fatalf("custom call ID %q collides with a built-in check in the same rule", callID)
+	}
+	if r.customCalls == nil {
+		r.customCalls = map[string]bool{}
+	}
+	r.customCalls[callID] = true
+}
+
+func (r *Run) validateInputSite(site InputSite) {
+	if !fs.ValidPath(site.File) || site.File == "." || strings.Contains(site.File, `\`) || !filepath.IsLocal(site.File) || site.Line < 0 || site.Column < 0 {
 		r.Fatalf("invalid input site %+v", site)
 	}
 }
 
-// Report records a summary without a site.
-func (r *Run) Report(format string, args ...any) {
-	r.report(InputSite{}, token.NoPos, format, args...)
-}
-
-// ReportAt records a violation at a Go source position unless key is exempt.
-// Use ReportInput for data and Report for a summary.
-func (r *Run) ReportAt(pos token.Pos, key, format string, args ...any) {
-	if strings.TrimSpace(key) == "" {
-		r.Fatalf("ReportAt requires a key")
-	}
-	if !pos.IsValid() || r.Corpus == nil {
-		r.Fatalf("ReportAt requires a Go position")
-	}
-	file, line := r.Go().fileLine(pos)
-	if file == "" || line <= 0 {
-		r.Fatalf("ReportAt position is outside the corpus")
-	}
-	r.report(InputSite{File: file, Line: line, Key: key}, pos, format, args...)
-}
-
-func (r *Run) report(site InputSite, pos token.Pos, format string, args ...any) {
+// ReportInput records a data violation unless its id is exempt.
+func (r *Run) ReportInput(site InputSite, id ID, format string, args ...any) {
 	if r.inPart {
 		r.Fatalf("RunPart %q cannot report a violation. Report from the rule instead", r.partName)
 	}
-	if site.Key != "" && r.Exempt(site.Key) {
+	r.validateInputSite(site)
+	r.validateID(id, true)
+	r.useCustomCall(id.Call)
+	site.Key = id.Key
+	r.reportViolation(id, site, token.NoPos, nil, format, args...)
+}
+
+// Report records a siteless violation. A siteless finding must have an empty
+// key and cannot be exempted.
+func (r *Run) Report(id ID, format string, args ...any) {
+	if r.inPart {
+		r.Fatalf("RunPart %q cannot report a violation. Report from the rule instead", r.partName)
+	}
+	r.validateID(id, false)
+	r.useCustomCall(id.Call)
+	r.violations = append(r.violations, Finding{
+		Call:    id.Call,
+		Name:    id.Finding,
+		Message: fmt.Sprintf(format, args...),
+	})
+}
+
+// ReportAt records a violation at a Go source position unless id is exempt.
+// Use ReportInput for data and Report for a siteless summary.
+func (r *Run) ReportAt(pos token.Pos, id ID, format string, args ...any) {
+	if r.inPart {
+		r.Fatalf("RunPart %q cannot report a violation. Report from the rule instead", r.partName)
+	}
+	r.validateID(id, true)
+	r.useCustomCall(id.Call)
+	if !pos.IsValid() || r.Corpus == nil {
+		r.Fatalf("ReportAt requires a Go position")
+	}
+	file, line, col := r.Go().fileLineCol(pos)
+	if file == "" || line <= 0 {
+		r.Fatalf("ReportAt position is outside the corpus")
+	}
+	r.reportViolation(id, InputSite{File: file, Line: line, Column: col, Key: id.Key}, pos, nil, format, args...)
+}
+
+func (r *Run) reportViolation(id ID, site InputSite, pos token.Pos, evidence []InputSite, format string, args ...any) {
+	if r.inPart {
+		r.Fatalf("RunPart %q cannot report a violation. Report from the rule instead", r.partName)
+	}
+	if id.Key != "" && r.exemptID(id) {
 		return
 	}
 	if pos.IsValid() && site.File == "" && r.Corpus != nil {
-		site.File, site.Line = r.Go().fileLine(pos)
+		site.File, site.Line, site.Column = r.Go().fileLineCol(pos)
 	}
 	r.violations = append(r.violations, Finding{
-		File: site.File, Line: site.Line, Key: site.Key,
-		Message: fmt.Sprintf(format, args...),
+		Call:     id.Call,
+		Name:     id.Finding,
+		File:     site.File,
+		Line:     site.Line,
+		Column:   site.Column,
+		Key:      id.Key,
+		Message:  fmt.Sprintf(format, args...),
+		Evidence: evidence,
+		pos:      pos,
+	})
+}
+
+// ReportMissingAnchor records a located missing-anchor finding on Result.MissingAnchors.
+func (r *Run) ReportMissingAnchor(site InputSite, format string, args ...any) {
+	if site.File != "" {
+		r.validateInputSite(site)
+	}
+	r.evidenceFailed = true
+	r.missingAnchors = append(r.missingAnchors, Finding{
+		File:    site.File,
+		Line:    site.Line,
+		Column:  site.Column,
+		Message: r.sanitizeDetail(fmt.Sprintf(format, args...)),
+	})
+}
+
+// RecordUnresolved records a located unresolved-evidence finding on Result.Unresolved.
+func (r *Run) RecordUnresolved(site InputSite, format string, args ...any) {
+	if site.File != "" {
+		r.validateInputSite(site)
+	}
+	r.evidenceFailed = true
+	r.addUnresolved(Finding{
+		File:    site.File,
+		Line:    site.Line,
+		Column:  site.Column,
+		Message: r.sanitizeDetail(fmt.Sprintf(format, args...)),
+		Reason:  ReasonUnresolvedEvidence,
+	})
+}
+
+func (r *Run) recordEvidenceUnresolved(pos token.Pos, format string, args ...any) {
+	r.evidenceFailed = true
+	var file string
+	var line, col int
+	if pos.IsValid() && r.Corpus != nil {
+		file, line, col = r.Go().fileLineCol(pos)
+	}
+	r.addUnresolved(Finding{
+		File:    file,
+		Line:    line,
+		Column:  col,
+		Message: r.sanitizeDetail(fmt.Sprintf(format, args...)),
+		Reason:  ReasonUnresolvedEvidence,
 		pos:     pos,
 	})
 }
@@ -333,9 +592,9 @@ func (r *Run) recordUnresolved(res Resolution) {
 		return
 	}
 	var file string
-	var line int
+	var line, col int
 	if res.pos.IsValid() && r.Corpus != nil {
-		file, line = r.Go().fileLine(res.pos)
+		file, line, col = r.Go().fileLineCol(res.pos)
 		if res.reason == ReasonUnknownImportName && r.Corpus.fixture {
 			if f, ok := r.Go().file(file); ok {
 				if err := f.importNameError(); err != nil {
@@ -347,6 +606,7 @@ func (r *Run) recordUnresolved(res Resolution) {
 	r.addUnresolved(Finding{
 		File:    file,
 		Line:    line,
+		Column:  col,
 		Message: r.sanitizeDetail(res.detail),
 		Reason:  res.reason,
 		pos:     res.pos,
@@ -358,6 +618,11 @@ func (r *Run) addUnresolved(f Finding) {
 		r.seenUnresolved = map[unresolvedKey]bool{}
 	}
 	key := unresolvedKey{pos: f.pos, reason: f.Reason}
+	if !f.pos.IsValid() {
+		key.file = f.File
+		key.line = f.Line
+		key.column = f.Column
+	}
 	if r.seenUnresolved[key] {
 		return
 	}
@@ -389,35 +654,63 @@ func (r *Run) sanitizeDetail(detail string) string {
 func sortFindings(items []Finding) {
 	sort.Slice(items, func(i, j int) bool {
 		a, b := items[i], items[j]
+		if a.Call != b.Call {
+			return a.Call < b.Call
+		}
 		if a.File != b.File {
 			return a.File < b.File
 		}
 		if a.Line != b.Line {
 			return a.Line < b.Line
 		}
-		if a.pos != b.pos {
-			return a.pos < b.pos
+		if a.Column != b.Column {
+			return a.Column < b.Column
 		}
-		if a.Message != b.Message {
-			return a.Message < b.Message
+		if a.Name != b.Name {
+			return a.Name < b.Name
 		}
 		if a.Key != b.Key {
 			return a.Key < b.Key
 		}
-		return a.Reason < b.Reason
+		if a.Reason != b.Reason {
+			return a.Reason < b.Reason
+		}
+		if a.pos != b.pos {
+			return a.pos < b.pos
+		}
+		return a.Message < b.Message
 	})
 }
 
-// Exempt reports whether key is exempt, and marks the exemption as used.
-func (r *Run) Exempt(key string) bool {
+func sortIDs(ids []ID) {
+	sort.Slice(ids, func(i, j int) bool {
+		a, b := ids[i], ids[j]
+		if a.Call != b.Call {
+			return a.Call < b.Call
+		}
+		if a.Finding != b.Finding {
+			return a.Finding < b.Finding
+		}
+		return a.Key < b.Key
+	})
+}
+
+func (r *Run) exemptID(id ID) bool {
+	if _, ok := r.exempt[id]; !ok {
+		return false
+	}
+	r.exempt[id] = true
+	return true
+}
+
+// Exempt reports whether id is exempt, and marks the exemption as used.
+func (r *Run) Exempt(id ID) bool {
 	if r.inPart {
 		r.Fatalf("RunPart %q cannot call Exempt; check exemptions from the rule instead", r.partName)
 	}
-	if _, ok := r.exempt[key]; !ok {
-		return false
-	}
-	r.exempt[key] = true
-	return true
+	r.validateID(id, true)
+	r.useCustomCall(id.Call)
+	return r.exemptID(id)
 }
 
 // Expect fails the check when a selection is empty.
@@ -427,72 +720,316 @@ func (r *Run) Expect(n int, what string) {
 	}
 }
 
+// Projection selects whether Go evidence extracts constant string values or
+// named constant identities.
+type Projection int
+
+const (
+	// Value extracts the constant string value from the type checker.
+	Value Projection = iota
+	// ByIdentity extracts a named constant's identity ("pkgDir.Name").
+	ByIdentity
+)
+
+func (p Projection) String() string {
+	switch p {
+	case Value:
+		return "Value"
+	case ByIdentity:
+		return "ByIdentity"
+	default:
+		return fmt.Sprintf("Projection(%d)", p)
+	}
+}
+
 // Item identifies a comparison key at its declaration.
 type Item struct {
-	pos  token.Pos
-	site InputSite
+	pos     token.Pos
+	site    InputSite
+	proj    Projection
+	derived bool
 }
 
 // GoItem identifies key at a Go position in this corpus.
 func GoItem(key string, pos token.Pos) Item {
-	return Item{pos: pos, site: InputSite{Key: key}}
+	return Item{pos: pos, site: InputSite{Key: key}, proj: Value}
 }
 
-// InputItem identifies a data entry by its site and exemption key.
+// InputItem identifies a data entry by its site and key.
 func InputItem(site InputSite) Item {
-	return Item{site: site}
+	return Item{site: site, proj: Value}
 }
 
-// Side names one source of a set. An empty set needs an explicit reason.
+// Key returns the item's comparison key.
+func (i Item) Key() string { return i.site.Key }
+
+// Site returns the item's located site.
+func (i Item) Site() InputSite { return i.site }
+
+// Derived reports whether the item came from a derived collection whose
+// compiler representation has already merged duplicates.
+func (i Item) Derived() bool { return i.derived }
+
+// AsDerived returns a copy of i marked as derived.
+func (i Item) AsDerived() Item {
+	i.derived = true
+	return i
+}
+
+// WithKey returns a copy of i with its key replaced, keeping its site and metadata.
+func (i Item) WithKey(key string) Item {
+	i.site.Key = key
+	return i
+}
+
+// Projection returns whether i carries a string value or a named constant identity.
+func (i Item) Projection() Projection { return i.proj }
+
+// Side names one source of a collection. An empty side needs a nonblank AllowEmptyReason.
 type Side struct {
 	Name             string
 	Items            []Item
 	AllowEmptyReason string
 }
 
-// Agree reports each key present on only one side at the site that declares it.
-// Both sides are validated before any difference consumes an exemption.
-func (r *Run) Agree(left, right Side) {
-	if strings.TrimSpace(left.Name) == strings.TrimSpace(right.Name) {
-		r.Fatalf("comparison needs distinct side names, got %q and %q", left.Name, right.Name)
-	}
-	a, b := r.indexSide(left), r.indexSide(right)
-	reportMissing := func(have, want map[string]Item, name string) {
-		for _, key := range sortedKeys(have) {
-			if _, ok := want[key]; !ok {
-				item := have[key]
-				r.report(item.site, item.pos, "%s is missing %q", name, key)
-			}
-		}
-	}
-	reportMissing(a, b, right.Name)
-	reportMissing(b, a, left.Name)
+type resolvedItem struct {
+	key     string
+	site    InputSite
+	pos     token.Pos
+	proj    Projection
+	derived bool
 }
 
-func (r *Run) indexSide(side Side) map[string]Item {
+func (r *Run) resolveSide(callID string, side Side) ([]resolvedItem, bool) {
 	if strings.TrimSpace(side.Name) == "" {
 		r.Fatalf("comparison needs a side name")
 	}
-	if len(side.Items) == 0 && strings.TrimSpace(side.AllowEmptyReason) == "" {
+	if len(side.Items) == 0 {
+		if strings.TrimSpace(side.AllowEmptyReason) != "" {
+			return nil, true
+		}
+		if side.Items == nil && r.evidenceFailed {
+			return nil, false
+		}
 		r.Fatalf("empty comparison side %q", side.Name)
 	}
-	items := make(map[string]Item, len(side.Items))
+	out := make([]resolvedItem, 0, len(side.Items))
 	for _, item := range side.Items {
-		key := item.site.Key
-		if _, found := items[key]; found {
-			r.Fatalf("duplicate key %q in %s", key, side.Name)
-		}
+		var site InputSite
 		if item.pos.IsValid() {
-			file, line := r.Go().fileLine(item.pos)
-			if strings.TrimSpace(key) == "" || file == "" || line <= 0 {
-				r.Fatalf("invalid Go item %q in %s", key, side.Name)
+			if r.Corpus == nil {
+				r.Fatalf("invalid Go item %q in %s: no corpus", item.site.Key, side.Name)
 			}
+			file, line, col := r.Go().fileLineCol(item.pos)
+			if file == "" || line <= 0 {
+				r.Fatalf("invalid Go item %q in %s: position outside corpus", item.site.Key, side.Name)
+			}
+			site = InputSite{File: file, Line: line, Column: col, Key: item.site.Key}
 		} else {
-			r.validateInput(item.site)
+			r.validateInputSite(item.site)
+			site = item.site
 		}
-		items[key] = item
+		if strings.TrimSpace(site.Key) == "" {
+			r.Fatal(&SiteError{
+				Call:    callID,
+				File:    site.File,
+				Line:    site.Line,
+				Column:  site.Column,
+				Message: fmt.Sprintf("blank key in %s", side.Name),
+			})
+		}
+		out = append(out, resolvedItem{
+			key:     site.Key,
+			site:    site,
+			pos:     item.pos,
+			proj:    item.proj,
+			derived: item.derived,
+		})
 	}
-	return items
+	return out, true
+}
+
+func (r *Run) checkProjections(callID string, sides ...[]resolvedItem) {
+	var have bool
+	var want Projection
+	for _, items := range sides {
+		for _, item := range items {
+			if !have {
+				want = item.proj
+				have = true
+				continue
+			}
+			if item.proj != want {
+				r.Fatalf("mixed projections in %s: cannot compare %s and %s items", callID, want, item.proj)
+			}
+		}
+	}
+}
+
+func (r *Run) validateTwoSideNames(left, right Side) {
+	if strings.TrimSpace(left.Name) == "" || strings.TrimSpace(right.Name) == "" {
+		r.Fatalf("comparison needs a side name")
+	}
+	if strings.TrimSpace(left.Name) == strings.TrimSpace(right.Name) {
+		r.Fatalf("comparison needs distinct side names, got %q and %q", left.Name, right.Name)
+	}
+}
+
+// ExactCoverage checks that each key occurs exactly once on each side and that
+// both sides hold the same keys.
+func (r *Run) ExactCoverage(callID string, declared, registered Side) {
+	r.registerBuiltinCall(callID)
+	r.validateTwoSideNames(declared, registered)
+	declItems, ok1 := r.resolveSide(callID, declared)
+	regItems, ok2 := r.resolveSide(callID, registered)
+	if !ok1 || !ok2 {
+		return
+	}
+	r.checkProjections(callID, declItems, regItems)
+
+	declFirst := make(map[string]resolvedItem, len(declItems))
+	var declDups []struct {
+		dup   resolvedItem
+		first resolvedItem
+	}
+	for _, item := range declItems {
+		if first, exists := declFirst[item.key]; exists {
+			declDups = append(declDups, struct {
+				dup   resolvedItem
+				first resolvedItem
+			}{dup: item, first: first})
+		} else {
+			declFirst[item.key] = item
+		}
+	}
+
+	regFirst := make(map[string]resolvedItem, len(regItems))
+	var regDups []struct {
+		dup   resolvedItem
+		first resolvedItem
+	}
+	for _, item := range regItems {
+		if first, exists := regFirst[item.key]; exists {
+			regDups = append(regDups, struct {
+				dup   resolvedItem
+				first resolvedItem
+			}{dup: item, first: first})
+		} else {
+			regFirst[item.key] = item
+		}
+	}
+
+	for _, d := range declDups {
+		id := ID{Call: callID, Finding: "duplicate_in_declared", Key: d.dup.key}
+		r.reportViolation(id, d.dup.site, d.dup.pos, []InputSite{d.first.site}, "duplicate key %q in %s", d.dup.key, declared.Name)
+	}
+	for _, d := range regDups {
+		id := ID{Call: callID, Finding: "duplicate_in_registered", Key: d.dup.key}
+		r.reportViolation(id, d.dup.site, d.dup.pos, []InputSite{d.first.site}, "duplicate key %q in %s", d.dup.key, registered.Name)
+	}
+	for _, key := range sortedKeys(declFirst) {
+		if _, ok := regFirst[key]; !ok {
+			item := declFirst[key]
+			id := ID{Call: callID, Finding: "only_in_declared", Key: key}
+			r.reportViolation(id, item.site, item.pos, nil, "%s is missing %q", registered.Name, key)
+		}
+	}
+	for _, key := range sortedKeys(regFirst) {
+		if _, ok := declFirst[key]; !ok {
+			item := regFirst[key]
+			id := ID{Call: callID, Finding: "only_in_registered", Key: key}
+			r.reportViolation(id, item.site, item.pos, nil, "%s is missing %q", declared.Name, key)
+		}
+	}
+}
+
+// EquivalentSets checks that both sides hold the same distinct keys.
+// Repetition and order are ignored.
+func (r *Run) EquivalentSets(callID string, left, right Side) {
+	r.registerBuiltinCall(callID)
+	r.validateTwoSideNames(left, right)
+	leftItems, ok1 := r.resolveSide(callID, left)
+	rightItems, ok2 := r.resolveSide(callID, right)
+	if !ok1 || !ok2 {
+		return
+	}
+	r.checkProjections(callID, leftItems, rightItems)
+
+	leftFirst := make(map[string]resolvedItem, len(leftItems))
+	for _, item := range leftItems {
+		if _, exists := leftFirst[item.key]; !exists {
+			leftFirst[item.key] = item
+		}
+	}
+	rightFirst := make(map[string]resolvedItem, len(rightItems))
+	for _, item := range rightItems {
+		if _, exists := rightFirst[item.key]; !exists {
+			rightFirst[item.key] = item
+		}
+	}
+
+	for _, key := range sortedKeys(leftFirst) {
+		if _, ok := rightFirst[key]; !ok {
+			item := leftFirst[key]
+			id := ID{Call: callID, Finding: "only_in_left", Key: key}
+			r.reportViolation(id, item.site, item.pos, nil, "%s is missing %q", right.Name, key)
+		}
+	}
+	for _, key := range sortedKeys(rightFirst) {
+		if _, ok := leftFirst[key]; !ok {
+			item := rightFirst[key]
+			id := ID{Call: callID, Finding: "only_in_right", Key: key}
+			r.reportViolation(id, item.site, item.pos, nil, "%s is missing %q", left.Name, key)
+		}
+	}
+}
+
+// Subset checks that every member key appears in allowed.
+func (r *Run) Subset(callID string, members, allowed Side) {
+	r.registerBuiltinCall(callID)
+	r.validateTwoSideNames(members, allowed)
+	memberItems, ok1 := r.resolveSide(callID, members)
+	allowedItems, ok2 := r.resolveSide(callID, allowed)
+	if !ok1 || !ok2 {
+		return
+	}
+	r.checkProjections(callID, memberItems, allowedItems)
+
+	allowedSet := make(map[string]bool, len(allowedItems))
+	for _, item := range allowedItems {
+		allowedSet[item.key] = true
+	}
+	for _, item := range memberItems {
+		if !allowedSet[item.key] {
+			id := ID{Call: callID, Finding: "not_allowed", Key: item.key}
+			r.reportViolation(id, item.site, item.pos, nil, "%q in %s is not in %s", item.key, members.Name, allowed.Name)
+		}
+	}
+}
+
+// Unique checks that no key occurs more than once in members.
+func (r *Run) Unique(callID string, members Side) {
+	r.registerBuiltinCall(callID)
+	items, ok := r.resolveSide(callID, members)
+	if !ok {
+		return
+	}
+	r.checkProjections(callID, items)
+	for _, item := range items {
+		if item.derived {
+			r.Fatalf("Unique cannot check derived items in %s", members.Name)
+		}
+	}
+
+	firstSeen := make(map[string]resolvedItem, len(items))
+	for _, item := range items {
+		if first, exists := firstSeen[item.key]; exists {
+			id := ID{Call: callID, Finding: "duplicate", Key: item.key}
+			r.reportViolation(id, item.site, item.pos, []InputSite{first.site}, "duplicate key %q in %s", item.key, members.Name)
+		} else {
+			firstSeen[item.key] = item
+		}
+	}
 }
 
 func sortedKeys[V any](m map[string]V) []string {

@@ -68,7 +68,7 @@ func check(runtime string) {
 								key, status := r.StringValue(f, r.Argument(c, 0), dynamic)
 								got = append(got, answer{key, status})
 								if status == snib.StringConstant && (key == "PATH" || strict && key != "HOME") {
-									r.ReportAt(c.Pos(), f.Site(c.Pos()), "forbidden key")
+									r.ReportAt(c.Pos(), snib.ID{Call: "env", Finding: "forbidden_key", Key: f.Site(c.Pos())}, "forbidden key")
 								}
 							}, snib.Identity{Pkg: "os", Name: "Getenv"})
 						}
@@ -79,7 +79,7 @@ func check(runtime string) {
 							t.Fatal(got)
 						}
 						snibtest.Expect(t, res, snibtest.Unresolved, 1)
-						snibtest.ExpectSite(t, res.Unresolved, file, 5, "")
+						snibtest.ExpectSite(t, res.Unresolved, file, 5, 45, snib.ID{})
 						if len(res.Violations) != 0 {
 							t.Fatal(res)
 						}
@@ -90,15 +90,26 @@ func check(runtime string) {
 					if !slices.Equal(got, want) {
 						t.Fatalf("argument answers %v, want %v", got, want)
 					}
-					lines := []int{8, 9, 10, 11, 12}
+					sites := []snib.Finding{
+						{Call: "env", Name: "forbidden_key", File: file, Line: 8, Column: 2, Key: file + ":check"},
+						{Call: "env", Name: "forbidden_key", File: file, Line: 9, Column: 2, Key: file + ":check"},
+						{Call: "env", Name: "forbidden_key", File: file, Line: 10, Column: 2, Key: file + ":check"},
+						{Call: "env", Name: "forbidden_key", File: file, Line: 11, Column: 2, Key: file + ":check"},
+						{Call: "env", Name: "forbidden_key", File: file, Line: 12, Column: 2, Key: file + ":check"},
+					}
 					if strict {
-						lines = append(lines, 14, 15, 17)
+						sites = []snib.Finding{
+							{Call: "calls_to", Name: "value_use", File: file, Line: 15, Column: 10, Key: file + ":check"},
+							{Call: "calls_to", Name: "value_use", File: file, Line: 17, Column: 10, Key: file + ":check"},
+							{Call: "env", Name: "forbidden_key", File: file, Line: 8, Column: 2, Key: file + ":check"},
+							{Call: "env", Name: "forbidden_key", File: file, Line: 9, Column: 2, Key: file + ":check"},
+							{Call: "env", Name: "forbidden_key", File: file, Line: 10, Column: 2, Key: file + ":check"},
+							{Call: "env", Name: "forbidden_key", File: file, Line: 11, Column: 2, Key: file + ":check"},
+							{Call: "env", Name: "forbidden_key", File: file, Line: 12, Column: 2, Key: file + ":check"},
+							{Call: "string_value", Name: "not_constant", File: file, Line: 14, Column: 3, Key: file + ":check"},
+						}
 					}
-					snibtest.Expect(t, res, snibtest.Violates, len(lines))
-					var sites []snib.Finding
-					for _, line := range lines {
-						sites = append(sites, snib.Finding{File: file, Line: line, Key: file + ":check"})
-					}
+					snibtest.Expect(t, res, snibtest.Violates, len(sites))
 					snibtest.ExpectSites(t, res.Violations, sites)
 				})
 			}

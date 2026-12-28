@@ -63,22 +63,43 @@ func (f *GoFile) EnclosingFunc(pos token.Pos) *ast.FuncDecl {
 	return nil
 }
 
-// Site keys pos as "file:Func" by the bare name of the function holding it, or
-// "file:<package>" for a package-level declaration.
+func funcSiteName(fn *ast.FuncDecl) string {
+	if fn.Recv == nil || len(fn.Recv.List) == 0 {
+		return fn.Name.Name
+	}
+	expr := ast.Unparen(fn.Recv.List[0].Type)
+	ptr := false
+	if star, ok := expr.(*ast.StarExpr); ok {
+		ptr = true
+		expr = ast.Unparen(star.X)
+	}
+	name := typeName(expr)
+	if name == "" {
+		return fn.Name.Name
+	}
+	if ptr {
+		return "(*" + name + ")." + fn.Name.Name
+	}
+	return name + "." + fn.Name.Name
+}
+
+// Site keys pos as "file:Func" for a function, "file:T.Name" or
+// "file:(*T).Name" for a method, or "file:<package>" for a package-level
+// declaration.
 func (f *GoFile) Site(pos token.Pos) string {
 	if f.corpus != nil {
 		if tf := f.corpus.Fset.File(pos); tf != nil {
 			off := tf.Offset(pos)
 			for _, fn := range f.funcs {
 				if fn.start <= off && off < fn.end {
-					return f.Rel + ":" + fn.name
+					return f.Rel + ":" + fn.site
 				}
 			}
 			return f.Rel + ":<package>"
 		}
 	}
 	if fn := f.EnclosingFunc(pos); fn != nil {
-		return f.Rel + ":" + fn.Name.Name
+		return f.Rel + ":" + funcSiteName(fn)
 	}
 	return f.Rel + ":<package>"
 }

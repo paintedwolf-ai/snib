@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 
@@ -171,35 +172,39 @@ func Expect(t *testing.T, res snib.Result, want Outcome, count int) {
 }
 
 // ExpectSite asserts that findings contains at least one entry matching file,
-// line, and key.
-func ExpectSite(t *testing.T, findings []snib.Finding, file string, line int, key string) {
+// line, column, and id.
+func ExpectSite(t *testing.T, findings []snib.Finding, file string, line, column int, id snib.ID) {
 	t.Helper()
-	enrolled.expectSite(t, findings, file, line, key)
+	enrolled.expectSite(t, findings, file, line, column, id)
 }
 
-func (c coverage) expectSite(t *testing.T, findings []snib.Finding, file string, line int, key string) {
+func (c coverage) expectSite(t *testing.T, findings []snib.Finding, file string, line, column int, id snib.ID) {
 	t.Helper()
 	for _, f := range findings {
-		if f.File == file && f.Line == line && f.Key == key {
+		if f.File == file && f.Line == line && f.Column == column &&
+			f.Call == id.Call && f.Name == id.Finding && f.Key == id.Key {
 			c.record(f)
 			return
 		}
 	}
-	t.Fatalf("no finding at %s:%d (key %q) in:\n%s", file, line, key, formatFindings(findings))
+	t.Fatalf("no finding at %s:%d:%d (%s) in:\n%s", file, line, column, id, formatFindings(findings))
 }
 
 // ExpectSites asserts that findings has the same length as want and matches
-// each entry's File, Line, and Key in order.
+// each entry's Call, Name, File, Line, Column, Key, and Evidence in order.
 func ExpectSites(t *testing.T, findings []snib.Finding, want []snib.Finding) {
 	t.Helper()
 	if len(findings) != len(want) {
 		t.Fatalf("got %d findings, want %d:\ngot:\n%s\nwant:\n%s", len(findings), len(want), formatFindings(findings), formatFindings(want))
 	}
 	for i := range want {
-		if findings[i].File != want[i].File || findings[i].Line != want[i].Line || findings[i].Key != want[i].Key {
-			t.Fatalf("finding[%d] = (%q, %d, %q), want (%q, %d, %q):\ngot:\n%s",
-				i, findings[i].File, findings[i].Line, findings[i].Key,
-				want[i].File, want[i].Line, want[i].Key,
+		g, w := findings[i], want[i]
+		if g.Call != w.Call || g.Name != w.Name ||
+			g.File != w.File || g.Line != w.Line || g.Column != w.Column || g.Key != w.Key ||
+			!slices.Equal(g.Evidence, w.Evidence) {
+			t.Fatalf("finding[%d] = (%q/%q %q:%d:%d key=%q evidence=%+v), want (%q/%q %q:%d:%d key=%q evidence=%+v):\ngot:\n%s",
+				i, g.Call, g.Name, g.File, g.Line, g.Column, g.Key, g.Evidence,
+				w.Call, w.Name, w.File, w.Line, w.Column, w.Key, w.Evidence,
 				formatFindings(findings))
 		}
 	}

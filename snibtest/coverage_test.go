@@ -3,6 +3,7 @@ package snibtest
 import (
 	"fmt"
 	"os"
+	"reflect"
 	"slices"
 	"testing"
 
@@ -17,7 +18,7 @@ func forbid(name string) snib.Invariant {
 		Check: func(r *snib.Run) {
 			f := r.GoFile("p.go")
 			if f.Syntax().Name.Name == "bad" {
-				r.ReportAt(f.Syntax().Name.Pos(), name, "forbidden package")
+				r.ReportAt(f.Syntax().Name.Pos(), snib.ID{Call: "pkg_check", Finding: "forbidden", Key: name}, "forbidden package")
 			}
 		},
 	}
@@ -28,7 +29,7 @@ var packages = snib.Family{Name: "packages", Invariants: []snib.Invariant{
 }}
 
 func TestMain(m *testing.M) {
-	os.Exit(Run(m, packages, enums))
+	os.Exit(Run(m, packages, enums, collections))
 }
 
 func TestPackageNames(t *testing.T) {
@@ -43,14 +44,12 @@ func TestPackageNames(t *testing.T) {
 				res := snib.Evaluate(c, Rule(t, packages, rule.Name))
 				Expect(t, res, tc.want, 1)
 				if tc.want == Violates {
-					ExpectSites(t, res.Violations, []snib.Finding{{File: "p.go", Line: 1, Key: rule.Name}})
+					ExpectSites(t, res.Violations, []snib.Finding{{Call: "pkg_check", Name: "forbidden", File: "p.go", Line: 1, Column: 9, Key: rule.Name}})
 				}
 			}
 		})
 	}
 }
-
-var _ map[snib.Finding]struct{}
 
 func TestCoverage(t *testing.T) {
 	other := snib.Family{Name: "other", Invariants: []snib.Invariant{forbid("m")}}
@@ -74,24 +73,24 @@ func TestCoverage(t *testing.T) {
 		t.Fatalf("unexpected rule %s/%s", res.Family, res.Rule)
 	}
 	again := snib.Evaluate(bad, Bare(rule))
-	if !slices.Equal(res.Violations, again.Violations) {
+	if !reflect.DeepEqual(res.Violations, again.Violations) {
 		t.Fatalf("repeated evaluation changed findings: %+v vs %+v", res.Violations, again.Violations)
 	}
 	changed := res.Violations[0]
 	changed.Key = "z"
-	rules.expectSite(t, []snib.Finding{changed}, "p.go", 1, "z")
+	rules.expectSite(t, []snib.Finding{changed}, "p.go", 1, 9, snib.ID{Call: "pkg_check", Finding: "forbidden", Key: "z"})
 	unbound := snib.Evaluate(bad, forbid("m"))
-	rules.expectSite(t, unbound.Violations, "p.go", 1, "m")
+	rules.expectSite(t, unbound.Violations, "p.go", 1, 9, snib.ID{Call: "pkg_check", Finding: "forbidden", Key: "m"})
 	check("other/m", "packages/a", "packages/m", "packages/z")
 	for _, tc := range []struct {
 		family snib.Family
 		name   string
 	}{{other, "m"}, {packages, "z"}, {packages, "a"}} {
 		r := snib.Evaluate(bad, Rule(t, tc.family, tc.name))
-		rules.expectSite(t, r.Violations, "p.go", 1, tc.name)
+		rules.expectSite(t, r.Violations, "p.go", 1, 9, snib.ID{Call: "pkg_check", Finding: "forbidden", Key: tc.name})
 	}
 	check("packages/m")
-	rules.expectSite(t, res.Violations, "p.go", 1, "m")
+	rules.expectSite(t, res.Violations, "p.go", 1, 9, snib.ID{Call: "pkg_check", Finding: "forbidden", Key: "m"})
 	check()
 }
 
@@ -106,7 +105,7 @@ func TestExternalTargetCoverage(t *testing.T) {
 			Check: func(r *snib.Run) {
 				f := r.GoFile("p.go")
 				r.RefsTo(f, f.Syntax(), func(ref snib.Reference) {
-					r.ReportAt(ref.Pos, "exit", "forbidden exit")
+					r.ReportAt(ref.Pos, snib.ID{Call: "no_exit", Finding: "exit", Key: "exit"}, "forbidden exit")
 				}, snib.Identity{Pkg: "os", Name: target})
 			},
 		}}}
@@ -122,7 +121,7 @@ func TestExternalTargetCoverage(t *testing.T) {
 			}
 		} else {
 			Expect(t, res, Violates, 1)
-			rules.expectSite(t, res.Violations, "p.go", 3, "exit")
+			rules.expectSite(t, res.Violations, "p.go", 3, 13, snib.ID{Call: "no_exit", Finding: "exit", Key: "exit"})
 			if len(rules.missing()) != 0 {
 				t.Fatalf("missing %v", rules.missing())
 			}

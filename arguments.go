@@ -25,9 +25,9 @@ func (p UsePolicy) validate(r *Run) {
 	}
 }
 
-func (p UsePolicy) apply(r *Run, f *GoFile, pos token.Pos) {
+func (p UsePolicy) apply(r *Run, f *GoFile, pos token.Pos, call, finding string) {
 	if p.report {
-		r.ReportAt(pos, f.Site(pos), "%s", p.text)
+		r.ReportAt(pos, ID{Call: call, Finding: finding, Key: f.Site(pos)}, "%s", p.text)
 	}
 }
 
@@ -46,7 +46,7 @@ func (r *Run) CallsTo(f *GoFile, node ast.Node, values UsePolicy, visit func(*as
 			visit(ref.Node.(*ast.CallExpr), ref.Object)
 			return
 		}
-		values.apply(r, f, ref.Pos)
+		values.apply(r, f, ref.Pos, "calls_to", "value_use")
 	}, targets...)
 }
 
@@ -88,7 +88,7 @@ func (r *Run) StringValue(f *GoFile, expr ast.Expr, dynamic UsePolicy) (string, 
 	}
 	value, status := r.constantString(f, expr)
 	if status == NotConstant {
-		dynamic.apply(r, f, expr.Pos())
+		dynamic.apply(r, f, expr.Pos(), "string_value", "not_constant")
 	}
 	return value, status
 }

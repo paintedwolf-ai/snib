@@ -21,7 +21,7 @@ func TestRecordUnresolvedSameLineAndDedup(t *testing.T) {
 		Name:    "unresolved-same-line",
 		Claim:   "Rules sharing a scan must observe the same failures so evaluation order cannot hide a finding.",
 		Anchors: []Anchor{Func("internal/a", "f")},
-		Exempt:  []Exemption{{Key: "internal/a/a.go:f", Reason: "should not hide unresolved"}},
+		Exempt:  []Exemption{{Call: "custom", Finding: "check", Key: "internal/a/a.go:f", Reason: "should not hide unresolved"}},
 		Check: func(r *Run) {
 			f := r.GoFile("internal/a/a.go")
 			var idents []*ast.Ident
@@ -39,7 +39,7 @@ func TestRecordUnresolvedSameLineAndDedup(t *testing.T) {
 			pos2 := idents[2].Pos()
 
 			// Consume the exemption so it is not stale; it must still not hide unresolved findings.
-			_ = r.Exempt(f.Site(pos1))
+			_ = r.Exempt(ID{Call: "custom", Finding: "check", Key: f.Site(pos1)})
 
 			detail := r.ModuleDir() + "/internal/a/a.go:3: missing info"
 			r.recordUnresolved(Resolution{
@@ -234,18 +234,18 @@ func TestRunPartRejectsReportingAndExempt(t *testing.T) {
 	}{
 		{
 			name: "Report",
-			call: func(r *Run) { r.Report("bad thing") },
+			call: func(r *Run) { r.Report(ID{Call: "custom", Finding: "bad"}, "bad thing") },
 		},
 		{
 			name: "ReportAt",
 			call: func(r *Run) {
 				f := r.GoFile("internal/a/a.go")
-				r.ReportAt(f.Syntax().Package, "internal/a/a.go:f", "bad thing")
+				r.ReportAt(f.Syntax().Package, ID{Call: "custom", Finding: "bad", Key: "internal/a/a.go:f"}, "bad thing")
 			},
 		},
 		{
 			name: "Exempt",
-			call: func(r *Run) { _ = r.Exempt("internal/a/a.go:f") },
+			call: func(r *Run) { _ = r.Exempt(ID{Call: "custom", Finding: "bad", Key: "internal/a/a.go:f"}) },
 		},
 	}
 
@@ -310,7 +310,7 @@ func TestRunPartRejectsReportingAndExempt(t *testing.T) {
 			Anchors: []Anchor{Func("internal/a", "f")},
 			Check: func(r *Run) {
 				RunPart(r, "", func(rec *Run) (int, error) {
-					rec.Report("bad thing")
+					rec.Report(ID{Call: "custom", Finding: "bad"}, "bad thing")
 					return 1, nil
 				})
 			},
@@ -321,6 +321,75 @@ func TestRunPartRejectsReportingAndExempt(t *testing.T) {
 		}
 		if !strings.Contains(res.Err.Error(), "empty") {
 			t.Fatalf("Err = %q, want message mentioning empty part name", res.Err.Error())
+		}
+	})
+}
+
+func TestFatalNilAlwaysFails(t *testing.T) {
+	t.Parallel()
+
+	corpus := syntacticFixture(t, syntacticRootLayout, map[string]string{
+		"internal/a/a.go": "package a\n\nfunc f() {}\n",
+	})
+	defer corpus.Close()
+
+	t.Run("direct Fatal(nil)", func(t *testing.T) {
+		t.Parallel()
+		rule := Invariant{
+			Name:    "fatal-nil",
+			Claim:   "Fatal(nil) must fail the evaluation.",
+			Anchors: []Anchor{Func("internal/a", "f")},
+			Check: func(r *Run) {
+				r.Fatal(nil)
+			},
+		}
+		res := Evaluate(corpus, rule)
+		if res.Err == nil || !res.Failed() {
+			t.Fatalf("expected Err != nil on Fatal(nil), got:\n%s", res)
+		}
+	})
+
+	t.Run("Fatal(nil) inside RunPart", func(t *testing.T) {
+		t.Parallel()
+		rule := Invariant{
+			Name:    "fatal-nil-part",
+			Claim:   "Fatal(nil) inside RunPart must fail the evaluation.",
+			Anchors: []Anchor{Func("internal/a", "f")},
+			Check: func(r *Run) {
+				RunPart(r, "nil-fatal-part", func(rec *Run) (int, error) {
+					rec.Fatal(nil)
+					return 0, nil
+				})
+			},
+		}
+		res := Evaluate(corpus, rule)
+		if res.Err == nil || !res.Failed() {
+			t.Fatalf("expected Err != nil on RunPart Fatal(nil), got:\n%s", res)
+		}
+	})
+
+	t.Run("RunPart replays missing anchors", func(t *testing.T) {
+		t.Parallel()
+		shared := func(r *Run) int {
+			return RunPart(r, "missing-anchor-part", func(rec *Run) (int, error) {
+				rec.ReportMissingAnchor(InputSite{File: "internal/a/a.go", Line: 3, Column: 6}, "missing anchor")
+				return 0, nil
+			})
+		}
+		for _, name := range []string{"reader-a", "reader-b"} {
+			res := Evaluate(corpus, Invariant{
+				Name:    name,
+				Claim:   "RunPart must replay missing anchors to every caller.",
+				Anchors: []Anchor{Func("internal/a", "f")},
+				Check:   func(r *Run) { _ = shared(r) },
+			})
+			if len(res.MissingAnchors) != 1 {
+				t.Fatalf("%s: got %d missing anchors, want 1:\n%s", name, len(res.MissingAnchors), res)
+			}
+			got := res.MissingAnchors[0]
+			if got.File != "internal/a/a.go" || got.Line != 3 || got.Column != 6 {
+				t.Fatalf("%s: missing anchor = %+v, want internal/a/a.go:3:6", name, got)
+			}
 		}
 	})
 }

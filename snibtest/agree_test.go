@@ -19,7 +19,7 @@ var enums = snib.Family{Name: "agreement", Invariants: []snib.Invariant{{
 		right := snib.Side{Name: "TypeScript", Items: []snib.Item{snib.InputItem(snib.InputSite{
 			File: "values.ts", Line: 2, Key: strings.TrimSpace(r.Text("values.ts")),
 		})}}
-		r.Agree(left, right)
+		r.ExactCoverage("enum_cov", left, right)
 	},
 }}}
 
@@ -37,13 +37,13 @@ func TestEnumAgreement(t *testing.T) {
 		Expect(t, res, tc.want, 2)
 		if tc.want == Violates {
 			ExpectSites(t, res.Violations, []snib.Finding{
-				{File: "values.go", Line: 2, Key: "alpha"},
-				{File: "values.ts", Line: 2, Key: "beta"},
+				{Call: "enum_cov", Name: "only_in_declared", File: "values.go", Line: 2, Column: 1, Key: "alpha"},
+				{Call: "enum_cov", Name: "only_in_registered", File: "values.ts", Line: 2, Column: 0, Key: "beta"},
 			})
-			rule.Exempt = []snib.Exemption{{Key: "alpha", Reason: "migration"}}
+			rule.Exempt = []snib.Exemption{{Call: "enum_cov", Finding: "only_in_declared", Key: "alpha", Reason: "migration"}}
 			res = snib.Evaluate(c, rule)
 			Expect(t, res, Violates, 1)
-			ExpectSite(t, res.Violations, "values.ts", 2, "beta")
+			ExpectSite(t, res.Violations, "values.ts", 2, 0, snib.ID{Call: "enum_cov", Finding: "only_in_registered", Key: "beta"})
 		}
 	}
 }
@@ -73,14 +73,14 @@ func TestStrategyAgreement(t *testing.T) {
 					name, _ := r.StringValue(r.GoFile("strategies.go"), key, snib.ReportUse("strategy must be constant"))
 					documented = append(documented, snib.GoItem(name, key.Pos()))
 				}
-				r.Agree(snib.Side{Name: "declared", Items: []snib.Item{native, manual}},
+				r.ExactCoverage("strat_cov", snib.Side{Name: "declared", Items: []snib.Item{native, manual}},
 					snib.Side{Name: "documented", Items: documented})
 			},
 		}
 		res := snib.Evaluate(c, rule)
 		Expect(t, res, tc.want, 1)
 		if tc.want == Violates {
-			ExpectSite(t, res.Violations, "strategies.go", 3, "manual")
+			ExpectSite(t, res.Violations, "strategies.go", 3, 1, snib.ID{Call: "strat_cov", Finding: "only_in_declared", Key: "manual"})
 		}
 	}
 }
@@ -94,28 +94,29 @@ func TestAgreementInputs(t *testing.T) {
 	for _, tc := range []struct {
 		left, right snib.Side
 		want        Outcome
+		finding     string
 	}{
-		{empty, snib.Side{Name: "registered"}, Fails},
-		{allowed, snib.Side{Name: "registered", AllowEmptyReason: "optional feature"}, Passes},
-		{empty, got, Fails},
-		{got, empty, Fails},
-		{allowed, got, Violates},
-		{got, allowed, Violates},
-		{snib.Side{Name: "declared", AllowEmptyReason: " "}, got, Fails},
-		{got, got, Fails},
-		{snib.Side{Items: got.Items}, got, Fails},
-		{snib.Side{Name: "declared", Items: []snib.Item{item, item}}, got, Fails},
-		{snib.Side{Name: "declared", Items: []snib.Item{{}}}, got, Fails},
-		{snib.Side{Name: "declared", Items: []snib.Item{snib.GoItem("alpha", token.NoPos)}}, got, Fails},
-		{snib.Side{Name: "declared", Items: []snib.Item{snib.InputItem(snib.InputSite{File: "../x", Key: "alpha"})}}, got, Fails},
+		{empty, snib.Side{Name: "registered"}, Fails, ""},
+		{allowed, snib.Side{Name: "registered", AllowEmptyReason: "optional feature"}, Passes, ""},
+		{empty, got, Fails, ""},
+		{got, empty, Fails, ""},
+		{allowed, got, Violates, "only_in_registered"},
+		{got, allowed, Violates, "only_in_declared"},
+		{snib.Side{Name: "declared", AllowEmptyReason: " "}, got, Fails, ""},
+		{got, got, Fails, ""},
+		{snib.Side{Items: got.Items}, got, Fails, ""},
+		{snib.Side{Name: "declared", Items: []snib.Item{item, item}}, got, Violates, "duplicate_in_declared"},
+		{snib.Side{Name: "declared", Items: []snib.Item{{}}}, got, Fails, ""},
+		{snib.Side{Name: "declared", Items: []snib.Item{snib.GoItem("alpha", token.NoPos)}}, got, Fails, ""},
+		{snib.Side{Name: "declared", Items: []snib.Item{snib.InputItem(snib.InputSite{File: "../x", Key: "alpha"})}}, got, Fails, ""},
 	} {
 		res := snib.Evaluate(c, snib.Invariant{
 			Name: "agreement", Claim: "Registration matches declarations so no entry goes unused.", Anchors: []snib.Anchor{snib.File("entries")},
-			Check: func(r *snib.Run) { r.Agree(tc.left, tc.right) },
+			Check: func(r *snib.Run) { r.ExactCoverage("cov", tc.left, tc.right) },
 		})
 		Expect(t, res, tc.want, 1)
 		if tc.want == Violates {
-			ExpectSite(t, res.Violations, "entries", 1, "alpha")
+			ExpectSite(t, res.Violations, "entries", 1, 0, snib.ID{Call: "cov", Finding: tc.finding, Key: "alpha"})
 		}
 	}
 }

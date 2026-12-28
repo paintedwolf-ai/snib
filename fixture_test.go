@@ -60,7 +60,7 @@ func TestFixtureDependencies(t *testing.T) {
 				c.Types()
 				for _, f := range r.GoFiles(snib.AnyGo, "a") {
 					r.RefsTo(f, f.Syntax(), func(ref snib.Reference) {
-						r.ReportAt(ref.Pos, f.Site(ref.Pos), "found %s", ref.Object)
+						r.ReportAt(ref.Pos, snib.ID{Call: "deps", Finding: "goleak", Key: f.Site(ref.Pos)}, "found %s", ref.Object)
 					}, snib.Identity{Pkg: "go.uber.org/goleak", Name: "Find"})
 				}
 			}})
@@ -69,7 +69,7 @@ func TestFixtureDependencies(t *testing.T) {
 			}
 			snibtest.Expect(t, res, tc.want, 1)
 			if tc.want == snibtest.Violates {
-				snibtest.ExpectSite(t, res.Violations, tc.file, 3, tc.file+":probe")
+				snibtest.ExpectSite(t, res.Violations, tc.file, 3, 22, snib.ID{Call: "deps", Finding: "goleak", Key: tc.file + ":probe"})
 				return
 			}
 			t.Log(res.Err)
