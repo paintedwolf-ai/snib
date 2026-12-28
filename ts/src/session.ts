@@ -135,7 +135,7 @@ async function checkAnchors(
       });
       continue;
     }
-    if (snap.bytes.length === 0) {
+    if (snap.bytes.length === 0 || isBlank(snap.bytes.toString("utf8"))) {
       findings.push({
         kind: "missing_anchor",
         rule: rule.name,

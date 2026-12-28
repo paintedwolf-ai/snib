@@ -1,0 +1,30 @@
+{
+  "name": "yaml-single-quoted-literal-surrogate",
+  "claim": "Single-quoted YAML '\\uD800' is a literal string, never masked or rejected as a surrogate.",
+  "anchors": [
+    "data.yaml",
+    "ref.json"
+  ],
+  "check": {
+    "kind": "exact_coverage",
+    "call": "vals",
+    "sides": [
+      {
+        "name": "yaml_keys",
+        "query": {
+          "kind": "data_keys",
+          "file": "data.yaml",
+          "path": "map"
+        }
+      },
+      {
+        "name": "json_vals",
+        "query": {
+          "kind": "data_values",
+          "file": "ref.json",
+          "path": "vals[*]"
+        }
+      }
+    ]
+  }
+}
