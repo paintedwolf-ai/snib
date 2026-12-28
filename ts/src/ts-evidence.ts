@@ -22,12 +22,21 @@ function fileSite(file: string): Site {
   return { file, line: 0, column: 0 };
 }
 
+function isConstAssertion(expr: ts.AsExpression): boolean {
+  return (
+    ts.isTypeReferenceNode(expr.type) &&
+    ts.isIdentifier(expr.type.typeName) &&
+    expr.type.typeName.text === "const" &&
+    (!expr.type.typeArguments || expr.type.typeArguments.length === 0)
+  );
+}
+
 function unwrapExpression(expr: ts.Expression): ts.Expression {
   let cur = expr;
   for (;;) {
     if (ts.isParenthesizedExpression(cur)) {
       cur = cur.expression;
-    } else if (ts.isAsExpression(cur)) {
+    } else if (ts.isAsExpression(cur) && isConstAssertion(cur)) {
       cur = cur.expression;
     } else if (ts.isSatisfiesExpression(cur)) {
       cur = cur.expression;
@@ -86,13 +95,13 @@ function resolvePropertyName(
     return { ok: true, key: name.text };
   }
   if (ts.isComputedPropertyName(name)) {
-    const type = checker.getTypeAtLocation(name.expression);
-    if (type.isStringLiteral()) {
-      return { ok: true, key: type.value };
+    const res = resolveSingleStringLiteral(checker, name.expression);
+    if (res.ok) {
+      return { ok: true, key: res.value };
     }
     return {
       ok: false,
-      reason: `computed property name does not reduce to a single string literal (got ${checker.typeToString(type)})`,
+      reason: `computed property name: ${res.reason}`,
     };
   }
   return {
@@ -105,7 +114,17 @@ function resolveSingleStringLiteral(
   checker: ts.TypeChecker,
   expr: ts.Expression,
 ): { readonly ok: true; readonly value: string } | { readonly ok: false; readonly reason: string } {
-  const type = checker.getTypeAtLocation(expr);
+  const unwrapped = unwrapExpression(expr);
+  if (ts.isAsExpression(unwrapped) || ts.isTypeAssertionExpression(unwrapped)) {
+    return {
+      ok: false,
+      reason: `type assertion is not supported as string literal evidence (use "as const" or "satisfies")`,
+    };
+  }
+  if (ts.isStringLiteral(unwrapped) || ts.isNoSubstitutionTemplateLiteral(unwrapped)) {
+    return { ok: true, value: unwrapped.text };
+  }
+  const type = checker.getTypeAtLocation(unwrapped);
   if (type.isStringLiteral()) {
     return { ok: true, value: type.value };
   }

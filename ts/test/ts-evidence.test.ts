@@ -367,6 +367,30 @@ describe("TypeScript evidence", () => {
         unresolvedCode: `export const OBJ = { "__proto__": "a" } as const;\n`,
         extract: (r) => r.ts.objectKeys("case.ts", "OBJ"),
       },
+      {
+        name: "contradictory type assertion in stringArray",
+        acceptedCode: `export const ARR = [(("expected" as const) satisfies string)] as const;\n`,
+        unresolvedCode: `export const ARR = ["wrong" as unknown as "expected"] as const;\n`,
+        extract: (r) => r.ts.stringArray("case.ts", "ARR"),
+      },
+      {
+        name: "dynamic type assertion in arrayKeys field value",
+        acceptedCode: `const TAB = { editor: "expected" } as const; export const ROWS = [{ id: (TAB.editor as const) satisfies string }] as const;\n`,
+        unresolvedCode: `declare const dynamic: string; export const ROWS = [{ id: dynamic as "expected" }] as const;\n`,
+        extract: (r) => r.ts.arrayKeys("case.ts", "ROWS", "id"),
+      },
+      {
+        name: "contradictory type assertion in computed property key",
+        acceptedCode: `export const OBJ = { [("expected" as const) satisfies string]: 1 } as const;\n`,
+        unresolvedCode: `export const OBJ = { ["wrong" as unknown as "expected"]: 1 } as const;\n`,
+        extract: (r) => r.ts.objectKeys("case.ts", "OBJ"),
+      },
+      {
+        name: "dynamic type assertion in computed property key",
+        acceptedCode: `const KEY = "expected" as const; export const OBJ = { [(KEY) satisfies string]: 1 } as const;\n`,
+        unresolvedCode: `declare const dynamic: string; export const OBJ = { [dynamic as "expected"]: 1 } as const;\n`,
+        extract: (r) => r.ts.objectKeys("case.ts", "OBJ"),
+      },
     ];
 
     for (const pair of pairs) {
