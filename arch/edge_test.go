@@ -774,8 +774,8 @@ func writeTestRepo(t *testing.T, goMod string, files map[string]string) string {
 
 func TestExplicitUntaggedContextOverridesAmbientGOFLAGS(t *testing.T) {
 	files := map[string]string{
-		"internal/hook/hook.go": "package hook\n\nfunc Init() {}\n",
-		"internal/p/p.go":       "package p\n\nfunc Run() {}\n",
+		"internal/hook/hook.go":  "package hook\n\nfunc Init() {}\n",
+		"internal/p/p.go":        "package p\n\nfunc Run() {}\n",
 		"internal/p/register.go": "//go:build reg\n\npackage p\n\nimport _ \"" + testMod + "/internal/hook\"\n",
 	}
 	rule := snib.Invariant{
