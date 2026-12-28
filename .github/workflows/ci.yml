@@ -47,7 +47,15 @@ jobs:
       - name: Typecheck and test without go in PATH
         run: |
           NODE_DIR="$(dirname "$(command -v node)")"
-          CLEAN_PATH="$NODE_DIR:/usr/bin:/bin"
+          NOGO_BIN="$(mktemp -d)"
+          trap 'rm -rf "$NOGO_BIN"' EXIT
+          for tool in sh bash env dirname basename cat cp rm mv mkdir mktemp uname; do
+            TOOL_PATH="$(command -v "$tool" || true)"
+            if [ -n "$TOOL_PATH" ]; then
+              ln -sf "$TOOL_PATH" "$NOGO_BIN/$tool"
+            fi
+          done
+          CLEAN_PATH="$NODE_DIR:$NOGO_BIN"
           if PATH="$CLEAN_PATH" command -v go >/dev/null 2>&1; then
             echo "go unexpectedly present in CLEAN_PATH"
             exit 1
