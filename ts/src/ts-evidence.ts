@@ -352,59 +352,6 @@ export class TsProject {
     visitedDecls: Set<ts.Node> = new Set(),
   ): EvidenceFailure | null {
     let failure: EvidenceFailure | null = null;
-    const checkSelectedIndexedProperties = (node: ts.IndexedAccessTypeNode): void => {
-      const indexType = this.checker.getTypeFromTypeNode(node.indexType);
-      const keyNames: string[] = [];
-      if (indexType.isStringLiteral()) {
-        keyNames.push(indexType.value);
-      } else if (indexType.isUnion() && indexType.types.every((m) => m.isStringLiteral())) {
-        for (const m of indexType.types) {
-          if (m.isStringLiteral()) {
-            keyNames.push(m.value);
-          }
-        }
-      }
-      if (keyNames.length === 0) return;
-
-      const objType = this.checker.getTypeFromTypeNode(node.objectType);
-      const objMembers = objType.isUnion() ? objType.types : [objType];
-      for (const objMember of objMembers) {
-        for (const keyName of keyNames) {
-          const propSym = this.checker.getPropertyOfType(objMember, keyName);
-          if (!propSym) continue;
-          const utf8Failure = this.checkSymbolContributingUtf8(propSym, site, visitedDecls);
-          if (utf8Failure) {
-            failure = utf8Failure;
-            return;
-          }
-          if (!propSym.declarations) continue;
-          for (const decl of propSym.declarations) {
-            if (visitedDecls.has(decl)) continue;
-            visitedDecls.add(decl);
-            if (
-              (ts.isPropertySignature(decl) || ts.isPropertyDeclaration(decl)) &&
-              decl.type
-            ) {
-              visit(decl.type);
-              if (failure) return;
-            } else if (ts.isPropertyAssignment(decl)) {
-              const sub = this.findInvalidUtf8InExpression(decl.initializer, site, visitedDecls);
-              if (sub) {
-                failure = sub;
-                return;
-              }
-            } else if (ts.isShorthandPropertyAssignment(decl)) {
-              const sub = this.findInvalidUtf8InExpression(decl.name, site, visitedDecls);
-              if (sub) {
-                failure = sub;
-                return;
-              }
-            }
-          }
-        }
-      }
-    };
-
     const visit = (node: ts.Node): void => {
       if (failure) return;
       if (ts.isIdentifier(node) || ts.isPropertyAccessExpression(node)) {
