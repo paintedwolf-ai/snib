@@ -190,6 +190,19 @@ describe("r.data async tracking, fail-fast, and snapshot caching", () => {
         const emptyRes = await fresh.evaluate(emptyRule);
         assert.equal(emptyRes.passed, false);
         assert.equal(emptyRes.findings[0]?.kind, "error");
+
+        // Whitespace-only anchor file fails with missing_anchor (matching Go snib.File).
+        fs.writeFileSync(path.join(tmp, "blank-anchor.yaml"), "   \n\t\u0085\n", "utf8");
+        const blankAnchorRule = invariant({
+          name: "blank-anchor",
+          claim: "Whitespace-only anchor file must fail as missing_anchor.",
+          anchors: ["blank-anchor.yaml"],
+          async check() {},
+        });
+        const blankAnchorRes = await fresh.evaluate(blankAnchorRule);
+        assert.equal(blankAnchorRes.passed, false);
+        assert.equal(blankAnchorRes.findings[0]?.kind, "missing_anchor");
+        assert.equal(blankAnchorRes.findings[0]?.file, "blank-anchor.yaml");
       } finally {
         await fresh.close();
       }

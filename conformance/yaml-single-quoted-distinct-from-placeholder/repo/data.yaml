@@ -1,0 +1,5 @@
+vals:
+  - ok
+other:
+  '\uD800': one
+  '\u005F': two
