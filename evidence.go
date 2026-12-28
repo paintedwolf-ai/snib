@@ -64,7 +64,7 @@ func (r *Run) extractExprKey(tp *TypedPackage, expr ast.Expr, proj Projection) (
 			return "", false
 		}
 		c, ok := obj.(*types.Const)
-		if !ok || c.Pkg() == nil || c.Parent() != c.Pkg().Scope() || c.Val() == nil || c.Val().Kind() != constant.String {
+		if !ok || tp.hasInvalidType(c.Type()) || c.Pkg() == nil || c.Parent() != c.Pkg().Scope() || c.Val() == nil || c.Val().Kind() != constant.String {
 			r.recordEvidenceUnresolved(expr.Pos(), "ByIdentity requires a package-level named string constant")
 			return "", false
 		}
@@ -81,7 +81,9 @@ func (r *Run) extractExprKey(tp *TypedPackage, expr ast.Expr, proj Projection) (
 }
 
 // StringConstants returns every package-level constant of the named string type
-// typeName declared in pkg.
+// typeName declared in pkg in the primary build context. If any package-level
+// constant in pkg has an invalid or unresolved type, StringConstants records an
+// unresolved finding rather than silently omitting it.
 func (r *Run) StringConstants(pkg, typeName string, proj Projection) []Item {
 	r.validateProjection(proj)
 	if strings.TrimSpace(typeName) == "" {
@@ -131,7 +133,11 @@ func (r *Run) StringConstants(pkg, typeName string, proj Projection) []Item {
 						continue
 					}
 					c, ok := tp.Info.Defs[ident].(*types.Const)
-					if !ok || !types.Identical(c.Type(), tn.Type()) {
+					if !ok || tp.hasInvalidType(c.Type()) {
+						r.recordEvidenceUnresolved(ident.Pos(), "constant %s has invalid or unresolved type", ident.Name)
+						return nil
+					}
+					if !types.Identical(c.Type(), tn.Type()) {
 						continue
 					}
 					if c.Val() == nil || c.Val().Kind() != constant.String {
@@ -200,6 +206,8 @@ func rootIdent(expr ast.Expr) *ast.Ident {
 		case *ast.SliceExpr:
 			expr = e.X
 		case *ast.SelectorExpr:
+			expr = e.X
+		case *ast.StarExpr:
 			expr = e.X
 		default:
 			return nil
@@ -465,10 +473,12 @@ func (r *Run) resolveDenseSequence(tp *TypedPackage, lit *ast.CompositeLit, fixe
 
 // ArrayKeys returns one item per element of a package-level var initialized
 // with a dense slice or array literal of keyed struct literals, extracting
-// field according to proj. Direct mutations, range assignments, address-taking,
-// and builtin mutations on the var within its package are rejected as
-// unresolved; aliasing the slice header through another variable or mutating an
-// exported var from another package is not tracked.
+// field according to proj. It describes the declared literal in the primary
+// build context and rejects detected direct writes (assignments, dereference
+// assignments, range assignments, address-taking, and mutating builtins) on
+// the var within its package as unresolved; it does not track final runtime
+// values across aliasing, other packages, method calls, or interprocedural
+// effects.
 func (r *Run) ArrayKeys(pkg, symbol, field string, proj Projection) []Item {
 	r.validateProjection(proj)
 	if strings.TrimSpace(field) == "" {
@@ -559,10 +569,12 @@ func (r *Run) ArrayKeys(pkg, symbol, field string, proj Projection) []Item {
 }
 
 // MapKeys returns one item per key of a package-level var initialized with a
-// map literal, extracting each key according to proj. Direct mutations, range
-// assignments, address-taking, and builtin mutations on the var within its
-// package are rejected as unresolved; aliasing the map header through another
-// variable or mutating an exported var from another package is not tracked.
+// map literal, extracting each key according to proj. It describes the
+// declared literal in the primary build context and rejects detected direct
+// writes (assignments, dereference assignments, range assignments,
+// address-taking, and mutating builtins) on the var within its package as
+// unresolved; it does not track final runtime values across aliasing, other
+// packages, method calls, or interprocedural effects.
 func (r *Run) MapKeys(pkg, symbol string, proj Projection) []Item {
 	r.validateProjection(proj)
 	tp, varObj, initExpr, ok := r.lookupPackageVar(pkg, symbol)
@@ -601,11 +613,12 @@ func (r *Run) MapKeys(pkg, symbol string, proj Projection) []Item {
 }
 
 // Strings returns one value-projected item per element of a package-level var
-// initialized with a dense []string or string array literal. Direct mutations,
-// range assignments, address-taking, and builtin mutations on the var within
-// its package are rejected as unresolved; aliasing the slice header through
-// another variable or mutating an exported var from another package is not
-// tracked.
+// initialized with a dense []string or string array literal. It describes the
+// declared literal in the primary build context and rejects detected direct
+// writes (assignments, dereference assignments, range assignments,
+// address-taking, and mutating builtins) on the var within its package as
+// unresolved; it does not track final runtime values across aliasing, other
+// packages, method calls, or interprocedural effects.
 func (r *Run) Strings(pkg, symbol string) []Item {
 	tp, varObj, initExpr, ok := r.lookupPackageVar(pkg, symbol)
 	if !ok {
