@@ -41,7 +41,7 @@ type Program struct {
 	onDemandUnits  *atomic.Int64
 	onDemandChecks *atomic.Int64
 	extCache       sync.Map // pkgPath -> *onceValue[*types.Package]
-	pkgMainCache   sync.Map // pkgPath -> bool (derived from go list Module.Main)
+	pkgMainCache   sync.Map // pkgPath -> bool (derived from go list Module.Main && Module.Path == mainModule)
 
 	listingOnce sync.Once
 	listingErr  error
@@ -165,12 +165,16 @@ func (p *Program) ImportPackage(pkgPath string) (*types.Package, error) {
 	})
 }
 
+func isSelectedMainModule(pkg listedPackage, mainModule string) bool {
+	return pkg.Module != nil && pkg.Module.Main && pkg.Module.Path == mainModule
+}
+
 func (p *Program) recordListedModule(pkg listedPackage) {
 	if p == nil || pkg.ImportPath == "" {
 		return
 	}
 	if pkg.Module != nil {
-		p.pkgMainCache.Store(pkg.ImportPath, pkg.Module.Main)
+		p.pkgMainCache.Store(pkg.ImportPath, isSelectedMainModule(pkg, p.corpus.Module))
 	} else if pkg.Error == nil {
 		p.pkgMainCache.Store(pkg.ImportPath, false)
 	}
@@ -201,9 +205,7 @@ func (p *Program) IsMainModulePackage(pkgPath string) bool {
 			if pkg.ImportPath != pkgPath {
 				continue
 			}
-			if pkg.Module != nil {
-				isMain = pkg.Module.Main
-			}
+			isMain = isSelectedMainModule(pkg, mod)
 			break
 		}
 	}
@@ -294,9 +296,12 @@ type listedPackage struct {
 	Imports        []string
 	ImportMap      map[string]string
 	Export         string
-	Module         *struct{ Main bool }
-	ForTest        string
-	Error          *struct{ Err string }
+	Module         *struct {
+		Path string
+		Main bool
+	}
+	ForTest string
+	Error   *struct{ Err string }
 }
 
 func goListRaw(moduleDir string, env []string, fields string, args ...string) ([]listedPackage, error) {
@@ -442,8 +447,11 @@ func isPackageUnderRoots(module, importPath string, roots []string) bool {
 		return false
 	}
 	for _, root := range roots {
-		r := strings.Trim(cleanRel(root), "/")
-		if r == "" || r == "." || rel == r || strings.HasPrefix(rel, r+"/") {
+		r, err := normalizeGoRoot(root)
+		if err != nil {
+			continue
+		}
+		if r == "." || rel == r || strings.HasPrefix(rel, r+"/") {
 			return true
 		}
 	}
@@ -475,7 +483,7 @@ func upFrontMainPackages(moduleDir, module string, listed []listedPackage, layou
 	upFront := map[string]bool{}
 	var queue []string
 	for _, pkg := range listed {
-		isMain := (pkg.Module != nil && pkg.Module.Main) ||
+		isMain := isSelectedMainModule(pkg, module) ||
 			(pkg.Module == nil && (pkg.ImportPath == module || strings.HasPrefix(pkg.ImportPath, module+"/")))
 		if !isMain || isListedPackageExcluded(moduleDir, module, pkg, layout) {
 			continue
@@ -510,7 +518,7 @@ func (g *GoCorpus) buildCoverageIndex() {
 		if pkg.Error == nil && pkg.Name != "" {
 			g.listedPkgNames[pkg.ImportPath] = pkg.Name
 		}
-		isMain := (pkg.Module != nil && pkg.Module.Main) ||
+		isMain := isSelectedMainModule(pkg, g.Module) ||
 			(pkg.Module == nil && (pkg.ImportPath == g.Module || strings.HasPrefix(pkg.ImportPath, g.Module+"/")))
 		if !isMain || isListedPackageExcluded(g.ModuleDir, g.Module, pkg, g.layout) {
 			continue
@@ -585,7 +593,7 @@ func typeCheckContext(g *GoCorpus, rc resolvedContext, fixtureEnv []string, isPr
 			}
 			return nil, g.listError(pkg)
 		}
-		if pkg.Module != nil && pkg.Module.Main {
+		if isSelectedMainModule(pkg, g.Module) {
 			if isListedPackageExcluded(g.ModuleDir, g.Module, pkg, layout) ||
 				!upFront[pkg.ImportPath] {
 				continue
@@ -995,10 +1003,11 @@ func (p *Program) loadOnDemandListing() error {
 	depOnlyLocal := map[string]bool{}
 	listedErrs := map[string]error{}
 	for _, pkg := range listed {
+		p.recordListedModule(pkg)
 		if pkg.Error != nil {
 			listedErrs[pkg.ImportPath] = g.listError(pkg)
 		}
-		if pkg.Module == nil || !pkg.Module.Main {
+		if !isSelectedMainModule(pkg, g.Module) {
 			continue
 		}
 		if pkg.Name == "main" && pkg.ForTest != "" && strings.HasSuffix(pkg.ImportPath, ".test") {
@@ -1100,7 +1109,7 @@ func (p *Program) loadOnDemandListing() error {
 			if strings.Contains(dep, " ") {
 				return fmt.Errorf("test-variant package %q reached external export listing", dep)
 			}
-			if dep == g.Module || strings.HasPrefix(dep, g.Module+"/") {
+			if p.IsMainModulePackage(dep) {
 				if !isPackageUnderRoots(g.Module, dep, p.layout.goRoots()) {
 					extErrs[dep] = fmt.Errorf("package %s is in the main module but outside GoRoots; add its directory to GoRoots", dep)
 					continue

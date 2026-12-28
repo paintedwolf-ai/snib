@@ -3,9 +3,7 @@ package arch
 
 import (
 	"fmt"
-	"os"
 	"path"
-	"path/filepath"
 	"sort"
 	"strings"
 
@@ -203,26 +201,11 @@ func (s Scope) requireResolved(r *snib.Run, _ []*snib.Program) {
 // exists under the module directory and returns their normalized module-relative
 // paths.
 func validateGoRoots(r *snib.Run) []string {
-	modDir := r.Corpus.ModuleDir()
-	rawRoots := r.Corpus.GoRoots()
-	norm := make([]string, 0, len(rawRoots))
-	for _, root := range rawRoots {
-		cleaned := path.Clean(filepath.ToSlash(strings.TrimSpace(root)))
-		cleaned = strings.TrimPrefix(cleaned, "./")
-		if cleaned == "" {
-			cleaned = "."
-		}
-		targetDir := modDir
-		if cleaned != "." {
-			targetDir = filepath.Join(modDir, filepath.FromSlash(cleaned))
-		}
-		info, err := os.Stat(targetDir)
-		if err != nil || !info.IsDir() {
-			r.Fatalf("Layout.GoRoots entry %q does not exist as a directory under module root", root)
-		}
-		norm = append(norm, cleaned)
+	roots, err := r.Corpus.ResolvedGoRoots()
+	if err != nil {
+		r.Fatal(err)
 	}
-	return norm
+	return roots
 }
 
 func patternCoveredByGoRoots(p pathPattern, goRoots []string) bool {
