@@ -1340,6 +1340,20 @@ func TestExternalNestedModule(t *testing.T) {
 	c := snibtest.Fixture(t, layout, mod, files)
 	defer c.Close()
 
+	t.Run("ForbidImports with arch.Packages does NOT match nested external module", func(t *testing.T) {
+		rule := snib.Invariant{
+			Name:    "forbid-internal-ignores-nested-ext",
+			Claim:   "arch.Packages must not classify nested external module as internal.",
+			Anchors: []snib.Anchor{snib.Package("internal/app")},
+			Check: func(r *snib.Run) {
+				arch.ForbidImports(r, "int",
+					arch.Packages("internal/app"),
+					arch.Packages("./..."))
+			},
+		}
+		snibtest.Expect(t, snib.Evaluate(c, rule), snibtest.Passes, 0)
+	})
+
 	t.Run("ForbidImports catches nested external module with arch.External", func(t *testing.T) {
 		rule := snib.Invariant{
 			Name:    "forbid-nested-ext",
@@ -1358,6 +1372,81 @@ func TestExternalNestedModule(t *testing.T) {
 			Finding: "import",
 			Key:     "internal/app/app.go:" + nestedMod,
 		})
+	})
+
+	t.Run("ForbidReferences and ExclusiveOwner resolve named target in nested external module", func(t *testing.T) {
+		forbidRule := snib.Invariant{
+			Name:    "forbid-ref-nested-ext",
+			Claim:   "Named symbol in nested external module resolves and reports forbidden reference.",
+			Anchors: []snib.Anchor{snib.Package("internal/app")},
+			Check: func(r *snib.Run) {
+				arch.ForbidReferences(r, "ref",
+					arch.Packages("internal/..."),
+					snib.Identity{Pkg: nestedMod, Name: "Helper"})
+			},
+		}
+		res := snib.Evaluate(c, forbidRule)
+		snibtest.Expect(t, res, snibtest.Violates, 1)
+		snibtest.ExpectSite(t, res.Violations, "internal/app/app.go", 5, 20, snib.ID{
+			Call:    "ref",
+			Finding: "reference",
+			Key:     "internal/app/app.go:Run:" + nestedMod + ".Helper",
+		})
+
+		ownerRule := snib.Invariant{
+			Name:    "owner-nested-ext",
+			Claim:   "ExclusiveOwner resolves named symbol in nested external module.",
+			Anchors: []snib.Anchor{snib.Package("internal/app")},
+			Check: func(r *snib.Run) {
+				arch.ExclusiveOwner(r, "own",
+					arch.Packages("internal/..."),
+					[]snib.Identity{{Pkg: nestedMod, Name: "Helper"}},
+					arch.Func(snib.Identity{Pkg: testMod + "/internal/app", Name: "Run"}, "Sole caller of nested module helper."),
+				)
+			},
+		}
+		snibtest.Expect(t, snib.Evaluate(c, ownerRule), snibtest.Passes, 0)
+	})
+
+	t.Run("platform-excluded nested external module retains platform-only absence behavior", func(t *testing.T) {
+		platMod := testMod + "/platother"
+		platFiles := map[string]string{
+			"local/platother/go.mod":   "module " + platMod + "\n\ngo 1.23.0\n",
+			"local/platother/linux.go": "//go:build linux\n\npackage platother\n\nfunc OnlyLinux() {}\n",
+			"internal/app/app.go":      "package app\n\nfunc Run() {}\n",
+		}
+		platGoMod := modHeader("require " + platMod + " v1.0.0\nreplace " + platMod + " => ./local/platother\n")
+		ctxOrders := []struct {
+			name string
+			ctxs []snib.BuildContext
+		}{
+			{"linux-then-darwin", []snib.BuildContext{{GOOS: "linux", GOARCH: "amd64"}, {GOOS: "darwin", GOARCH: "arm64"}}},
+			{"darwin-then-linux", []snib.BuildContext{{GOOS: "darwin", GOARCH: "arm64"}, {GOOS: "linux", GOARCH: "amd64"}}},
+		}
+		for _, ord := range ctxOrders {
+			t.Run(ord.name, func(t *testing.T) {
+				platLayout := snib.Layout{
+					GoRoots:          []string{"internal"},
+					SourceRoots:      []string{"internal"},
+					ExcludeTypeCheck: []string{"test", "local"},
+					Contexts:         ord.ctxs,
+				}
+				pc := snibtest.Fixture(t, platLayout, platGoMod, platFiles)
+				defer pc.Close()
+
+				rule := snib.Invariant{
+					Name:    "plat-nested-ext-ok",
+					Claim:   "Platform-excluded nested external module is absent on Darwin and valid on Linux.",
+					Anchors: []snib.Anchor{snib.Package("internal/app")},
+					Check: func(r *snib.Run) {
+						arch.ForbidReferences(r, "ref",
+							arch.Packages("internal/app"),
+							snib.Identity{Pkg: platMod, Name: "OnlyLinux"})
+					},
+				}
+				snibtest.Expect(t, snib.Evaluate(pc, rule), snibtest.Passes, 0)
+			})
+		}
 	})
 
 	t.Run("RequireImports resolves nested external module with arch.External", func(t *testing.T) {

@@ -112,7 +112,7 @@ func (p pathPattern) matchExternalImport(importPath string) bool {
 type Paths interface {
 	isPaths()
 	validate() error
-	matchImport(module string, mainPkgs map[string]bool, importPath string) bool
+	matchImport(prog *snib.Program, module, importPath string) bool
 	requireResolved(r *snib.Run, progs []*snib.Program)
 }
 
@@ -169,7 +169,10 @@ func (s Scope) validate() error {
 	return err
 }
 
-func (s Scope) matchImport(module string, _ map[string]bool, importPath string) bool {
+func (s Scope) matchImport(prog *snib.Program, module, importPath string) bool {
+	if !prog.IsMainModulePackage(importPath) {
+		return false
+	}
 	inc, exc, err := s.parse()
 	if err != nil {
 		return false
@@ -337,18 +340,8 @@ func (e ExternalPaths) validate() error {
 	return err
 }
 
-func mainModulePackages(progs []*snib.Program) map[string]bool {
-	pkgs := map[string]bool{}
-	for _, prog := range progs {
-		for pkgPath := range prog.Packages {
-			pkgs[pkgPath] = true
-		}
-	}
-	return pkgs
-}
-
-func (e ExternalPaths) matchImport(_ string, mainPkgs map[string]bool, importPath string) bool {
-	if mainPkgs[importPath] {
+func (e ExternalPaths) matchImport(prog *snib.Program, _ string, importPath string) bool {
+	if prog.IsMainModulePackage(importPath) {
 		return false
 	}
 	inc, exc, err := e.parse()
@@ -378,7 +371,6 @@ func (e ExternalPaths) requireResolved(r *snib.Run, progs []*snib.Program) {
 	if err != nil {
 		r.Fatal(err)
 	}
-	mainPkgs := mainModulePackages(progs)
 	matchedAnyAfter := false
 	for _, p := range inc {
 		query := p.prefix
@@ -392,7 +384,7 @@ func (e ExternalPaths) requireResolved(r *snib.Run, progs []*snib.Program) {
 				r.Fatalf("RequireImports target %q failed to resolve: %v", p.raw, err)
 			}
 			for _, imp := range pkgs {
-				if !mainPkgs[imp] {
+				if !prog.IsMainModulePackage(imp) {
 					resolved = append(resolved, imp)
 				}
 			}

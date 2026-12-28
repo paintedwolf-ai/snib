@@ -27,7 +27,6 @@ func ForbidImports(r *snib.Run, id string, from Scope, to Paths) {
 	checkUnexamined(r, id, progs, dirs)
 
 	g := r.Go()
-	mainPkgs := mainModulePackages(progs)
 	dirSet := make(map[string]bool, len(dirs))
 	for _, d := range dirs {
 		dirSet[d] = true
@@ -47,7 +46,7 @@ func ForbidImports(r *snib.Run, id string, from Scope, to Paths) {
 					if err != nil {
 						continue
 					}
-					if to.matchImport(g.Module, mainPkgs, impPath) {
+					if to.matchImport(prog, g.Module, impPath) {
 						key := f.Rel + ":" + impPath
 						findings.add(spec.Pos(), "import", key, fmt.Sprintf("forbidden import %q", impPath))
 					}
@@ -134,7 +133,6 @@ func RequireImports(r *snib.Run, id string, from Scope, to Paths) {
 	to.requireResolved(r, progs)
 
 	g := r.Go()
-	mainPkgs := mainModulePackages(progs)
 	dirSet := make(map[string]bool, len(dirs))
 	for _, d := range dirs {
 		dirSet[d] = true
@@ -158,7 +156,7 @@ func RequireImports(r *snib.Run, id string, from Scope, to Paths) {
 					if err != nil {
 						continue
 					}
-					if to.matchImport(g.Module, mainPkgs, impPath) {
+					if to.matchImport(prog, g.Module, impPath) {
 						hasImport = true
 						break
 					}

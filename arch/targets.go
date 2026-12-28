@@ -81,7 +81,7 @@ func lookupTargetInProgram(g *snib.GoCorpus, prog *snib.Program, id snib.Identit
 	tp, inProg := prog.Packages[id.Pkg]
 	if inProg {
 		pkg = tp.Types
-	} else if _, inMain := pkgPathToDir(g.Module, id.Pkg); inMain {
+	} else if prog.IsMainModulePackage(id.Pkg) {
 		return targetLookup{status: lookupAbsent}
 	} else {
 		var err error
