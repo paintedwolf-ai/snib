@@ -188,8 +188,12 @@ TypeScript: `await r.data.values(file, path)`, `await r.data.keys(file, path)`
 
 What both readers refuse:
 
-- **Path syntax:** Dot-separated names allow `[A-Za-z0-9_-]`. Pass segment
-  lists (`ValuesAt`/`KeysAt` or `string[]`) for other keys such as `$defs`.
+- **Path syntax:** Dot-separated string paths (`Values`/`Keys` or a TS `string`)
+  support the operators above (`name?`, `*`, `[*]`) and restrict field names to
+  `[A-Za-z0-9_-]`. List-of-segments paths (`ValuesAt`/`KeysAt` in Go or
+  `string[]` in TypeScript) match **literal mapping keys without operators**
+  (for example `[]string{"$defs", "a.b"}` looks up the literal keys `"$defs"`
+  and `"a.b"`).
 - **Wrong node type:** Applying a field or `*` to a sequence/scalar, or `[*]`
   to a mapping/scalar, is an `error` at that node.
 - **All-absent optional segment:** An optional segment absent in every branch
@@ -200,7 +204,9 @@ What both readers refuse:
   `true`, `false`, `yes`, `no`, `on`, `off`, or `~` in any case. Anything else
   is an `error` asking to quote it. JSON values must be JSON strings.
 - **YAML restrictions:** Exactly one document. Duplicate keys anywhere in the
-  file, anchors, aliases, merge keys (`<<`), and explicit tags are `error`.
+  file, anchors, aliases, merge keys (`<<`), explicit tags, and standalone
+  carriage returns (`\r` not followed by `\n`; LF and CRLF are supported) are
+  `error`.
 - **JSON restrictions:** Duplicate keys anywhere in the file and trailing
   content are `error`.
 - **Text encoding:** Files must be valid UTF-8. Unpaired UTF-16 surrogate
