@@ -1,0 +1,14 @@
+{
+  "findings": [
+    {
+      "kind": "error",
+      "rule": "two-bad-sides",
+      "call": "",
+      "finding": "",
+      "key": "",
+      "file": "a.yaml",
+      "line": 2,
+      "column": 5
+    }
+  ]
+}

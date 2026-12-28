@@ -6,7 +6,6 @@ import (
 	"os"
 	"path/filepath"
 	"reflect"
-	"sort"
 	"testing"
 
 	"github.com/paintedwolf-ai/snib"
@@ -77,6 +76,40 @@ type conformanceFinding struct {
 	Evidence []conformanceSite `json:"evidence,omitempty"`
 }
 
+func validateConformanceCase(t *testing.T, tc conformanceCase, want conformanceExpect) {
+	t.Helper()
+	if want.Findings == nil {
+		t.Fatalf("expect.json missing required 'findings' array")
+	}
+	var wantSides int
+	switch tc.Check.Kind {
+	case "exact_coverage", "equivalent_sets", "subset":
+		wantSides = 2
+	case "unique":
+		wantSides = 1
+	default:
+		t.Fatalf("case.json has unknown check kind %q", tc.Check.Kind)
+	}
+	if len(tc.Check.Sides) != wantSides {
+		t.Fatalf("case.json check %q requires %d side(s), got %d", tc.Check.Kind, wantSides, len(tc.Check.Sides))
+	}
+	for i, s := range tc.Check.Sides {
+		if s.Query != nil && len(s.Items) > 0 {
+			t.Fatalf("case.json side[%d] sets both query and items", i)
+		}
+		if s.Query == nil && s.Items == nil {
+			t.Fatalf("case.json side[%d] must set either query or items", i)
+		}
+		if s.Query != nil {
+			switch s.Query.Kind {
+			case "data_values", "data_keys":
+			default:
+				t.Fatalf("case.json side[%d] has unknown query kind %q", i, s.Query.Kind)
+			}
+		}
+	}
+}
+
 func TestConformance(t *testing.T) {
 	t.Parallel()
 
@@ -119,6 +152,8 @@ func TestConformance(t *testing.T) {
 			if err := json.Unmarshal(expectBytes, &want); err != nil {
 				t.Fatalf("parse expect.json: %v", err)
 			}
+
+			validateConformanceCase(t, tc, want)
 
 			corpus := snib.Load(filepath.Join(caseDir, "repo"), snib.Layout{})
 			defer corpus.Close()
@@ -174,13 +209,17 @@ func TestConformance(t *testing.T) {
 						r.Subset(tc.Check.Call, sides[0], sides[1])
 					case "unique":
 						r.Unique(tc.Check.Call, sides[0])
-					default:
-						r.Fatalf("unknown check kind %q", tc.Check.Kind)
 					}
 				},
 			}
 
 			res := snib.Evaluate(corpus, rule)
+			wantFailed := len(want.Findings) > 0
+			if res.Failed() != wantFailed {
+				t.Fatalf("case %s: res.Failed() = %v, want %v\nraw result:\n%s",
+					caseName, res.Failed(), wantFailed, res)
+			}
+
 			got := normalizeGoResult(res)
 			wantFindings := normalizeWant(want.Findings)
 			if !reflect.DeepEqual(got, wantFindings) {
@@ -205,10 +244,8 @@ func runConformanceQuery(r *snib.Run, q *conformanceQuery) []snib.Item {
 			return data.KeysAt(r, q.File, q.Segments...)
 		}
 		return data.Keys(r, q.File, q.Path)
-	default:
-		r.Fatalf("unknown query kind %q", q.Kind)
-		return nil
 	}
+	return nil
 }
 
 func normalizeWant(in []conformanceFinding) []conformanceFinding {
@@ -219,105 +256,160 @@ func normalizeWant(in []conformanceFinding) []conformanceFinding {
 			out[i].Evidence = nil
 		}
 	}
-	sortConformanceFindings(out)
 	return out
 }
 
+// normalizeGoResult converts Go's typed Result slices into the shared finding
+// sequence without re-sorting within any Result slice, preserving the library's
+// own ordering while merging across distinct outcome slices.
 func normalizeGoResult(res snib.Result) []conformanceFinding {
-	out := []conformanceFinding{}
-	for _, f := range res.Violations {
-		var ev []conformanceSite
-		for _, s := range f.Evidence {
-			ev = append(ev, conformanceSite{File: s.File, Line: s.Line, Column: s.Column})
+	var streams [][]conformanceFinding
+
+	if len(res.Violations) > 0 {
+		s := make([]conformanceFinding, 0, len(res.Violations))
+		for _, f := range res.Violations {
+			var ev []conformanceSite
+			for _, site := range f.Evidence {
+				ev = append(ev, conformanceSite{File: site.File, Line: site.Line, Column: site.Column})
+			}
+			s = append(s, conformanceFinding{
+				Kind:     "violation",
+				Rule:     res.Rule,
+				Call:     f.Call,
+				Finding:  f.Name,
+				Key:      f.Key,
+				File:     f.File,
+				Line:     f.Line,
+				Column:   f.Column,
+				Evidence: ev,
+			})
 		}
-		out = append(out, conformanceFinding{
-			Kind:     "violation",
-			Rule:     res.Rule,
-			Call:     f.Call,
-			Finding:  f.Name,
-			Key:      f.Key,
-			File:     f.File,
-			Line:     f.Line,
-			Column:   f.Column,
-			Evidence: ev,
-		})
+		streams = append(streams, s)
 	}
-	for _, f := range res.Unresolved {
-		out = append(out, conformanceFinding{
-			Kind:    "unresolved",
-			Rule:    res.Rule,
-			Call:    f.Call,
-			Finding: f.Name,
-			Key:     f.Key,
-			File:    f.File,
-			Line:    f.Line,
-			Column:  f.Column,
-		})
+	if len(res.Unresolved) > 0 {
+		s := make([]conformanceFinding, 0, len(res.Unresolved))
+		for _, f := range res.Unresolved {
+			s = append(s, conformanceFinding{
+				Kind:    "unresolved",
+				Rule:    res.Rule,
+				Call:    f.Call,
+				Finding: f.Name,
+				Key:     f.Key,
+				File:    f.File,
+				Line:    f.Line,
+				Column:  f.Column,
+			})
+		}
+		streams = append(streams, s)
 	}
-	for _, f := range res.MissingAnchors {
-		out = append(out, conformanceFinding{
-			Kind:   "missing_anchor",
-			Rule:   res.Rule,
-			File:   f.File,
-			Line:   f.Line,
-			Column: f.Column,
-		})
+	if len(res.MissingAnchors) > 0 {
+		s := make([]conformanceFinding, 0, len(res.MissingAnchors))
+		for _, f := range res.MissingAnchors {
+			s = append(s, conformanceFinding{
+				Kind:   "missing_anchor",
+				Rule:   res.Rule,
+				File:   f.File,
+				Line:   f.Line,
+				Column: f.Column,
+			})
+		}
+		streams = append(streams, s)
 	}
-	for _, id := range res.StaleExemptions {
-		out = append(out, conformanceFinding{
-			Kind:    "stale_exemption",
-			Rule:    res.Rule,
-			Call:    id.Call,
-			Finding: id.Finding,
-			Key:     id.Key,
-		})
+	if len(res.StaleExemptions) > 0 {
+		s := make([]conformanceFinding, 0, len(res.StaleExemptions))
+		for _, id := range res.StaleExemptions {
+			s = append(s, conformanceFinding{
+				Kind:    "stale_exemption",
+				Rule:    res.Rule,
+				Call:    id.Call,
+				Finding: id.Finding,
+				Key:     id.Key,
+			})
+		}
+		streams = append(streams, s)
+	}
+	if len(res.TargetFailures) > 0 {
+		s := make([]conformanceFinding, 0, len(res.TargetFailures))
+		for _, tf := range res.TargetFailures {
+			s = append(s, conformanceFinding{
+				Kind: "invalid_target",
+				Rule: res.Rule,
+				Key:  tf.Target.String(),
+			})
+		}
+		streams = append(streams, s)
 	}
 	if res.Err != nil {
 		var se *snib.SiteError
 		if errors.As(res.Err, &se) {
-			out = append(out, conformanceFinding{
+			streams = append(streams, []conformanceFinding{{
 				Kind:   "error",
 				Rule:   res.Rule,
 				Call:   se.Call,
 				File:   se.File,
 				Line:   se.Line,
 				Column: se.Column,
-			})
+			}})
 		} else {
-			out = append(out, conformanceFinding{
+			streams = append(streams, []conformanceFinding{{
 				Kind: "error",
 				Rule: res.Rule,
-			})
+			}})
 		}
 	}
-	sortConformanceFindings(out)
+
+	if len(streams) == 0 {
+		return []conformanceFinding{}
+	}
+	if len(streams) == 1 {
+		return streams[0]
+	}
+
+	// Merge distinct typed slices in canonical order without reordering elements
+	// within any single slice.
+	idx := make([]int, len(streams))
+	total := 0
+	for _, s := range streams {
+		total += len(s)
+	}
+	out := make([]conformanceFinding, 0, total)
+	for len(out) < total {
+		best := -1
+		for i, s := range streams {
+			if idx[i] >= len(s) {
+				continue
+			}
+			if best == -1 || findingLess(s[idx[i]], streams[best][idx[best]]) {
+				best = i
+			}
+		}
+		out = append(out, streams[best][idx[best]])
+		idx[best]++
+	}
 	return out
 }
 
-func sortConformanceFindings(items []conformanceFinding) {
-	sort.Slice(items, func(i, j int) bool {
-		a, b := items[i], items[j]
-		if a.Rule != b.Rule {
-			return a.Rule < b.Rule
-		}
-		if a.Call != b.Call {
-			return a.Call < b.Call
-		}
-		if a.File != b.File {
-			return a.File < b.File
-		}
-		if a.Line != b.Line {
-			return a.Line < b.Line
-		}
-		if a.Column != b.Column {
-			return a.Column < b.Column
-		}
-		if a.Finding != b.Finding {
-			return a.Finding < b.Finding
-		}
-		if a.Key != b.Key {
-			return a.Key < b.Key
-		}
-		return a.Kind < b.Kind
-	})
+func findingLess(a, b conformanceFinding) bool {
+	if a.Rule != b.Rule {
+		return a.Rule < b.Rule
+	}
+	if a.Call != b.Call {
+		return a.Call < b.Call
+	}
+	if a.File != b.File {
+		return a.File < b.File
+	}
+	if a.Line != b.Line {
+		return a.Line < b.Line
+	}
+	if a.Column != b.Column {
+		return a.Column < b.Column
+	}
+	if a.Finding != b.Finding {
+		return a.Finding < b.Finding
+	}
+	if a.Key != b.Key {
+		return a.Key < b.Key
+	}
+	return a.Kind < b.Kind
 }

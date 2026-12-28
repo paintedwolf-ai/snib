@@ -1,0 +1,30 @@
+{
+  "name": "text-surrogate-pair-yaml",
+  "claim": "A YAML double-quoted surrogate pair decodes to one Unicode character matching literal UTF-8.",
+  "anchors": [
+    "data.yaml",
+    "ref.json"
+  ],
+  "check": {
+    "kind": "exact_coverage",
+    "call": "vals",
+    "sides": [
+      {
+        "name": "yaml",
+        "query": {
+          "kind": "data_values",
+          "file": "data.yaml",
+          "path": "vals[*]"
+        }
+      },
+      {
+        "name": "json",
+        "query": {
+          "kind": "data_values",
+          "file": "ref.json",
+          "path": "vals[*]"
+        }
+      }
+    ]
+  }
+}

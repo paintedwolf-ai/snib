@@ -6,7 +6,6 @@ import (
 	"errors"
 	"fmt"
 	"io/fs"
-	"os"
 	"path/filepath"
 	"strings"
 
@@ -92,42 +91,85 @@ func cleanDataPath(file string) string {
 	return file
 }
 
+type parsedDocument struct {
+	root       *dataNode
+	isYAML     bool
+	missing    bool
+	missingMsg string
+	err        error
+}
+
+// loadDocument reads, validates, and parses file at most once per Corpus,
+// caching both parsed documents and failures so repeated queries across paths
+// and rules always observe a single consistent snapshot.
+func loadDocument(c *snib.Corpus, file string) parsedDocument {
+	return snib.Part(c, "snib/data:"+file, func() (parsedDocument, error) {
+		ext := strings.ToLower(filepath.Ext(file))
+		isYAML := ext == ".yaml" || ext == ".yml"
+		isJSON := ext == ".json"
+		if !isYAML && !isJSON {
+			return parsedDocument{
+				err: &snib.SiteError{
+					File:    file,
+					Message: fmt.Sprintf("unsupported data file extension %q (expected .yaml, .yml, or .json)", ext),
+				},
+			}, nil
+		}
+
+		raw, err := c.ReadFile(file)
+		if err != nil {
+			if errors.Is(err, fs.ErrNotExist) {
+				return parsedDocument{
+					missing:    true,
+					missingMsg: fmt.Sprintf("file %s does not exist", file),
+				}, nil
+			}
+			return parsedDocument{
+				err: &snib.SiteError{File: file, Message: fmt.Sprintf("read %s: %v", file, err)},
+			}, nil
+		}
+		if len(raw) == 0 {
+			if isYAML {
+				return parsedDocument{err: &snib.SiteError{File: file, Message: "empty YAML document"}}, nil
+			}
+			return parsedDocument{err: &snib.SiteError{File: file, Message: "empty JSON document"}}, nil
+		}
+
+		if line, col, err := validateUTF8(raw); err != nil {
+			return parsedDocument{
+				err: &snib.SiteError{File: file, Line: line, Column: col, Message: err.Error()},
+			}, nil
+		}
+
+		li := newLineIndex(raw)
+		var root *dataNode
+		if isYAML {
+			root, err = parseYAML(file, raw, li)
+		} else {
+			root, err = parseJSON(file, raw, li)
+		}
+		if err != nil {
+			return parsedDocument{err: err}, nil
+		}
+		return parsedDocument{root: root, isYAML: isYAML}, nil
+	})
+}
+
 func queryData(r *snib.Run, file string, segs []pathSeg, wantKeys bool) []snib.Item {
 	if !fs.ValidPath(file) || file == "." || strings.Contains(file, `\`) || !filepath.IsLocal(file) {
 		r.Fatalf("invalid corpus-relative file path %q", file)
 	}
-	ext := strings.ToLower(filepath.Ext(file))
-	isYAML := ext == ".yaml" || ext == ".yml"
-	isJSON := ext == ".json"
-	if !isYAML && !isJSON {
-		r.Fatal(&snib.SiteError{File: file, Message: fmt.Sprintf("unsupported data file extension %q (expected .yaml, .yml, or .json)", ext)})
+
+	doc := loadDocument(r.Corpus, file)
+	if doc.missing {
+		r.ReportMissingAnchor(snib.InputSite{File: file}, "%s", doc.missingMsg)
+		return nil
+	}
+	if doc.err != nil {
+		r.Fatal(doc.err)
 	}
 
-	raw, err := os.ReadFile(r.Corpus.Path(file))
-	if err != nil {
-		if errors.Is(err, fs.ErrNotExist) {
-			r.ReportMissingAnchor(snib.InputSite{File: file}, "file %s does not exist", file)
-			return nil
-		}
-		r.Fatal(&snib.SiteError{File: file, Message: fmt.Sprintf("read %s: %v", file, err)})
-	}
-
-	if line, col, err := validateUTF8(raw); err != nil {
-		r.Fatal(&snib.SiteError{File: file, Line: line, Column: col, Message: err.Error()})
-	}
-
-	li := newLineIndex(raw)
-	var root *dataNode
-	if isYAML {
-		root, err = parseYAML(file, raw, li)
-	} else {
-		root, err = parseJSON(file, raw, li)
-	}
-	if err != nil {
-		r.Fatal(err)
-	}
-
-	nodes := []*dataNode{root}
+	nodes := []*dataNode{doc.root}
 	for _, seg := range segs {
 		var next []*dataNode
 		switch seg.kind {
@@ -236,7 +278,7 @@ func queryData(r *snib.Run, file string, segs []pathSeg, wantKeys bool) []snib.I
 				})
 			}
 			for _, e := range n.entries {
-				if err := checkStringScalar(file, e.key, isYAML); err != nil {
+				if err := checkStringScalar(file, e.key, doc.isYAML); err != nil {
 					r.Fatal(err)
 				}
 				items = append(items, snib.InputItem(snib.InputSite{
@@ -249,7 +291,7 @@ func queryData(r *snib.Run, file string, segs []pathSeg, wantKeys bool) []snib.I
 		}
 	} else {
 		for _, n := range nodes {
-			if err := checkStringScalar(file, n, isYAML); err != nil {
+			if err := checkStringScalar(file, n, doc.isYAML); err != nil {
 				r.Fatal(err)
 			}
 			items = append(items, snib.InputItem(snib.InputSite{

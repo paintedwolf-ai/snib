@@ -1,6 +1,8 @@
 package data_test
 
 import (
+	"os"
+	"path/filepath"
 	"testing"
 
 	"github.com/paintedwolf-ai/snib"
@@ -102,5 +104,183 @@ const (
 		if len(res.StaleExemptions) != 1 || res.StaleExemptions[0] != (snib.ID{Call: "catalog", Finding: "only_in_declared", Key: "internal_tick"}) {
 			t.Fatalf("StaleExemptions = %+v, want [catalog/only_in_declared:internal_tick]", res.StaleExemptions)
 		}
+	})
+}
+
+func TestCorpusSnapshotCachingAndFileStates(t *testing.T) {
+	t.Parallel()
+
+	dir := t.TempDir()
+	yamlPath := filepath.Join(dir, "tabs.yaml")
+	jsonPath := filepath.Join(dir, "menu.json")
+	if err := os.WriteFile(yamlPath, []byte("tabs:\n  - home\n  - editor\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(jsonPath, []byte(`{"ids": ["home", "editor"]}`+"\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	rule := snib.Invariant{
+		Name:    "cached-tabs",
+		Claim:   "Repeated reads on one corpus observe the same snapshot.",
+		Anchors: []snib.Anchor{snib.File("tabs.yaml"), snib.File("menu.json")},
+		Check: func(r *snib.Run) {
+			r.ExactCoverage("menu",
+				snib.Side{Name: "tabs", Items: data.Values(r, "tabs.yaml", "tabs[*]")},
+				snib.Side{Name: "menu", Items: data.Values(r, "menu.json", "ids[*]")},
+			)
+		},
+	}
+
+	corpus := snib.Load(dir, snib.Layout{})
+	defer corpus.Close()
+
+	// First evaluation populates the corpus cache.
+	snibtest.Expect(t, snib.Evaluate(corpus, rule), snibtest.Passes, 0)
+
+	// Mutate tabs.yaml on disk after first read.
+	if err := os.WriteFile(yamlPath, []byte("tabs:\n  - home\n  - changed\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	// Same corpus MUST reuse the cached snapshot and still pass.
+	snibtest.Expect(t, snib.Evaluate(corpus, rule), snibtest.Passes, 0)
+
+	// A fresh corpus MUST observe the updated file on disk and report a violation.
+	fresh := snib.Load(dir, snib.Layout{})
+	defer fresh.Close()
+	snibtest.Expect(t, snib.Evaluate(fresh, rule), snibtest.Violates, 2)
+
+	// Distinct missing vs empty file states, both cached.
+	emptyPath := filepath.Join(dir, "empty.yaml")
+	if err := os.WriteFile(emptyPath, nil, 0o644); err != nil {
+		t.Fatal(err)
+	}
+	missingRule := snib.Invariant{
+		Name:    "missing-file",
+		Claim:   "Missing data file reports missing_anchor.",
+		Anchors: []snib.Anchor{snib.File("menu.json")},
+		Check: func(r *snib.Run) {
+			r.ExactCoverage("menu",
+				snib.Side{Name: "missing", Items: data.Values(r, "absent.yaml", "tabs[*]")},
+				snib.Side{Name: "menu", Items: data.Values(r, "menu.json", "ids[*]")},
+			)
+		},
+	}
+	emptyRule := snib.Invariant{
+		Name:    "empty-file",
+		Claim:   "Empty data file reports error, not missing_anchor.",
+		Anchors: []snib.Anchor{snib.File("menu.json")},
+		Check: func(r *snib.Run) {
+			r.ExactCoverage("menu",
+				snib.Side{Name: "empty", Items: data.Values(r, "empty.yaml", "tabs[*]")},
+				snib.Side{Name: "menu", Items: data.Values(r, "menu.json", "ids[*]")},
+			)
+		},
+	}
+	snibtest.Expect(t, snib.Evaluate(fresh, missingRule), snibtest.MissesAnchor, 0)
+	snibtest.Expect(t, snib.Evaluate(fresh, emptyRule), snibtest.Fails, 0)
+}
+
+func TestUnifiedSnapshotCacheAcrossAnchorsTextAndData(t *testing.T) {
+	t.Parallel()
+
+	t.Run("anchor or Corpus.Text first then disk updated then data.Values still sees A", func(t *testing.T) {
+		t.Parallel()
+		dir := t.TempDir()
+		yamlPath := filepath.Join(dir, "tabs.yaml")
+		jsonPath := filepath.Join(dir, "menu.json")
+		if err := os.WriteFile(yamlPath, []byte("tabs:\n  - home\n"), 0o644); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(jsonPath, []byte(`{"ids": ["home"]}`+"\n"), 0o644); err != nil {
+			t.Fatal(err)
+		}
+
+		corpus := snib.Load(dir, snib.Layout{})
+		defer corpus.Close()
+
+		// Read via Corpus.Text (same cache as snib.File anchor) first.
+		if got := corpus.Text("tabs.yaml"); got != "tabs:\n  - home\n" {
+			t.Fatalf("Text = %q", got)
+		}
+		// Mutate on disk to B.
+		if err := os.WriteFile(yamlPath, []byte("tabs:\n  - mutated\n"), 0o644); err != nil {
+			t.Fatal(err)
+		}
+
+		rule := snib.Invariant{
+			Name:    "text-then-data",
+			Claim:   "data.Values reuses the snapshot populated by Corpus.Text/anchor.",
+			Anchors: []snib.Anchor{snib.File("tabs.yaml"), snib.File("menu.json")},
+			Check: func(r *snib.Run) {
+				r.ExactCoverage("menu",
+					snib.Side{Name: "tabs", Items: data.Values(r, "tabs.yaml", "tabs[*]")},
+					snib.Side{Name: "menu", Items: data.Values(r, "menu.json", "ids[*]")},
+				)
+			},
+		}
+		snibtest.Expect(t, snib.Evaluate(corpus, rule), snibtest.Passes, 0)
+
+		// Fresh corpus observes B.
+		fresh := snib.Load(dir, snib.Layout{})
+		defer fresh.Close()
+		snibtest.Expect(t, snib.Evaluate(fresh, rule), snibtest.Violates, 2)
+	})
+
+	t.Run("data.Values first then disk deleted then anchor and Corpus.Text still see A", func(t *testing.T) {
+		t.Parallel()
+		dir := t.TempDir()
+		yamlPath := filepath.Join(dir, "tabs.yaml")
+		jsonPath := filepath.Join(dir, "menu.json")
+		if err := os.WriteFile(yamlPath, []byte("tabs:\n  - home\n"), 0o644); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(jsonPath, []byte(`{"ids": ["home"]}`+"\n"), 0o644); err != nil {
+			t.Fatal(err)
+		}
+
+		corpus := snib.Load(dir, snib.Layout{})
+		defer corpus.Close()
+
+		noAnchorRule := snib.Invariant{
+			Name:    "data-first",
+			Claim:   "data.Values populates the shared corpus file snapshot.",
+			Anchors: []snib.Anchor{snib.File("menu.json")},
+			Check: func(r *snib.Run) {
+				r.ExactCoverage("menu",
+					snib.Side{Name: "tabs", Items: data.Values(r, "tabs.yaml", "tabs[*]")},
+					snib.Side{Name: "menu", Items: data.Values(r, "menu.json", "ids[*]")},
+				)
+			},
+		}
+		snibtest.Expect(t, snib.Evaluate(corpus, noAnchorRule), snibtest.Passes, 0)
+
+		// Remove tabs.yaml from disk.
+		if err := os.Remove(yamlPath); err != nil {
+			t.Fatal(err)
+		}
+
+		// Anchor and Corpus.Text on the same corpus still see snapshot A.
+		if got := corpus.Text("tabs.yaml"); got != "tabs:\n  - home\n" {
+			t.Fatalf("Text after delete = %q", got)
+		}
+		anchoredRule := snib.Invariant{
+			Name:    "anchor-after-delete",
+			Claim:   "Anchor reuses the snapshot populated by data.Values.",
+			Anchors: []snib.Anchor{snib.File("tabs.yaml"), snib.File("menu.json")},
+			Check: func(r *snib.Run) {
+				r.ExactCoverage("menu",
+					snib.Side{Name: "tabs", Items: data.Values(r, "tabs.yaml", "tabs[*]")},
+					snib.Side{Name: "menu", Items: data.Values(r, "menu.json", "ids[*]")},
+				)
+			},
+		}
+		snibtest.Expect(t, snib.Evaluate(corpus, anchoredRule), snibtest.Passes, 0)
+
+		// Fresh corpus fails with missing_anchor.
+		fresh := snib.Load(dir, snib.Layout{})
+		defer fresh.Close()
+		snibtest.Expect(t, snib.Evaluate(fresh, anchoredRule), snibtest.MissesAnchor, 0)
 	})
 }

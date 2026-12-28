@@ -1,0 +1,30 @@
+{
+  "name": "yaml-surrogate-after-block-quote",
+  "claim": "A double quote inside a YAML block scalar does not interfere with a later double-quoted surrogate pair.",
+  "anchors": [
+    "data.yaml",
+    "ref.json"
+  ],
+  "check": {
+    "kind": "exact_coverage",
+    "call": "vals",
+    "sides": [
+      {
+        "name": "yaml",
+        "query": {
+          "kind": "data_values",
+          "file": "data.yaml",
+          "path": "vals[*]"
+        }
+      },
+      {
+        "name": "json",
+        "query": {
+          "kind": "data_values",
+          "file": "ref.json",
+          "path": "vals[*]"
+        }
+      }
+    ]
+  }
+}

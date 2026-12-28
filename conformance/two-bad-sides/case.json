@@ -1,0 +1,30 @@
+{
+  "name": "two-bad-sides",
+  "claim": "Fail-fast aborts on the first data error when both sides have errors.",
+  "anchors": [
+    "a.yaml",
+    "b.json"
+  ],
+  "check": {
+    "kind": "exact_coverage",
+    "call": "vals",
+    "sides": [
+      {
+        "name": "a",
+        "query": {
+          "kind": "data_values",
+          "file": "a.yaml",
+          "path": "vals[*]"
+        }
+      },
+      {
+        "name": "b",
+        "query": {
+          "kind": "data_values",
+          "file": "b.json",
+          "path": "vals[*]"
+        }
+      }
+    ]
+  }
+}

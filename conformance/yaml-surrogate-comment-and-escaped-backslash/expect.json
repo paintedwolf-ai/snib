@@ -1,0 +1,14 @@
+{
+  "findings": [
+    {
+      "kind": "violation",
+      "rule": "yaml-surrogate-comment-and-escaped-backslash",
+      "call": "vals",
+      "finding": "only_in_declared",
+      "key": "miss",
+      "file": "data.yaml",
+      "line": 2,
+      "column": 44
+    }
+  ]
+}

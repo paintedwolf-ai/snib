@@ -1,0 +1,38 @@
+{
+  "name": "error-with-unused-exemption",
+  "claim": "A data error suppresses stale_exemption findings for unused exemptions.",
+  "anchors": [
+    "data.yaml",
+    "ref.json"
+  ],
+  "exempt": [
+    {
+      "call": "vals",
+      "finding": "only_in_declared",
+      "key": "unused",
+      "reason": "not consumed on abort"
+    }
+  ],
+  "check": {
+    "kind": "exact_coverage",
+    "call": "vals",
+    "sides": [
+      {
+        "name": "data",
+        "query": {
+          "kind": "data_values",
+          "file": "data.yaml",
+          "path": "vals[*]"
+        }
+      },
+      {
+        "name": "ref",
+        "query": {
+          "kind": "data_values",
+          "file": "ref.json",
+          "path": "vals[*]"
+        }
+      }
+    ]
+  }
+}

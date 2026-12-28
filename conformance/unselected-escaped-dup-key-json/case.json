@@ -1,0 +1,30 @@
+{
+  "name": "unselected-escaped-dup-key-json",
+  "claim": "Escaped duplicate key in an unselected JSON branch is an error.",
+  "anchors": [
+    "data.json",
+    "ref.json"
+  ],
+  "check": {
+    "kind": "exact_coverage",
+    "call": "vals",
+    "sides": [
+      {
+        "name": "data",
+        "query": {
+          "kind": "data_values",
+          "file": "data.json",
+          "path": "vals[*]"
+        }
+      },
+      {
+        "name": "ref",
+        "query": {
+          "kind": "data_values",
+          "file": "ref.json",
+          "path": "vals[*]"
+        }
+      }
+    ]
+  }
+}

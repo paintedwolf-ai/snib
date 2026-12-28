@@ -29,6 +29,91 @@ interface PathSeg {
   readonly expandSeq: boolean;
 }
 
+interface CstToken {
+  readonly type?: string;
+  readonly offset?: number;
+  readonly start?: readonly CstToken[];
+  readonly sep?: readonly CstToken[];
+  readonly items?: readonly CstToken[];
+}
+
+export type FileSnapshot =
+  | { readonly ok: true; readonly bytes: Buffer }
+  | {
+      readonly ok: false;
+      readonly reason: "missing" | "not_file" | "error";
+      readonly message: string;
+    };
+
+export type ParsedDocOutcome =
+  | { readonly ok: true; readonly root: DataNode; readonly isYaml: boolean }
+  | {
+      readonly ok: false;
+      readonly kind: "missing_anchor" | "error";
+      readonly site: Site;
+      readonly message: string;
+    };
+
+/**
+ * Per-session cache of raw file snapshots and parsed YAML/JSON documents
+ * (including cached failures) so anchors and data queries across paths and
+ * rules always observe a single consistent snapshot.
+ */
+export class DataCache {
+  private readonly files = new Map<string, Promise<FileSnapshot>>();
+  private readonly docs = new Map<string, Promise<ParsedDocOutcome>>();
+
+  readFile(root: string, file: string): Promise<FileSnapshot> {
+    const existing = this.files.get(file);
+    if (existing) return existing;
+    const promise = readFileSnapshot(root, file);
+    this.files.set(file, promise);
+    return promise;
+  }
+
+  load(root: string, file: string): Promise<ParsedDocOutcome> {
+    const existing = this.docs.get(file);
+    if (existing) return existing;
+    const promise = loadAndParseFile(this, root, file);
+    this.docs.set(file, promise);
+    return promise;
+  }
+
+  clear(): void {
+    this.files.clear();
+    this.docs.clear();
+  }
+}
+
+async function readFileSnapshot(root: string, file: string): Promise<FileSnapshot> {
+  const abs = path.resolve(root, file);
+  let stat: Awaited<ReturnType<typeof fs.stat>>;
+  try {
+    stat = await fs.stat(abs);
+  } catch (err) {
+    const code = (err as NodeJS.ErrnoException)?.code;
+    if (code === "ENOENT" || code === "ENOTDIR") {
+      return { ok: false, reason: "missing", message: `file "${file}" does not exist` };
+    }
+    const msg = err instanceof Error ? err.message : String(err);
+    return { ok: false, reason: "error", message: `stat "${file}": ${msg}` };
+  }
+  if (!stat.isFile()) {
+    return { ok: false, reason: "not_file", message: `"${file}" is not a regular file` };
+  }
+  try {
+    const bytes = await fs.readFile(abs);
+    return { ok: true, bytes };
+  } catch (err) {
+    const code = (err as NodeJS.ErrnoException)?.code;
+    if (code === "ENOENT") {
+      return { ok: false, reason: "missing", message: `file "${file}" does not exist` };
+    }
+    const msg = err instanceof Error ? err.message : String(err);
+    return { ok: false, reason: "error", message: `read "${file}": ${msg}` };
+  }
+}
+
 const PATH_NAME_RE = /^[A-Za-z0-9_-]+$/;
 const VALID_YAML_PLAIN_RE = /^[A-Za-z_][A-Za-z0-9_./:-]*$/;
 const RESERVED_YAML_PLAIN = new Set([
@@ -141,16 +226,23 @@ function validateUtf8Bytes(raw: Uint8Array): { line: number; col: number; messag
       return { line, col, message: `invalid UTF-8 byte 0x${b0.toString(16).padStart(2, "0")}` };
     }
     if (i + size > len) {
-      return { line, col, message: `truncated UTF-8 sequence starting with 0x${b0.toString(16).padStart(2, "0")}` };
+      return {
+        line,
+        col,
+        message: `truncated UTF-8 sequence starting with 0x${b0.toString(16).padStart(2, "0")}`,
+      };
     }
     for (let j = 1; j < size; j++) {
       const bj = raw[i + j]!;
       if ((bj & 0xc0) !== 0x80) {
-        return { line, col, message: `invalid UTF-8 continuation byte 0x${bj.toString(16).padStart(2, "0")}` };
+        return {
+          line,
+          col,
+          message: `invalid UTF-8 continuation byte 0x${bj.toString(16).padStart(2, "0")}`,
+        };
       }
       cp = (cp << 6) | (bj & 0x3f);
     }
-    // Reject overlong encodings, surrogates, and out-of-range code points.
     if (
       (size === 2 && cp < 0x80) ||
       (size === 3 && cp < 0x800) ||
@@ -158,7 +250,11 @@ function validateUtf8Bytes(raw: Uint8Array): { line: number; col: number; messag
       (cp >= 0xd800 && cp <= 0xdfff) ||
       cp > 0x10ffff
     ) {
-      return { line, col, message: `invalid UTF-8 sequence starting with 0x${b0.toString(16).padStart(2, "0")}` };
+      return {
+        line,
+        col,
+        message: `invalid UTF-8 sequence starting with 0x${b0.toString(16).padStart(2, "0")}`,
+      };
     }
     col += size;
     i += size;
@@ -196,37 +292,6 @@ class TextLineIndex {
     const lineStart = this.lineStarts[lo]!;
     const byteCol = Buffer.byteLength(this.text.slice(lineStart, off), "utf8") + 1;
     return { line: lo, col: byteCol };
-  }
-
-  findPrefixBefore(utf16Offset: number, marker: string): { line: number; col: number } {
-    const { line } = this.offsetToLineCol(utf16Offset);
-    const lineStart = this.lineStarts[line]!;
-    if (utf16Offset < this.text.length && this.text[utf16Offset] === marker) {
-      return this.offsetToLineCol(utf16Offset);
-    }
-    let i = utf16Offset - 1;
-    while (i >= lineStart && (this.text[i] === " " || this.text[i] === "\t")) {
-      i--;
-    }
-    while (
-      i >= lineStart &&
-      this.text[i] !== " " &&
-      this.text[i] !== "\t" &&
-      this.text[i] !== ":" &&
-      this.text[i] !== "-" &&
-      this.text[i] !== "[" &&
-      this.text[i] !== "{" &&
-      this.text[i] !== ","
-    ) {
-      if (this.text[i] === marker) {
-        while (i > lineStart && this.text[i - 1] === marker) {
-          i--;
-        }
-        return this.offsetToLineCol(i);
-      }
-      i--;
-    }
-    return this.offsetToLineCol(utf16Offset);
   }
 }
 
@@ -286,6 +351,19 @@ function checkYamlDoubleQuotedSurrogates(rawToken: string): string | null {
   return null;
 }
 
+function findPropTokenOffset(
+  propTokens: readonly CstToken[] | undefined,
+  kind: "anchor" | "tag",
+): number | undefined {
+  if (!propTokens) return undefined;
+  for (const tok of propTokens) {
+    if (tok.type === kind && typeof tok.offset === "number") {
+      return tok.offset;
+    }
+  }
+  return undefined;
+}
+
 function parseStrictYaml(file: string, text: string): DataNode {
   const docs = parseAllDocuments(text, {
     strict: true,
@@ -318,7 +396,8 @@ function parseStrictYaml(file: string, text: string): DataNode {
   }
 
   checkNoYamlAliases(file, li, doc.contents);
-  return convertYamlNode(file, text, li, doc.contents);
+  const docSrc = (doc as { srcToken?: CstToken }).srcToken;
+  return convertYamlNode(file, text, li, doc.contents, docSrc?.start);
 }
 
 function checkNoYamlAliases(file: string, li: TextLineIndex, node: Node): void {
@@ -341,7 +420,13 @@ function checkNoYamlAliases(file: string, li: TextLineIndex, node: Node): void {
   }
 }
 
-function convertYamlNode(file: string, text: string, li: TextLineIndex, node: Node): DataNode {
+function convertYamlNode(
+  file: string,
+  text: string,
+  li: TextLineIndex,
+  node: Node,
+  propTokens: readonly CstToken[] | undefined,
+): DataNode {
   const startOff = node.range ? node.range[0] : 0;
   const { line, col } = li.offsetToLineCol(startOff);
 
@@ -351,13 +436,15 @@ function convertYamlNode(file: string, text: string, li: TextLineIndex, node: No
 
   const maybeAnchor = (node as { anchor?: string }).anchor;
   if (maybeAnchor !== undefined && maybeAnchor !== "") {
-    const pos = li.findPrefixBefore(startOff, "&");
+    const anchorOff = findPropTokenOffset(propTokens, "anchor") ?? startOff;
+    const pos = li.offsetToLineCol(anchorOff);
     throw new DataSiteError(file, pos.line, pos.col, "YAML anchors are not allowed");
   }
 
   const maybeTag = (node as { tag?: string }).tag;
   if (maybeTag !== undefined && maybeTag !== "") {
-    const pos = li.findPrefixBefore(startOff, "!");
+    const tagOff = findPropTokenOffset(propTokens, "tag") ?? startOff;
+    const pos = li.offsetToLineCol(tagOff);
     throw new DataSiteError(file, pos.line, pos.col, "YAML explicit tags are not allowed");
   }
 
@@ -368,6 +455,7 @@ function convertYamlNode(file: string, text: string, li: TextLineIndex, node: No
       if (!isPair(item) || !isNode(item.key)) {
         throw new DataSiteError(file, line, col, "invalid YAML mapping entry");
       }
+      const pairSrc = (item as { srcToken?: CstToken }).srcToken;
       const kOff = item.key.range ? item.key.range[0] : startOff;
       const kPos = li.offsetToLineCol(kOff);
       if (isScalar(item.key) && item.key.type === "PLAIN") {
@@ -376,7 +464,7 @@ function convertYamlNode(file: string, text: string, li: TextLineIndex, node: No
           throw new DataSiteError(file, kPos.line, kPos.col, "YAML merge keys are not allowed");
         }
       }
-      const kNode = convertYamlNode(file, text, li, item.key);
+      const kNode = convertYamlNode(file, text, li, item.key, pairSrc?.start);
       if (kNode.kind !== "scalar") {
         throw new DataSiteError(file, kPos.line, kPos.col, "non-scalar YAML mapping key is not allowed");
       }
@@ -397,7 +485,7 @@ function convertYamlNode(file: string, text: string, li: TextLineIndex, node: No
           plainScalar: true,
         };
       } else if (isNode(item.value)) {
-        vNode = convertYamlNode(file, text, li, item.value);
+        vNode = convertYamlNode(file, text, li, item.value, pairSrc?.sep);
       } else {
         throw new DataSiteError(file, kPos.line, kPos.col, "unsupported YAML mapping value");
       }
@@ -416,8 +504,11 @@ function convertYamlNode(file: string, text: string, li: TextLineIndex, node: No
   }
 
   if (isSeq(node)) {
+    const seqSrc = (node as { srcToken?: CstToken }).srcToken;
     const elems: DataNode[] = [];
-    for (const elem of node.items) {
+    for (let i = 0; i < node.items.length; i++) {
+      const elem = node.items[i];
+      const elemProps = seqSrc?.items?.[i]?.start;
       if (elem === null || elem === undefined) {
         elems.push({
           kind: "scalar",
@@ -429,7 +520,7 @@ function convertYamlNode(file: string, text: string, li: TextLineIndex, node: No
           plainScalar: true,
         });
       } else if (isNode(elem)) {
-        elems.push(convertYamlNode(file, text, li, elem));
+        elems.push(convertYamlNode(file, text, li, elem, elemProps));
       } else {
         throw new DataSiteError(file, line, col, "unsupported YAML sequence element");
       }
@@ -473,7 +564,9 @@ function convertYamlNode(file: string, text: string, li: TextLineIndex, node: No
     }
 
     if (isPlain) {
-      const rawText = node.source ?? (node.value === null || node.value === undefined ? "" : String(node.value));
+      const rawText =
+        node.source ??
+        (node.value === null || node.value === undefined ? "" : String(node.value));
       const isNull = isYamlNull(rawText);
       const isString = isValidYamlPlainString(rawText);
       return {
@@ -487,7 +580,6 @@ function convertYamlNode(file: string, text: string, li: TextLineIndex, node: No
       };
     }
 
-    // Block scalars (BLOCK_LITERAL / BLOCK_FOLDED) are neither quoted nor plain scalars.
     return {
       kind: "scalar",
       line,
@@ -536,7 +628,77 @@ function checkStringScalar(file: string, n: DataNode, isYaml: boolean): DataSite
   return new DataSiteError(file, n.line, n.col, "expected a JSON string");
 }
 
+async function loadAndParseFile(
+  cache: DataCache,
+  root: string,
+  file: string,
+): Promise<ParsedDocOutcome> {
+  const ext = path.posix.extname(file).toLowerCase();
+  const isYaml = ext === ".yaml" || ext === ".yml";
+  const isJson = ext === ".json";
+  if (!isYaml && !isJson) {
+    return {
+      ok: false,
+      kind: "error",
+      site: { file, line: 0, column: 0 },
+      message: `unsupported data file extension "${ext}" (expected .yaml, .yml, or .json)`,
+    };
+  }
+
+  const snap = await cache.readFile(root, file);
+  if (!snap.ok) {
+    return {
+      ok: false,
+      kind: snap.reason === "missing" || snap.reason === "not_file" ? "missing_anchor" : "error",
+      site: { file, line: 0, column: 0 },
+      message: snap.message,
+    };
+  }
+  const raw = snap.bytes;
+
+  if (raw.length === 0) {
+    return {
+      ok: false,
+      kind: "error",
+      site: { file, line: 0, column: 0 },
+      message: isYaml ? "empty YAML document" : "empty JSON document",
+    };
+  }
+
+  const utf8Err = validateUtf8Bytes(raw);
+  if (utf8Err !== null) {
+    return {
+      ok: false,
+      kind: "error",
+      site: { file, line: utf8Err.line, column: utf8Err.col },
+      message: utf8Err.message,
+    };
+  }
+
+  try {
+    const rootNode = isYaml ? parseStrictYaml(file, raw.toString("utf8")) : parseStrictJson(file, raw);
+    return { ok: true, root: rootNode, isYaml };
+  } catch (err) {
+    if (err instanceof DataSiteError) {
+      return {
+        ok: false,
+        kind: "error",
+        site: { file: err.file, line: err.line, column: err.column },
+        message: err.message,
+      };
+    }
+    const msg = err instanceof Error ? err.message : String(err);
+    return {
+      ok: false,
+      kind: "error",
+      site: { file, line: 0, column: 0 },
+      message: msg,
+    };
+  }
+}
+
 export async function queryDataEvidence(
+  cache: DataCache,
   root: string,
   file: string,
   pathSpec: string | readonly string[],
@@ -561,81 +723,15 @@ export async function queryDataEvidence(
     };
   }
 
-  const ext = path.posix.extname(file).toLowerCase();
-  const isYaml = ext === ".yaml" || ext === ".yml";
-  const isJson = ext === ".json";
-  if (!isYaml && !isJson) {
+  const doc = await cache.load(root, file);
+  if (!doc.ok) {
     return {
       ok: false,
-      failure: {
-        kind: "error",
-        site: { file, line: 0, column: 0 },
-        message: `unsupported data file extension "${ext}" (expected .yaml, .yml, or .json)`,
-      },
+      failure: { kind: doc.kind, site: doc.site, message: doc.message },
     };
   }
 
-  const abs = path.resolve(root, file);
-  let raw: Buffer;
-  try {
-    raw = await fs.readFile(abs);
-  } catch (err) {
-    const code = (err as NodeJS.ErrnoException)?.code;
-    if (code === "ENOENT") {
-      return {
-        ok: false,
-        failure: {
-          kind: "missing_anchor",
-          site: { file, line: 0, column: 0 },
-          message: `file "${file}" does not exist`,
-        },
-      };
-    }
-    const msg = err instanceof Error ? err.message : String(err);
-    return {
-      ok: false,
-      failure: { kind: "error", site: { file, line: 0, column: 0 }, message: `read "${file}": ${msg}` },
-    };
-  }
-
-  const utf8Err = validateUtf8Bytes(raw);
-  if (utf8Err !== null) {
-    return {
-      ok: false,
-      failure: {
-        kind: "error",
-        site: { file, line: utf8Err.line, column: utf8Err.col },
-        message: utf8Err.message,
-      },
-    };
-  }
-
-  let rootNode: DataNode;
-  try {
-    if (isYaml) {
-      rootNode = parseStrictYaml(file, raw.toString("utf8"));
-    } else {
-      rootNode = parseStrictJson(file, raw);
-    }
-  } catch (err) {
-    if (err instanceof DataSiteError) {
-      return {
-        ok: false,
-        failure: {
-          kind: "error",
-          site: { file: err.file, line: err.line, column: err.column },
-          message: err.message,
-        },
-      };
-    }
-    const msg = err instanceof Error ? err.message : String(err);
-    return {
-      ok: false,
-      failure: { kind: "error", site: { file, line: 0, column: 0 }, message: msg },
-    };
-  }
-
-  let nodes: DataNode[] = [rootNode];
+  let nodes: DataNode[] = [doc.root];
   for (const seg of segs) {
     const next: DataNode[] = [];
     if (seg.kind === "seq_only") {
@@ -708,7 +804,6 @@ export async function queryDataEvidence(
         }
       }
     } else {
-      // wildcard '*'
       for (const n of nodes) {
         if (n.kind !== "mapping") {
           return {
@@ -763,7 +858,7 @@ export async function queryDataEvidence(
         };
       }
       for (const entry of n.entries ?? []) {
-        const err = checkStringScalar(file, entry.key, isYaml);
+        const err = checkStringScalar(file, entry.key, doc.isYaml);
         if (err !== null) {
           const site: Site = { file: err.file, line: err.line, column: err.column };
           return { ok: false, failure: { kind: "error", site, message: err.message } };
@@ -778,7 +873,7 @@ export async function queryDataEvidence(
     }
   } else {
     for (const n of nodes) {
-      const err = checkStringScalar(file, n, isYaml);
+      const err = checkStringScalar(file, n, doc.isYaml);
       if (err !== null) {
         const site: Site = { file: err.file, line: err.line, column: err.column };
         return { ok: false, failure: { kind: "error", site, message: err.message } };
