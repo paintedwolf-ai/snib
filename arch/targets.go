@@ -50,10 +50,19 @@ func validateIdentitySyntax(r *snib.Run, context string, id snib.Identity) {
 	}
 }
 
+type lookupStatus uint8
+
+const (
+	lookupAbsent    lookupStatus = iota // package or symbol does not exist in this context
+	lookupValid                         // declared with allowed kind
+	lookupWrongKind                     // declared in this context, but incompatible kind (e.g. var instead of func)
+	lookupPromoted                      // promoted method from an embedded type
+	lookupUnknown                       // cannot determine declaration identity
+)
+
 type targetLookup struct {
-	found     bool
+	status    lookupStatus
 	kind      snib.ObjectKind
-	reason    snib.TargetReason
 	declaring snib.Identity
 	named     *types.Named
 }
@@ -61,28 +70,28 @@ type targetLookup struct {
 func lookupTargetInProgram(g *snib.GoCorpus, prog *snib.Program, id snib.Identity, allowed allowedKinds) targetLookup {
 	if id.Pkg == "" && id.Recv == "error" && id.Name == "Error" {
 		if allowed.accepts(snib.ObjMethod) {
-			return targetLookup{found: true, kind: snib.ObjMethod}
+			return targetLookup{status: lookupValid, kind: snib.ObjMethod}
 		}
-		return targetLookup{reason: snib.TargetUndeclared}
+		return targetLookup{status: lookupWrongKind}
 	}
 
 	var pkg *types.Package
 	if tp, ok := prog.Packages[id.Pkg]; ok {
 		pkg = tp.Types
 	} else if _, inMain := pkgPathToDir(g.Module, id.Pkg); inMain {
-		return targetLookup{reason: snib.TargetUndeclared}
+		return targetLookup{status: lookupAbsent}
 	} else {
 		var err error
 		pkg, err = prog.ImportPackage(id.Pkg)
 		if err != nil || pkg == nil {
-			return targetLookup{reason: snib.TargetUndeclared}
+			return targetLookup{status: lookupAbsent}
 		}
 	}
 
 	if id.Recv == "" {
 		obj := pkg.Scope().Lookup(id.Name)
 		if obj == nil {
-			return targetLookup{reason: snib.TargetUndeclared}
+			return targetLookup{status: lookupAbsent}
 		}
 		var kind snib.ObjectKind
 		var named *types.Named
@@ -99,72 +108,101 @@ func lookupTargetInProgram(g *snib.GoCorpus, prog *snib.Program, id snib.Identit
 				named = n
 			}
 		default:
-			return targetLookup{reason: snib.TargetUndeclared}
+			return targetLookup{status: lookupWrongKind}
 		}
 		if !allowed.accepts(kind) {
-			return targetLookup{reason: snib.TargetUndeclared}
+			return targetLookup{status: lookupWrongKind}
 		}
 		if allowed == kindNamedType && named == nil {
-			return targetLookup{reason: snib.TargetUndeclared}
+			return targetLookup{status: lookupWrongKind}
 		}
-		return targetLookup{found: true, kind: kind, named: named}
+		return targetLookup{status: lookupValid, kind: kind, named: named}
 	}
 
 	if allowed == kindNamedType {
-		return targetLookup{reason: snib.TargetUndeclared}
+		return targetLookup{status: lookupWrongKind}
 	}
 	recvObj := pkg.Scope().Lookup(id.Recv)
+	if recvObj == nil {
+		return targetLookup{status: lookupAbsent}
+	}
 	tn, ok := recvObj.(*types.TypeName)
 	if !ok {
-		return targetLookup{reason: snib.TargetUndeclared}
+		return targetLookup{status: lookupWrongKind}
 	}
 	obj, _, _ := types.LookupFieldOrMethod(tn.Type(), true, pkg, id.Name)
+	if obj == nil {
+		return targetLookup{status: lookupAbsent}
+	}
 	fn, ok := obj.(*types.Func)
 	if !ok {
-		return targetLookup{reason: snib.TargetUndeclared}
+		return targetLookup{status: lookupWrongKind}
 	}
 	actual, kind, ok := snib.IdentityOf(fn)
 	if !ok {
-		return targetLookup{reason: snib.TargetUnknown}
+		return targetLookup{status: lookupUnknown}
 	}
 	if actual != id {
-		return targetLookup{reason: snib.TargetPromoted, declaring: actual}
+		return targetLookup{status: lookupPromoted, declaring: actual}
 	}
 	if !allowed.accepts(kind) {
-		return targetLookup{reason: snib.TargetUndeclared}
+		return targetLookup{status: lookupWrongKind}
 	}
-	return targetLookup{found: true, kind: kind}
+	return targetLookup{status: lookupValid, kind: kind}
 }
 
+// validateTarget inspects EVERY build context before accepting id.
+// A genuinely absent platform-specific declaration is accepted when valid in
+// at least one other context, but a promoted, wrong-kind, or indeterminate
+// declaration in ANY context fails validation regardless of context order.
 func validateTarget(r *snib.Run, progs []*snib.Program, id snib.Identity, allowed allowedKinds) bool {
 	g := r.Go()
-	bestReason := snib.TargetUndeclared
+	validCount := 0
+	var conflict snib.TargetReason
 	var declaring snib.Identity
 	for _, prog := range progs {
 		res := lookupTargetInProgram(g, prog, id, allowed)
-		if res.found {
-			return true
-		}
-		if res.reason == snib.TargetPromoted {
-			bestReason = snib.TargetPromoted
+		switch res.status {
+		case lookupValid:
+			validCount++
+		case lookupAbsent:
+			// Absent in this context; allowed if valid in at least one other context.
+		case lookupPromoted:
+			conflict = snib.TargetPromoted
 			declaring = res.declaring
-		} else if res.reason == snib.TargetUnknown && bestReason != snib.TargetPromoted {
-			bestReason = snib.TargetUnknown
+		case lookupUnknown:
+			if conflict != snib.TargetPromoted {
+				conflict = snib.TargetUnknown
+			}
+		case lookupWrongKind:
+			if conflict == "" {
+				conflict = snib.TargetUndeclared
+			}
 		}
 	}
-	r.RecordTargetFailure(snib.TargetFailure{
-		Target:    id,
-		Reason:    bestReason,
-		Declaring: declaring,
-	})
-	return false
+	if conflict != "" {
+		r.RecordTargetFailure(snib.TargetFailure{
+			Target:    id,
+			Reason:    conflict,
+			Declaring: declaring,
+		})
+		return false
+	}
+	if validCount == 0 {
+		r.RecordTargetFailure(snib.TargetFailure{
+			Target: id,
+			Reason: snib.TargetUndeclared,
+		})
+		return false
+	}
+	return true
 }
 
 // resolveNamedTargetInProgram resolves typ as a package-scope named type in
 // prog after resolving any type alias, returning its canonical snib.Identity.
 func resolveNamedTargetInProgram(g *snib.GoCorpus, prog *snib.Program, typ snib.Identity) (snib.Identity, bool) {
 	res := lookupTargetInProgram(g, prog, typ, kindNamedType)
-	if !res.found || res.named == nil || res.named.Obj() == nil {
+	if res.status != lookupValid || res.named == nil || res.named.Obj() == nil {
 		return snib.Identity{}, false
 	}
 	id, kind, ok := snib.IdentityOf(res.named.Obj())
@@ -174,25 +212,10 @@ func resolveNamedTargetInProgram(g *snib.GoCorpus, prog *snib.Program, typ snib.
 	return id, true
 }
 
-// validateNamedTarget verifies that typ resolves to a named type in at least
-// one build context, recording a TargetFailure otherwise.
+// validateNamedTarget verifies typ across ALL build contexts: valid in at least
+// one context and never wrong-kind or indeterminate in any context.
 func validateNamedTarget(r *snib.Run, progs []*snib.Program, typ snib.Identity) bool {
-	g := r.Go()
-	bestReason := snib.TargetUndeclared
-	for _, prog := range progs {
-		if _, ok := resolveNamedTargetInProgram(g, prog, typ); ok {
-			return true
-		}
-		res := lookupTargetInProgram(g, prog, typ, kindNamedType)
-		if res.reason == snib.TargetUnknown {
-			bestReason = snib.TargetUnknown
-		}
-	}
-	r.RecordTargetFailure(snib.TargetFailure{
-		Target: typ,
-		Reason: bestReason,
-	})
-	return false
+	return validateTarget(r, progs, typ, kindNamedType)
 }
 
 // checkUnexamined verifies build-context coverage for every non-test Go file in

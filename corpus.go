@@ -244,12 +244,6 @@ func (c *Corpus) Unexamined() []UnexaminedFile {
 	return out
 }
 
-// ExcludedFromTypeCheck reports whether a module-relative directory is excluded
-// by Layout.ExcludeTypeCheck.
-func (c *Corpus) ExcludedFromTypeCheck(dir string) bool {
-	return isExcludedByTypeCheck(dir, c.layout)
-}
-
 // FindRoot walks upward from the current working directory until it finds a
 // directory containing marker (a relative file path such as "go.mod" or
 // "lycaon/go.mod").

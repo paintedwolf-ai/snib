@@ -362,16 +362,15 @@ func (e ExternalPaths) requireResolved(r *snib.Run, progs []*snib.Program) {
 }
 
 // modulePackageDirs returns sorted module-relative directories containing at
-// least one non-test Go file not excluded by Layout.ExcludeTypeCheck.
+// least one non-test Go file. Non-test files in Layout.ExcludeTypeCheck
+// directories are kept so scope-wide checks report them as unexamined unless
+// excluded via Except or listed in Layout.Unexamined.
 func modulePackageDirs(r *snib.Run) []string {
 	g := r.Go()
 	seen := map[string]bool{}
 	var dirs []string
 	for _, f := range g.Files() {
 		if f.IsTest {
-			continue
-		}
-		if r.Corpus.ExcludedFromTypeCheck(f.Dir) {
 			continue
 		}
 		if !seen[f.Dir] {

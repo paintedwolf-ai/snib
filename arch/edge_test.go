@@ -1,6 +1,7 @@
 package arch_test
 
 import (
+	"strings"
 	"testing"
 
 	"github.com/paintedwolf-ai/snib"
@@ -400,5 +401,220 @@ func ArchAMD64() {}
 			},
 		}
 		snibtest.Expect(t, snib.Evaluate(c, rule), snibtest.Passes, 0)
+	})
+}
+
+func TestTargetValidationAcrossAllContexts(t *testing.T) {
+	ctxOrders := []struct {
+		name string
+		ctxs []snib.BuildContext
+	}{
+		{"linux-then-darwin", []snib.BuildContext{{GOOS: "linux", GOARCH: "amd64"}, {GOOS: "darwin", GOARCH: "arm64"}}},
+		{"darwin-then-linux", []snib.BuildContext{{GOOS: "darwin", GOARCH: "arm64"}, {GOOS: "linux", GOARCH: "amd64"}}},
+	}
+
+	t.Run("declared in one context and promoted in another fails in both orders", func(t *testing.T) {
+		files := map[string]string{
+			"internal/p/p_linux.go": `//go:build linux
+
+package p
+
+type T struct{}
+
+func (T) M() {}
+`,
+			"internal/p/p_darwin.go": `//go:build darwin
+
+package p
+
+type Base struct{}
+
+func (Base) M() {}
+
+type T struct{ Base }
+`,
+		}
+		for _, ord := range ctxOrders {
+			t.Run(ord.name, func(t *testing.T) {
+				layout := snib.Layout{
+					GoRoots:     []string{"."},
+					SourceRoots: []string{"."},
+					Contexts:    ord.ctxs,
+				}
+				c := snibtest.Fixture(t, layout, modHeader(""), files)
+				defer c.Close()
+
+				rule := snib.Invariant{
+					Name:    "promoted-in-one-ctx",
+					Claim:   "Promoted method in any context must fail invalid_target.",
+					Anchors: []snib.Anchor{snib.Package("internal/p")},
+					Check: func(r *snib.Run) {
+						arch.ForbidReferences(r, "ref",
+							arch.Packages("internal/p"),
+							snib.Identity{Pkg: testMod + "/internal/p", Recv: "T", Name: "M"})
+					},
+				}
+				snibtest.Expect(t, snib.Evaluate(c, rule), snibtest.PromotedTarget, 1)
+			})
+		}
+	})
+
+	t.Run("func in one context and var in another fails RequireCalls in both orders", func(t *testing.T) {
+		files := map[string]string{
+			"internal/p/common.go": `package p
+
+func Gate() { Op() }
+`,
+			"internal/p/p_linux.go": `//go:build linux
+
+package p
+
+func Op() {}
+`,
+			"internal/p/p_darwin.go": `//go:build darwin
+
+package p
+
+var Op = func() {}
+`,
+		}
+		for _, ord := range ctxOrders {
+			t.Run(ord.name, func(t *testing.T) {
+				layout := snib.Layout{
+					GoRoots:     []string{"."},
+					SourceRoots: []string{"."},
+					Contexts:    ord.ctxs,
+				}
+				c := snibtest.Fixture(t, layout, modHeader(""), files)
+				defer c.Close()
+
+				rule := snib.Invariant{
+					Name:    "wrong-kind-in-one-ctx",
+					Claim:   "Wrong-kind target in any context must fail invalid_target.",
+					Anchors: []snib.Anchor{snib.Package("internal/p")},
+					Check: func(r *snib.Run) {
+						arch.RequireCalls(r, "call",
+							[]snib.Identity{{Pkg: testMod + "/internal/p", Name: "Gate"}},
+							snib.Identity{Pkg: testMod + "/internal/p", Name: "Op"})
+					},
+				}
+				snibtest.Expect(t, snib.Evaluate(c, rule), snibtest.UndeclaredTarget, 1)
+			})
+		}
+	})
+
+	t.Run("platform-specific owner absent in other context passes in both orders", func(t *testing.T) {
+		files := map[string]string{
+			"internal/p/p_linux.go": `//go:build linux
+
+package p
+
+import "os"
+
+func LinuxOnly() { _ = os.Remove("x") }
+`,
+			"internal/p/p_darwin.go": `//go:build darwin
+
+package p
+
+func DarwinOther() {}
+`,
+		}
+		for _, ord := range ctxOrders {
+			t.Run(ord.name, func(t *testing.T) {
+				layout := snib.Layout{
+					GoRoots:     []string{"."},
+					SourceRoots: []string{"."},
+					Contexts:    ord.ctxs,
+				}
+				c := snibtest.Fixture(t, layout, modHeader(""), files)
+				defer c.Close()
+
+				rule := snib.Invariant{
+					Name:    "absent-in-other-ctx-ok",
+					Claim:   "Genuinely absent platform-specific owner stays valid across context orders.",
+					Anchors: []snib.Anchor{snib.Package("internal/p")},
+					Check: func(r *snib.Run) {
+						arch.ExclusiveOwner(r, "rm",
+							arch.Packages("internal/p"),
+							[]snib.Identity{{Pkg: "os", Name: "Remove"}},
+							arch.Func(snib.Identity{Pkg: testMod + "/internal/p", Name: "LinuxOnly"}, "Linux cleanup."),
+						)
+					},
+				}
+				snibtest.Expect(t, snib.Evaluate(c, rule), snibtest.Passes, 0)
+			})
+		}
+	})
+}
+
+func TestExcludeTypeCheckNonTestFilesReportedUnexamined(t *testing.T) {
+	files := map[string]string{
+		"internal/app/app.go":        "package app\n\nfunc Run() {}\n",
+		"test/onlytests/app_test.go": "package onlytests\n\nimport \"testing\"\n\nfunc TestOnly(t *testing.T) { _ = t }\n",
+		"test/helper/helper.go":      "package helper\n\nimport _ \"net/http\"\n\nfunc Help() {}\n",
+	}
+
+	t.Run("Packages(./...) fails closed reporting excluded non-test file as unexamined", func(t *testing.T) {
+		// Default Layout excludes "test" from up-front type-checking.
+		c := snibtest.Fixture(t, snib.Layout{}, modHeader(""), files)
+		defer c.Close()
+
+		rule := snib.Invariant{
+			Name:    "whole-mod-unexamined",
+			Claim:   "Whole-module ban cannot silently skip excluded non-test Go files.",
+			Anchors: []snib.Anchor{snib.Package("internal/app")},
+			Check: func(r *snib.Run) {
+				arch.ForbidImports(r, "imp", arch.Packages("./..."), arch.External("net/http"))
+			},
+		}
+		res := snib.Evaluate(c, rule)
+		snibtest.Expect(t, res, snibtest.Fails, 0)
+		if !strings.Contains(res.Err.Error(), "test/helper/helper.go") {
+			t.Fatalf("Err = %q, want mention of test/helper/helper.go", res.Err)
+		}
+		if len(res.Unexamined) != 1 || res.Unexamined[0] != "test/helper/helper.go" {
+			t.Fatalf("Unexamined = %v, want [test/helper/helper.go]", res.Unexamined)
+		}
+	})
+
+	t.Run("Packages(./...).Except(test/...) passes", func(t *testing.T) {
+		c := snibtest.Fixture(t, snib.Layout{}, modHeader(""), files)
+		defer c.Close()
+
+		rule := snib.Invariant{
+			Name:    "whole-mod-except-test",
+			Claim:   "Explicitly excluding test/... narrows the scope cleanly.",
+			Anchors: []snib.Anchor{snib.Package("internal/app")},
+			Check: func(r *snib.Run) {
+				arch.ForbidImports(r, "imp", arch.Packages("./...").Except("test/..."), arch.External("net/http"))
+			},
+		}
+		snibtest.Expect(t, snib.Evaluate(c, rule), snibtest.Passes, 0)
+	})
+
+	t.Run("Packages(./...) with Layout.Unexamined passes", func(t *testing.T) {
+		layout := snib.Layout{
+			Unexamined: []snib.UnexaminedFile{{
+				File:   "test/helper/helper.go",
+				Reason: "Test helper package excluded from production type-checking.",
+			}},
+		}
+		c := snibtest.Fixture(t, layout, modHeader(""), files)
+		defer c.Close()
+
+		rule := snib.Invariant{
+			Name:    "whole-mod-listed-unexamined",
+			Claim:   "Listing excluded non-test file in Layout.Unexamined passes and records it.",
+			Anchors: []snib.Anchor{snib.Package("internal/app")},
+			Check: func(r *snib.Run) {
+				arch.ForbidImports(r, "imp", arch.Packages("./..."), arch.External("net/http"))
+			},
+		}
+		res := snib.Evaluate(c, rule)
+		snibtest.Expect(t, res, snibtest.Passes, 0)
+		if len(res.Unexamined) != 1 || res.Unexamined[0] != "test/helper/helper.go" {
+			t.Fatalf("Unexamined = %v, want [test/helper/helper.go]", res.Unexamined)
+		}
 	})
 }
