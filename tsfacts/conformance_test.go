@@ -8,13 +8,19 @@ import (
 	"os"
 	"path/filepath"
 	"reflect"
-	"sort"
 	"strings"
 	"testing"
 
 	"github.com/paintedwolf-ai/snib"
 	"github.com/paintedwolf-ai/snib/data"
 	"github.com/paintedwolf-ai/snib/tsfacts"
+)
+
+type conformanceMode int
+
+const (
+	modeGoAlone conformanceMode = iota
+	modeGoWithTS
 )
 
 type conformanceCase struct {
@@ -159,12 +165,52 @@ func repoRoot(t *testing.T) string {
 	return abs
 }
 
-// TestConformanceModes1And3 runs every conformance case applicable to:
-//   - Mode 1: Go alone (data + Go evidence)
-//   - Mode 3: Go with TypeScript facts via tsfacts
-func TestConformanceModes1And3(t *testing.T) {
-	t.Parallel()
+// validateConformanceCase strictly validates case.json and expect.json BEFORE
+// mode selection so malformed cases can never be silently bypassed.
+func validateConformanceCase(t *testing.T, caseName string, tc conformanceCase, want conformanceExpect) {
+	t.Helper()
+	if want.Findings == nil {
+		t.Fatalf("%s: expect.json missing required 'findings' array", caseName)
+	}
+	var wantSides int
+	switch tc.Check.Kind {
+	case "exact_coverage", "equivalent_sets", "subset":
+		wantSides = 2
+	case "unique":
+		wantSides = 1
+	default:
+		t.Fatalf("%s: case.json has unknown check kind %q", caseName, tc.Check.Kind)
+	}
+	if len(tc.Check.Sides) != wantSides {
+		t.Fatalf("%s: case.json check %q requires %d side(s), got %d", caseName, tc.Check.Kind, wantSides, len(tc.Check.Sides))
+	}
+	for i, s := range tc.Check.Sides {
+		hasQuery := s.Query != nil
+		hasItems := s.Items != nil
+		if hasQuery == hasItems {
+			t.Fatalf("%s: case.json side[%d] must specify exactly one of query or items", caseName, i)
+		}
+		if s.Query != nil {
+			switch s.Query.Kind {
+			case "data_values", "data_keys",
+				"go_string_constants", "go_array_keys", "go_map_keys", "go_strings",
+				"ts_string_union", "ts_array_keys", "ts_string_array", "ts_object_keys":
+			default:
+				t.Fatalf("%s: case.json side[%d] has unknown query kind %q", caseName, i, s.Query.Kind)
+			}
+		}
+	}
+}
 
+// TestConformanceMode1GoAlone is the single authoritative Go conformance runner
+// for Mode 1 (Go alone: data + Go evidence). It requires no Node toolchain.
+func TestConformanceMode1GoAlone(t *testing.T) {
+	t.Parallel()
+	runConformanceMode(t, modeGoAlone)
+}
+
+func runConformanceMode(t *testing.T, mode conformanceMode) {
+	t.Helper()
 	root := repoRoot(t)
 	confRoot := filepath.Join(root, "conformance")
 	tsNodeModules := filepath.Join(root, "ts", "node_modules")
@@ -177,43 +223,63 @@ func TestConformanceModes1And3(t *testing.T) {
 		t.Fatal("conformance directory is empty")
 	}
 
+	ranCount := 0
+	excludedCount := 0
+
 	for _, entry := range entries {
 		if !entry.IsDir() {
 			continue
 		}
 		caseName := entry.Name()
+		caseDir := filepath.Join(confRoot, caseName)
+		caseBytes, err := os.ReadFile(filepath.Join(caseDir, "case.json"))
+		if err != nil {
+			t.Fatalf("%s: read case.json: %v", caseName, err)
+		}
+		var tc conformanceCase
+		if err := json.Unmarshal(caseBytes, &tc); err != nil {
+			t.Fatalf("%s: parse case.json: %v", caseName, err)
+		}
+		expectBytes, err := os.ReadFile(filepath.Join(caseDir, "expect.json"))
+		if err != nil {
+			t.Fatalf("%s: read expect.json: %v", caseName, err)
+		}
+		var want conformanceExpect
+		if err := json.Unmarshal(expectBytes, &want); err != nil {
+			t.Fatalf("%s: parse expect.json: %v", caseName, err)
+		}
+
+		// Validate schema and expect.json for EVERY case before mode routing.
+		validateConformanceCase(t, caseName, tc, want)
+
+		var tsQueries []tsfacts.Query
+		hasTS := false
+		for _, s := range tc.Check.Sides {
+			if s.Query != nil && isTSQuery(s.Query.Kind) {
+				hasTS = true
+				tsQueries = append(tsQueries, toTSQuery(s.Query))
+			}
+		}
+
+		if mode == modeGoAlone && hasTS {
+			excludedCount++
+			continue
+		}
+		if mode == modeGoWithTS && !hasTS {
+			excludedCount++
+			continue
+		}
+		ranCount++
+
+		tcCopy := tc
+		wantCopy := want
+		tsQueriesCopy := tsQueries
+		hasTSCopy := hasTS
+
 		t.Run(caseName, func(t *testing.T) {
 			t.Parallel()
-			caseDir := filepath.Join(confRoot, caseName)
-			caseBytes, err := os.ReadFile(filepath.Join(caseDir, "case.json"))
-			if err != nil {
-				t.Fatalf("read case.json: %v", err)
-			}
-			var tc conformanceCase
-			if err := json.Unmarshal(caseBytes, &tc); err != nil {
-				t.Fatalf("parse case.json: %v", err)
-			}
-
-			expectBytes, err := os.ReadFile(filepath.Join(caseDir, "expect.json"))
-			if err != nil {
-				t.Fatalf("read expect.json: %v", err)
-			}
-			var want conformanceExpect
-			if err := json.Unmarshal(expectBytes, &want); err != nil {
-				t.Fatalf("parse expect.json: %v", err)
-			}
-
-			var tsQueries []tsfacts.Query
-			hasTS := false
-			for _, s := range tc.Check.Sides {
-				if s.Query != nil && isTSQuery(s.Query.Kind) {
-					hasTS = true
-					tsQueries = append(tsQueries, toTSQuery(s.Query))
-				}
-			}
-
 			workRepo := filepath.Join(caseDir, "repo")
-			if hasTS {
+			if hasTSCopy {
 				tmp := t.TempDir()
 				copyDir(t, workRepo, tmp)
 				if err := os.Symlink(tsNodeModules, filepath.Join(tmp, "node_modules")); err != nil {
@@ -222,22 +288,22 @@ func TestConformanceModes1And3(t *testing.T) {
 				workRepo = tmp
 			}
 
-			layout := snib.Layout{ModuleSubdir: tc.GoModule}
+			layout := snib.Layout{ModuleSubdir: tcCopy.GoModule}
 			corpus := snib.Load(workRepo, layout)
 			defer corpus.Close()
 
 			tsProj := tsfacts.Project{
-				Dir:      tc.TSProjectDir,
-				Tsconfig: tc.Tsconfig,
-				Queries:  tsQueries,
+				Dir:      tcCopy.TSProjectDir,
+				Tsconfig: tcCopy.Tsconfig,
+				Queries:  tsQueriesCopy,
 			}
 
-			anchors := make([]snib.Anchor, 0, len(tc.Anchors))
-			for _, a := range tc.Anchors {
+			anchors := make([]snib.Anchor, 0, len(tcCopy.Anchors))
+			for _, a := range tcCopy.Anchors {
 				anchors = append(anchors, snib.File(a))
 			}
-			exempts := make([]snib.Exemption, 0, len(tc.Exempt))
-			for _, ex := range tc.Exempt {
+			exempts := make([]snib.Exemption, 0, len(tcCopy.Exempt))
+			for _, ex := range tcCopy.Exempt {
 				exempts = append(exempts, snib.Exemption{
 					Call:    ex.Call,
 					Finding: ex.Finding,
@@ -247,13 +313,13 @@ func TestConformanceModes1And3(t *testing.T) {
 			}
 
 			rule := snib.Invariant{
-				Name:    tc.Name,
-				Claim:   tc.Claim,
+				Name:    tcCopy.Name,
+				Claim:   tcCopy.Claim,
 				Anchors: anchors,
 				Exempt:  exempts,
 				Check: func(r *snib.Run) {
-					sides := make([]snib.Side, 0, len(tc.Check.Sides))
-					for _, s := range tc.Check.Sides {
+					sides := make([]snib.Side, 0, len(tcCopy.Check.Sides))
+					for _, s := range tcCopy.Check.Sides {
 						var items []snib.Item
 						if s.Query != nil {
 							items = runConformanceQuery(r, tsProj, s.Query)
@@ -278,24 +344,28 @@ func TestConformanceModes1And3(t *testing.T) {
 							AllowEmptyReason: s.AllowEmptyReason,
 						})
 					}
-					switch tc.Check.Kind {
+					switch tcCopy.Check.Kind {
 					case "exact_coverage":
-						r.ExactCoverage(tc.Check.Call, sides[0], sides[1])
+						r.ExactCoverage(tcCopy.Check.Call, sides[0], sides[1])
 					case "equivalent_sets":
-						r.EquivalentSets(tc.Check.Call, sides[0], sides[1])
+						r.EquivalentSets(tcCopy.Check.Call, sides[0], sides[1])
 					case "subset":
-						r.Subset(tc.Check.Call, sides[0], sides[1])
+						r.Subset(tcCopy.Check.Call, sides[0], sides[1])
 					case "unique":
-						r.Unique(tc.Check.Call, sides[0])
-					default:
-						r.Fatalf("unknown check kind %q", tc.Check.Kind)
+						r.Unique(tcCopy.Check.Call, sides[0])
 					}
 				},
 			}
 
 			res := snib.Evaluate(corpus, rule)
+			wantFailed := len(wantCopy.Findings) > 0
+			if res.Failed() != wantFailed {
+				t.Fatalf("case %s: res.Failed() = %v, want %v\nraw result:\n%s",
+					caseName, res.Failed(), wantFailed, res)
+			}
+
 			got := normalizeGoResult(res)
-			wantFindings := normalizeWant(want.Findings)
+			wantFindings := normalizeWant(wantCopy.Findings)
 			if !reflect.DeepEqual(got, wantFindings) {
 				gotJSON, _ := json.MarshalIndent(got, "", "  ")
 				wantJSON, _ := json.MarshalIndent(wantFindings, "", "  ")
@@ -304,6 +374,16 @@ func TestConformanceModes1And3(t *testing.T) {
 			}
 		})
 	}
+
+	if ranCount == 0 {
+		t.Fatalf("no conformance cases ran for mode %d", mode)
+	}
+	modeLabel := "Mode 1 (Go alone)"
+	if mode == modeGoWithTS {
+		modeLabel = "Mode 3 (Go with TS facts)"
+	}
+	t.Logf("%s: ran %d cases, excluded %d non-applicable cases (total %d)",
+		modeLabel, ranCount, excludedCount, ranCount+excludedCount)
 }
 
 func runConformanceQuery(r *snib.Run, tsProj tsfacts.Project, q *conformanceQuery) []snib.Item {
@@ -334,10 +414,8 @@ func runConformanceQuery(r *snib.Run, tsProj tsfacts.Project, q *conformanceQuer
 		return tsfacts.StringArray(r, tsProj, q.File, q.Symbol)
 	case "ts_object_keys":
 		return tsfacts.ObjectKeys(r, tsProj, q.File, q.Symbol)
-	default:
-		r.Fatalf("unknown query kind %q", q.Kind)
-		return nil
 	}
+	return nil
 }
 
 func normalizeWant(in []conformanceFinding) []conformanceFinding {
@@ -348,105 +426,158 @@ func normalizeWant(in []conformanceFinding) []conformanceFinding {
 			out[i].Evidence = nil
 		}
 	}
-	sortConformanceFindings(out)
 	return out
 }
 
+// normalizeGoResult converts Go's typed Result slices into the shared finding
+// sequence without re-sorting within any Result slice, preserving the library's
+// own ordering while merging across distinct outcome slices.
 func normalizeGoResult(res snib.Result) []conformanceFinding {
-	out := []conformanceFinding{}
-	for _, f := range res.Violations {
-		var ev []conformanceSite
-		for _, s := range f.Evidence {
-			ev = append(ev, conformanceSite{File: s.File, Line: s.Line, Column: s.Column})
+	var streams [][]conformanceFinding
+
+	if len(res.Violations) > 0 {
+		s := make([]conformanceFinding, 0, len(res.Violations))
+		for _, f := range res.Violations {
+			var ev []conformanceSite
+			for _, site := range f.Evidence {
+				ev = append(ev, conformanceSite{File: site.File, Line: site.Line, Column: site.Column})
+			}
+			s = append(s, conformanceFinding{
+				Kind:     "violation",
+				Rule:     res.Rule,
+				Call:     f.Call,
+				Finding:  f.Name,
+				Key:      f.Key,
+				File:     f.File,
+				Line:     f.Line,
+				Column:   f.Column,
+				Evidence: ev,
+			})
 		}
-		out = append(out, conformanceFinding{
-			Kind:     "violation",
-			Rule:     res.Rule,
-			Call:     f.Call,
-			Finding:  f.Name,
-			Key:      f.Key,
-			File:     f.File,
-			Line:     f.Line,
-			Column:   f.Column,
-			Evidence: ev,
-		})
+		streams = append(streams, s)
 	}
-	for _, f := range res.Unresolved {
-		out = append(out, conformanceFinding{
-			Kind:    "unresolved",
-			Rule:    res.Rule,
-			Call:    f.Call,
-			Finding: f.Name,
-			Key:     f.Key,
-			File:    f.File,
-			Line:    f.Line,
-			Column:  f.Column,
-		})
+	if len(res.Unresolved) > 0 {
+		s := make([]conformanceFinding, 0, len(res.Unresolved))
+		for _, f := range res.Unresolved {
+			s = append(s, conformanceFinding{
+				Kind:    "unresolved",
+				Rule:    res.Rule,
+				Call:    f.Call,
+				Finding: f.Name,
+				Key:     f.Key,
+				File:    f.File,
+				Line:    f.Line,
+				Column:  f.Column,
+			})
+		}
+		streams = append(streams, s)
 	}
-	for _, f := range res.MissingAnchors {
-		out = append(out, conformanceFinding{
-			Kind:   "missing_anchor",
-			Rule:   res.Rule,
-			File:   f.File,
-			Line:   f.Line,
-			Column: f.Column,
-		})
+	if len(res.MissingAnchors) > 0 {
+		s := make([]conformanceFinding, 0, len(res.MissingAnchors))
+		for _, f := range res.MissingAnchors {
+			s = append(s, conformanceFinding{
+				Kind:   "missing_anchor",
+				Rule:   res.Rule,
+				File:   f.File,
+				Line:   f.Line,
+				Column: f.Column,
+			})
+		}
+		streams = append(streams, s)
 	}
-	for _, id := range res.StaleExemptions {
-		out = append(out, conformanceFinding{
-			Kind:    "stale_exemption",
-			Rule:    res.Rule,
-			Call:    id.Call,
-			Finding: id.Finding,
-			Key:     id.Key,
-		})
+	if len(res.StaleExemptions) > 0 {
+		s := make([]conformanceFinding, 0, len(res.StaleExemptions))
+		for _, id := range res.StaleExemptions {
+			s = append(s, conformanceFinding{
+				Kind:    "stale_exemption",
+				Rule:    res.Rule,
+				Call:    id.Call,
+				Finding: id.Finding,
+				Key:     id.Key,
+			})
+		}
+		streams = append(streams, s)
+	}
+	if len(res.TargetFailures) > 0 {
+		s := make([]conformanceFinding, 0, len(res.TargetFailures))
+		for _, tf := range res.TargetFailures {
+			s = append(s, conformanceFinding{
+				Kind: "invalid_target",
+				Rule: res.Rule,
+				Key:  tf.Target.String(),
+			})
+		}
+		streams = append(streams, s)
 	}
 	if res.Err != nil {
 		var se *snib.SiteError
 		if errors.As(res.Err, &se) {
-			out = append(out, conformanceFinding{
+			streams = append(streams, []conformanceFinding{{
 				Kind:   "error",
 				Rule:   res.Rule,
 				Call:   se.Call,
 				File:   se.File,
 				Line:   se.Line,
 				Column: se.Column,
-			})
+			}})
 		} else {
-			out = append(out, conformanceFinding{
+			streams = append(streams, []conformanceFinding{{
 				Kind: "error",
 				Rule: res.Rule,
-			})
+			}})
 		}
 	}
-	sortConformanceFindings(out)
+
+	if len(streams) == 0 {
+		return []conformanceFinding{}
+	}
+	if len(streams) == 1 {
+		return streams[0]
+	}
+
+	idx := make([]int, len(streams))
+	total := 0
+	for _, s := range streams {
+		total += len(s)
+	}
+	out := make([]conformanceFinding, 0, total)
+	for len(out) < total {
+		best := -1
+		for i, s := range streams {
+			if idx[i] >= len(s) {
+				continue
+			}
+			if best == -1 || findingLess(s[idx[i]], streams[best][idx[best]]) {
+				best = i
+			}
+		}
+		out = append(out, streams[best][idx[best]])
+		idx[best]++
+	}
 	return out
 }
 
-func sortConformanceFindings(items []conformanceFinding) {
-	sort.Slice(items, func(i, j int) bool {
-		a, b := items[i], items[j]
-		if a.Rule != b.Rule {
-			return a.Rule < b.Rule
-		}
-		if a.Call != b.Call {
-			return a.Call < b.Call
-		}
-		if a.File != b.File {
-			return a.File < b.File
-		}
-		if a.Line != b.Line {
-			return a.Line < b.Line
-		}
-		if a.Column != b.Column {
-			return a.Column < b.Column
-		}
-		if a.Finding != b.Finding {
-			return a.Finding < b.Finding
-		}
-		if a.Key != b.Key {
-			return a.Key < b.Key
-		}
-		return a.Kind < b.Kind
-	})
+func findingLess(a, b conformanceFinding) bool {
+	if a.Rule != b.Rule {
+		return a.Rule < b.Rule
+	}
+	if a.Call != b.Call {
+		return a.Call < b.Call
+	}
+	if a.File != b.File {
+		return a.File < b.File
+	}
+	if a.Line != b.Line {
+		return a.Line < b.Line
+	}
+	if a.Column != b.Column {
+		return a.Column < b.Column
+	}
+	if a.Finding != b.Finding {
+		return a.Finding < b.Finding
+	}
+	if a.Key != b.Key {
+		return a.Key < b.Key
+	}
+	return a.Kind < b.Kind
 }

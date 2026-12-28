@@ -1,0 +1,14 @@
+{
+  "findings": [
+    {
+      "kind": "unresolved",
+      "rule": "go-array-keys-append-unresolved",
+      "call": "",
+      "finding": "",
+      "key": "",
+      "file": "pkg/reg.go",
+      "line": 8,
+      "column": 2
+    }
+  ]
+}

@@ -62,7 +62,7 @@ type exportedFinding struct {
 
 type queryResult struct {
 	ID      string           `json:"id"`
-	Items   []exportedItem   `json:"items,omitempty"`
+	Items   *[]exportedItem  `json:"items,omitempty"`
 	Finding *exportedFinding `json:"finding,omitempty"`
 }
 
@@ -131,7 +131,7 @@ func main() {
 		}, 1)
 	}
 
-	moduleSubdir := strings.TrimSpace(req.Module)
+	moduleSubdir := req.Module
 	if moduleSubdir == "." {
 		moduleSubdir = ""
 	}
@@ -140,7 +140,17 @@ func main() {
 		goModRel = path.Join(moduleSubdir, "go.mod")
 	}
 
-	corpus := snib.Load(req.Root, snib.Layout{ModuleSubdir: moduleSubdir})
+	layout := snib.Layout{ModuleSubdir: moduleSubdir}
+	if bc := req.BuildContext; bc != nil && (bc.GOOS != "" || bc.GOARCH != "" || len(bc.Tags) > 0 || bc.Cgo) {
+		layout.Contexts = []snib.BuildContext{{
+			GOOS:   bc.GOOS,
+			GOARCH: bc.GOARCH,
+			Tags:   bc.Tags,
+			Cgo:    bc.Cgo,
+		}}
+	}
+
+	corpus := snib.Load(req.Root, layout)
 	defer corpus.Close()
 
 	results := make([]queryResult, 0, len(req.Queries))
@@ -273,6 +283,6 @@ func evalQuery(corpus *snib.Corpus, goModRel string, q requestQuery) queryResult
 	}
 	return queryResult{
 		ID:    q.ID,
-		Items: out,
+		Items: &out,
 	}
 }

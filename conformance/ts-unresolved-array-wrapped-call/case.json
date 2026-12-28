@@ -1,0 +1,23 @@
+{
+  "name": "ts-unresolved-array-wrapped-call",
+  "claim": "Array wrapped in a call expression is unresolved.",
+  "anchors": [
+    "items.ts"
+  ],
+  "ts_project_dir": ".",
+  "tsconfig": "tsconfig.json",
+  "check": {
+    "kind": "unique",
+    "call": "items",
+    "sides": [
+      {
+        "name": "items",
+        "query": {
+          "kind": "ts_string_array",
+          "file": "items.ts",
+          "symbol": "ITEMS"
+        }
+      }
+    ]
+  }
+}

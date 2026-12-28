@@ -37,7 +37,9 @@
     "build:exporter": "esbuild src/exporter.ts --bundle --format=esm --platform=node --target=node20 --outfile=../tsfacts/exporter.mjs",
     "typecheck": "tsc --noEmit",
     "test": "npm run build && tsc -p tsconfig.test.json && node --test dist-test/test/*.test.js",
-    "test:vitest": "vitest run",
+    "test:crosslang": "npm run build && tsc -p tsconfig.test.json && node --test dist-test/test/*.crosslang.js",
+    "test:vitest": "vitest run test/example.vitest.ts",
+    "test:vitest:crosslang": "vitest run test/acceptance.crosslang.vitest.ts",
     "prepack": "npm run build"
   }
 }

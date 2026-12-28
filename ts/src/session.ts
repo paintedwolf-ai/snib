@@ -263,6 +263,7 @@ class SessionImpl implements Session {
     this.closed = true;
     this.tsProject = undefined;
     this.dataCache.clear();
+    await this.goSession.close();
   }
 }
 

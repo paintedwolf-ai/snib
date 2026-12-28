@@ -61,9 +61,17 @@ export type GoQuery =
       readonly symbol: string;
     };
 
+export interface GoBuildContext {
+  readonly goos?: string;
+  readonly goarch?: string;
+  readonly tags?: readonly string[];
+  readonly cgo?: boolean;
+}
+
 export interface GoOptions {
   readonly module: string;
   readonly queries?: readonly GoQuery[];
+  readonly buildContext?: GoBuildContext;
 }
 
 export interface Item {

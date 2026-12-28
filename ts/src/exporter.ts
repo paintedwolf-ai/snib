@@ -52,9 +52,15 @@ interface ExporterResponse {
   readonly results?: readonly ExporterQueryResult[];
 }
 
-function writeResponse(resp: ExporterResponse, exitCode = 0): never {
-  process.stdout.write(JSON.stringify(resp) + "\n");
-  process.exit(exitCode);
+async function writeResponse(resp: ExporterResponse, exitCode = 0): Promise<void> {
+  const payload = JSON.stringify(resp) + "\n";
+  await new Promise<void>((resolve, reject) => {
+    process.stdout.write(payload, "utf8", (err) => {
+      if (err) reject(err);
+      else resolve();
+    });
+  });
+  process.exitCode = exitCode;
 }
 
 async function readStdin(): Promise<string> {
@@ -169,21 +175,24 @@ async function main(): Promise<void> {
     req = JSON.parse(raw) as ExporterRequest;
   } catch (err) {
     const msg = err instanceof Error ? err.message : String(err);
-    writeResponse({ release: RELEASE_VERSION, error: `invalid JSON request: ${msg}` }, 1);
+    await writeResponse({ release: RELEASE_VERSION, error: `invalid JSON request: ${msg}` }, 1);
+    return;
   }
 
   if (!req || typeof req !== "object" || typeof req.root !== "string" || !Array.isArray(req.queries)) {
-    writeResponse({ release: RELEASE_VERSION, error: "invalid exporter request payload" }, 1);
+    await writeResponse({ release: RELEASE_VERSION, error: "invalid exporter request payload" }, 1);
+    return;
   }
 
   if (req.release !== RELEASE_VERSION) {
-    writeResponse(
+    await writeResponse(
       {
         release: RELEASE_VERSION,
         error: `snib exporter release mismatch: caller requested ${req.release}, exporter is ${RELEASE_VERSION}`,
       },
       1,
     );
+    return;
   }
 
   const projectDir = req.projectDir && req.projectDir !== "." ? req.projectDir : "";
@@ -192,7 +201,8 @@ async function main(): Promise<void> {
 
   const loadedTs = loadProjectTypeScript(req.root, projectDir);
   if (!loadedTs.ok) {
-    writeResponse({ release: RELEASE_VERSION, error: loadedTs.message }, 1);
+    await writeResponse({ release: RELEASE_VERSION, error: loadedTs.message }, 1);
+    return;
   }
 
   let project: TsProject;
@@ -200,7 +210,8 @@ async function main(): Promise<void> {
     project = new TsProject(req.root, tsconfigRel, loadedTs.tsLib);
   } catch (err) {
     const msg = err instanceof Error ? err.message : String(err);
-    writeResponse({ release: RELEASE_VERSION, error: msg }, 1);
+    await writeResponse({ release: RELEASE_VERSION, error: msg }, 1);
+    return;
   }
 
   const results: ExporterQueryResult[] = [];
@@ -248,7 +259,7 @@ async function main(): Promise<void> {
     }
   }
 
-  writeResponse({
+  await writeResponse({
     release: RELEASE_VERSION,
     compilerVersion: project.compilerVersion,
     results,

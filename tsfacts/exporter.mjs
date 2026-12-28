@@ -572,9 +572,15 @@ var TsProject = class {
 
 // src/exporter.ts
 var RELEASE_VERSION = "0.4.0";
-function writeResponse(resp, exitCode = 0) {
-  process.stdout.write(JSON.stringify(resp) + "\n");
-  process.exit(exitCode);
+async function writeResponse(resp, exitCode = 0) {
+  const payload = JSON.stringify(resp) + "\n";
+  await new Promise((resolve, reject) => {
+    process.stdout.write(payload, "utf8", (err) => {
+      if (err) reject(err);
+      else resolve();
+    });
+  });
+  process.exitCode = exitCode;
 }
 async function readStdin() {
   const chunks = [];
@@ -680,33 +686,38 @@ async function main() {
     req = JSON.parse(raw);
   } catch (err) {
     const msg = err instanceof Error ? err.message : String(err);
-    writeResponse({ release: RELEASE_VERSION, error: `invalid JSON request: ${msg}` }, 1);
+    await writeResponse({ release: RELEASE_VERSION, error: `invalid JSON request: ${msg}` }, 1);
+    return;
   }
   if (!req || typeof req !== "object" || typeof req.root !== "string" || !Array.isArray(req.queries)) {
-    writeResponse({ release: RELEASE_VERSION, error: "invalid exporter request payload" }, 1);
+    await writeResponse({ release: RELEASE_VERSION, error: "invalid exporter request payload" }, 1);
+    return;
   }
   if (req.release !== RELEASE_VERSION) {
-    writeResponse(
+    await writeResponse(
       {
         release: RELEASE_VERSION,
         error: `snib exporter release mismatch: caller requested ${req.release}, exporter is ${RELEASE_VERSION}`
       },
       1
     );
+    return;
   }
   const projectDir = req.projectDir && req.projectDir !== "." ? req.projectDir : "";
   const tsconfigName = req.tsconfig && req.tsconfig !== "" ? req.tsconfig : "tsconfig.json";
   const tsconfigRel = projectDir ? path3.posix.join(projectDir, tsconfigName) : tsconfigName;
   const loadedTs = loadProjectTypeScript(req.root, projectDir);
   if (!loadedTs.ok) {
-    writeResponse({ release: RELEASE_VERSION, error: loadedTs.message }, 1);
+    await writeResponse({ release: RELEASE_VERSION, error: loadedTs.message }, 1);
+    return;
   }
   let project;
   try {
     project = new TsProject(req.root, tsconfigRel, loadedTs.tsLib);
   } catch (err) {
     const msg = err instanceof Error ? err.message : String(err);
-    writeResponse({ release: RELEASE_VERSION, error: msg }, 1);
+    await writeResponse({ release: RELEASE_VERSION, error: msg }, 1);
+    return;
   }
   const results = [];
   for (const q of req.queries) {
@@ -752,7 +763,7 @@ async function main() {
       });
     }
   }
-  writeResponse({
+  await writeResponse({
     release: RELEASE_VERSION,
     compilerVersion: project.compilerVersion,
     results

@@ -1,0 +1,24 @@
+{
+  "name": "ts-unresolved-field-duplicate",
+  "claim": "Field set twice in TS arrayKeys object literal is unresolved.",
+  "anchors": [
+    "menu.ts"
+  ],
+  "ts_project_dir": ".",
+  "tsconfig": "tsconfig.json",
+  "check": {
+    "kind": "unique",
+    "call": "menu",
+    "sides": [
+      {
+        "name": "menu",
+        "query": {
+          "kind": "ts_array_keys",
+          "file": "menu.ts",
+          "symbol": "MENU",
+          "field": "id"
+        }
+      }
+    ]
+  }
+}

@@ -5,8 +5,6 @@ import { fileURLToPath } from "node:url";
 import { describe, expect, it } from "vitest";
 import { invariant, open, type Exemption, type GoQuery } from "../src/index.js";
 
-const expectNoGo = process.env["SNIB_EXPECT_NO_GO"] === "1";
-
 const GO_SUM = `golang.org/x/mod v0.24.0 h1:ZfthKaKaT4NrhGVZHO1/WDTwGES4De8KtWO0SIbNJMU=
 golang.org/x/mod v0.24.0/go.mod h1:IXM97Txy2VM4PJ3gI61r1YEk/gAj6zAHN3AdZt6S9Ww=
 gopkg.in/check.v1 v0.0.0-20161208181325-20d25e280405 h1:yhCVgyC4o1eVCa2tZl7eS0r+SDo693bJlVdllGtEeKM=
@@ -73,6 +71,16 @@ const TS_EXTRA_GHOST = `export const TRIGGERS = [
   { id: "timer", label: "Timer" },
   { id: "done", label: "Finished" },
   { id: "ghost", label: "Ghost" },
+] as const;
+
+export type WaitTrigger = (typeof TRIGGERS)[number]["id"];
+`;
+
+const TS_REPEATED_TIMER = `export const TRIGGERS = [
+  { id: "message", label: "New message" },
+  { id: "timer", label: "Timer" },
+  { id: "done", label: "Finished" },
+  { id: "timer", label: "Timer duplicate" },
 ] as const;
 
 export type WaitTrigger = (typeof TRIGGERS)[number]["id"];
@@ -154,7 +162,7 @@ function makeRegistryRule(exempt?: readonly Exemption[]) {
   });
 }
 
-describe.skipIf(expectNoGo)("cross-language acceptance case in Vitest", () => {
+describe("cross-language acceptance case in Vitest", () => {
   it("passes both claims on complete repository", async () => {
     const repo = makeAcceptanceRepo(GO_COMPLETE, TS_COMPLETE);
     const snib = await open({
@@ -242,6 +250,38 @@ describe.skipIf(expectNoGo)("cross-language acceptance case in Vitest", () => {
         file: "web/src/wait/triggers.ts",
         line: 5,
         column: 9,
+      });
+    } finally {
+      await snib.close();
+      repo.cleanup();
+    }
+  });
+
+  it("repeated registry row passes derived union and fails ExactCoverage with duplicate_in_registered", async () => {
+    const repo = makeAcceptanceRepo(GO_COMPLETE, TS_REPEATED_TIMER);
+    const snib = await open({
+      root: repo.dir,
+      tsconfig: "web/tsconfig.json",
+      go: { module: "server", queries: goQueries },
+    });
+    try {
+      // Derived typeof union merges duplicates so EquivalentSets passes.
+      await snib.assert(unionRule);
+
+      // Registry ArrayKeys preserves multiplicity so ExactCoverage reports duplicate_in_registered
+      // at the second occurrence with the first occurrence as supporting evidence.
+      const regRes = await snib.evaluate(makeRegistryRule());
+      expect(regRes.passed).toBe(false);
+      expect(regRes.findings).toHaveLength(1);
+      expect(regRes.findings[0]).toMatchObject({
+        kind: "violation",
+        call: "presentation",
+        finding: "duplicate_in_registered",
+        key: "timer",
+        file: "web/src/wait/triggers.ts",
+        line: 5,
+        column: 9,
+        evidence: [{ file: "web/src/wait/triggers.ts", line: 3, column: 9 }],
       });
     } finally {
       await snib.close();

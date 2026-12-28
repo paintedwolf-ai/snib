@@ -1,0 +1,14 @@
+{
+  "findings": [
+    {
+      "kind": "unresolved",
+      "rule": "ts-unresolved-field-duplicate",
+      "call": "",
+      "finding": "",
+      "key": "",
+      "file": "menu.ts",
+      "line": 2,
+      "column": 14
+    }
+  ]
+}

@@ -32,19 +32,39 @@ jobs:
         run: test -z "$(gofmt -l .)"
       - name: Vet
         run: go vet ./...
-      - name: Test
+      - name: Test Go without node in PATH (offline, zero skips)
         env:
           GOPROXY: "off"
           GOSUMDB: "off"
-        run: go test -race -count=1 ./...
-      - name: TypeScript cross-language tests (with Go, offline)
+        run: |
+          GO_DIR="$(dirname "$(command -v go)")"
+          NONODE_BIN="$(mktemp -d)"
+          trap 'rm -rf "$NONODE_BIN"' EXIT
+          for tool in sh bash env dirname basename cat cp rm mv mkdir mktemp uname gcc cc ld git; do
+            TOOL_PATH="$(command -v "$tool" || true)"
+            if [ -n "$TOOL_PATH" ]; then
+              ln -sf "$TOOL_PATH" "$NONODE_BIN/$tool"
+            fi
+          done
+          CLEAN_PATH="$GO_DIR:$NONODE_BIN"
+          if PATH="$CLEAN_PATH" command -v node >/dev/null 2>&1; then
+            echo "node unexpectedly present in CLEAN_PATH"
+            exit 1
+          fi
+          PATH="$CLEAN_PATH" go test -race -count=1 ./...
+      - name: Test Go with node cross-language suite (offline, zero skips)
+        env:
+          GOPROXY: "off"
+          GOSUMDB: "off"
+        run: go test -tags=crosslang -race -count=1 ./...
+      - name: TypeScript cross-language tests (with Go, offline, zero skips)
         working-directory: ts
         env:
           GOPROXY: "off"
           GOSUMDB: "off"
         run: |
-          npm test
-          npm run test:vitest
+          npm run test:crosslang
+          npm run test:vitest:crosslang
 
   ts:
     strategy:

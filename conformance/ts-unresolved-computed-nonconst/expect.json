@@ -1,0 +1,14 @@
+{
+  "findings": [
+    {
+      "kind": "unresolved",
+      "rule": "ts-unresolved-computed-nonconst",
+      "call": "",
+      "finding": "",
+      "key": "",
+      "file": "map.ts",
+      "line": 3,
+      "column": 3
+    }
+  ]
+}

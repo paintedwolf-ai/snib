@@ -1,0 +1,14 @@
+{
+  "findings": [
+    {
+      "kind": "unresolved",
+      "rule": "ts-unresolved-array-hole",
+      "call": "",
+      "finding": "",
+      "key": "",
+      "file": "items.ts",
+      "line": 1,
+      "column": 27
+    }
+  ]
+}

@@ -1,0 +1,4 @@
+triggers:
+  - message
+  - timer
+  - done
