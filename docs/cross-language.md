@@ -111,8 +111,8 @@ Cross-language fact loading runs **at most once per corpus (Go) or session
 | Exporter timeout (120 s) | `tsfacts: TypeScript exporter timed out after 2m0s; ensure Node.js 20+ and typescript 6.0 are installed` |
 | Release mismatch | `tsfacts: exporter release mismatch: got "<got>", expected "<want>"; update github.com/paintedwolf-ai/snib to v<want>` |
 | Non-zero exporter exit | `tsfacts: TypeScript exporter failed (<stderr>); ensure Node.js 20+ and typescript 6.0 are installed in node_modules` |
-| Malformed or incomplete response | `tsfacts: TypeScript exporter produced invalid JSON output` / `tsfacts: exporter response incomplete: got <n> of <m> queries` / `tsfacts: exporter response contains unknown|duplicate query id ...` / `tsfacts: exporter response for "<id>" contains incomplete item|invalid UTF-8|invalid item path|invalid item site|incomplete finding|invalid finding kind` |
-| Unpaired UTF-16 surrogate in extracted string | `extracted TypeScript string contains an unpaired UTF-16 surrogate` |
+| Malformed or incomplete response | `tsfacts: TypeScript exporter produced invalid JSON output` / `tsfacts: exporter response incomplete: got <n> of <m> queries` / `tsfacts: exporter response contains unknown\|duplicate query id ...` / `tsfacts: exporter response for "<id>" contains incomplete item\|invalid UTF-8\|invalid item path\|invalid item site\|incomplete finding\|invalid finding kind` |
+| Unpaired UTF-16 surrogate in TypeScript string | Reported at extraction as `unresolved` (or, defensively at the exporter wire boundary, `error`: `extracted TypeScript string contains an unpaired UTF-16 surrogate`) |
 
 ### TypeScript reading Go facts (`r.go` / `cmd/snib-facts`)
 
@@ -120,13 +120,14 @@ Cross-language fact loading runs **at most once per corpus (Go) or session
 |---|---|
 | Session opened without `go` options | `Go facts requested but session was opened without go options (pass go: { module: ... } to open())` |
 | Invalid `go.module` or `go.queries` | `invalid go.module path "<mod>"` / `go.queries must be an array of GoQuery objects` |
-| Invalid query argument | `Go query requires a nonblank pkg` / `go.<method> requires a nonblank type|symbol|field name` / `go.<method> invalid projection "<proj>"` |
+| Invalid query argument | `Go query requires a nonblank pkg` / `go.<method> requires a nonblank type\|symbol\|field name` / `go.<method> invalid projection "<proj>"` |
 | Query not in `go.queries` | `undeclared Go query <query>: declare all Go queries in open({ go: { module, queries } })` |
 | Missing module directory | `Go module directory "<dir>" does not exist; configure go.module and ensure go.mod requires github.com/paintedwolf-ai/snib v<release>` |
+| Active Go workspace (`go.work` or `GOWORK`) | Refused before launching `go` as an `error` when `GOWORK` is unset/`auto` with a `go.work` in scope or set to a workspace file; set `GOWORK=off` explicitly for standalone module mode |
 | `go` missing from `PATH` | `go not found in PATH; install the Go toolchain (Go 1.23 or later) to read Go facts` |
 | `snib-facts` timeout (120 s) | `snib-facts timed out after 120000ms; ensure the Go toolchain is installed and go.mod requires github.com/paintedwolf-ai/snib v<release>` |
 | Release mismatch | `snib-facts release mismatch: got "<got>", expected "<want>"; install github.com/paintedwolf-ai/snib v<want> in go.mod to match @paintedwolf/snib@<want>` |
 | `go.mod` missing `snib` dependency | `snib-facts failed (<stderr>); add github.com/paintedwolf-ai/snib v<release> to go.mod` |
 | Other `go run` failure | `snib-facts failed (<stderr>); ensure the Go toolchain is installed and go.mod requires github.com/paintedwolf-ai/snib v<release>` |
-| Malformed or incomplete response | `snib-facts produced invalid UTF-8 output` / `snib-facts output contains an unpaired UTF-16 surrogate escape` / `snib-facts produced invalid JSON output: ...` / `snib-facts response incomplete: got <n> of <m> queries` / `snib-facts response contains unknown|duplicate query id ...` / `snib-facts response for "<id>" contains malformed item|finding` |
-| Invalid UTF-8 in extracted Go string | `extracted Go string contains invalid UTF-8 bytes` |
+| Malformed or incomplete response | `snib-facts produced invalid UTF-8 output` / `snib-facts output contains an unpaired UTF-16 surrogate escape` / `snib-facts produced invalid JSON output: ...` / `snib-facts response incomplete: got <n> of <m> queries` / `snib-facts response contains unknown\|duplicate query id ...` / `snib-facts response for "<id>" contains malformed item\|finding` |
+| Invalid UTF-8 in Go string | Reported at extraction as `unresolved` (or, defensively at the exporter wire boundary, `error`: `extracted Go string contains invalid UTF-8 bytes`) |

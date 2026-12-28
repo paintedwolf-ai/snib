@@ -167,22 +167,23 @@ primary build context per `Types` (only `snib/arch` checks span all
 
 | Method | Extracts | Refuses |
 |---|---|---|
-| `r.StringConstants(pkg, typeName, proj)` | Every package-level constant of that named string type | Missing package or type (`missing_anchor`), non-string named type, dynamic/non-constant value (`unresolved`) |
-| `r.ArrayKeys(pkg, symbol, field, proj)` | One item per element of a package-level `var` initialized with a slice or array literal of keyed struct literals | Missing package or symbol (`missing_anchor`), unkeyed struct literal, missing or repeated field, direct mutation or `append` to the variable in a package `init`, non-constant value (or literal under `ByIdentity`) (`unresolved`) |
-| `r.MapKeys(pkg, symbol, proj)` | One item per key of a package-level `var` initialized with a map literal | Missing package or symbol (`missing_anchor`), non-literal initializer, direct mutation of the variable in a package `init`, non-constant key (or literal under `ByIdentity`) (`unresolved`) |
-| `r.Strings(pkg, symbol)` | One item per element of a package-level `var` initialized with a `[]string` or string array literal | Missing package or symbol (`missing_anchor`), non-literal initializer, non-constant element, direct mutation or `append` to the variable in a package `init` (`unresolved`) |
+| `r.StringConstants(pkg, typeName, proj)` | Every package-level constant of that named string type | Missing package or type (`missing_anchor`), non-string named type, dynamic/non-constant value, invalid UTF-8 constant (`unresolved`) |
+| `r.ArrayKeys(pkg, symbol, field, proj)` | One item per element of a package-level `var` initialized with a slice or array literal of keyed struct literals | Missing package or symbol (`missing_anchor`), unkeyed struct literal, missing or repeated field, address-taking (`&v`), direct/deref/`range`/inc-dec write, or mutating builtin (`append` unless provably capacity-limited `[:i:i]`, `copy`, `clear`) in any function of the declaring package, non-constant value or literal under `ByIdentity` (`unresolved`) |
+| `r.MapKeys(pkg, symbol, proj)` | One item per key of a package-level `var` initialized with a map literal | Missing package or symbol (`missing_anchor`), non-literal initializer, address-taking (`&v`), direct/deref/`range`/inc-dec write, or mutating builtin (`delete`, `clear`) in any function of the declaring package, non-constant key or literal under `ByIdentity` (`unresolved`) |
+| `r.Strings(pkg, symbol)` | One item per element of a package-level `var` initialized with a `[]string` or string array literal | Missing package or symbol (`missing_anchor`), non-literal initializer, non-constant element, address-taking (`&v`), direct/deref/`range`/inc-dec write, or mutating builtin (`append` unless provably capacity-limited `[:i:i]`, `copy`, `clear`) in any function of the declaring package (`unresolved`) |
 
 - `snib.Value` reads the constant string value from the Go type checker
   (literals, named constants, and constant concatenations).
 - `snib.ByIdentity` requires a named constant and produces `<pkg>.<Name>`; a
   bare string literal is `unresolved`.
 - **Declaration-only and mutation detection limits:** Go collection evidence
-  describes declarations and rejects detected direct writes, index assignments,
-  and `append` calls targeting the package-level variable inside `init`
-  functions of the declaring package. It does **not** guarantee final runtime
-  values: mutations through aliases (such as pointers or copied slice/map
-  headers), writes from other packages, and interprocedural effects are out of
-  scope.
+  describes declarations and scans every function in the declaring package,
+  rejecting address-taking (`&v`), direct/deref/`range`/inc-dec writes, and
+  mutating builtins (`append` unless provably capacity-limited `[:i:i]`,
+  `delete`, `copy`, `clear`) targeting the package-level variable as
+  `unresolved`. It does **not** guarantee final runtime values: mutations
+  through aliases (such as copied slice/map headers), writes from other
+  packages, and interprocedural effects are out of scope.
 
 ### TypeScript evidence (`r.ts` and `tsfacts`)
 
