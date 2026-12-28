@@ -16,6 +16,7 @@ type Anchor interface {
 
 type anchorFunc struct {
 	name string
+	file string
 	fn   func(*Corpus) error
 }
 
@@ -42,10 +43,10 @@ func AnchorFunc(name string, fn func(*Corpus) error) Anchor {
 
 // File anchors on a non-empty repository file.
 func File(rel string) Anchor {
-	return AnchorFunc("file "+rel, func(c *Corpus) error {
+	return anchorFunc{name: "file " + rel, file: cleanRel(rel), fn: func(c *Corpus) error {
 		_, err := c.readFile(rel)
 		return err
-	})
+	}}
 }
 
 // Dir anchors on a repository directory.
@@ -64,12 +65,12 @@ func Dir(rel string) Anchor {
 
 // GoPath anchors on a parsed Go file, relative to the module.
 func GoPath(rel string) Anchor {
-	return AnchorFunc("go file "+rel, func(c *Corpus) error {
+	return anchorFunc{name: "go file " + rel, file: cleanRel(rel), fn: func(c *Corpus) error {
 		if _, ok := c.Go().file(rel); !ok {
 			return errors.New("not in the Go corpus")
 		}
 		return nil
-	})
+	}}
 }
 
 // Package anchors on a module directory holding production Go files.

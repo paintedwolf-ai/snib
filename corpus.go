@@ -379,7 +379,7 @@ type runPartResult struct {
 	targets        map[Identity]TargetFailure
 	value          any
 	unresolved     []Finding
-	missingAnchors []string
+	missingAnchors []Finding
 	evidenceFailed bool
 }
 
@@ -416,9 +416,7 @@ func RunPart[T any](r *Run, name string, load func(*Run) (T, error)) T {
 	for _, f := range entry.unresolved {
 		r.addUnresolved(f)
 	}
-	for _, m := range entry.missingAnchors {
-		r.recordMissingAnchor(m)
-	}
+	r.missingAnchors = append(r.missingAnchors, entry.missingAnchors...)
 	if entry.evidenceFailed {
 		r.evidenceFailed = true
 	}

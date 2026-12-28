@@ -14,18 +14,20 @@ order.
 |---|---|
 | `r.Agree(left, right)` | `r.ExactCoverage(callID, declared, registered)` (or `EquivalentSets`, `Subset`, `Unique`) |
 | Repeated key in a comparison side (was a usage error) | Reported as a `violation` (`duplicate_in_declared`, `duplicate_in_registered`, `duplicate`) with the first occurrence in `Finding.Evidence` |
-| `snib.Exemption{Key, Reason}` | `snib.Exemption{Call, Finding, Key, Reason}` (all four required; matches only a `violation` with the same call, finding, and key) |
-| `r.Exempt(key)` | `r.Exempt(snib.ID{Call, Finding, Key})` |
-| `r.ReportAt(pos, key, format, args...)` | `r.ReportAt(pos, snib.ID{Call, Finding, Key}, format, args...)` |
-| `r.ReportInput(site, format, args...)` | `r.ReportInput(site, snib.ID{Call, Finding, Key}, format, args...)` |
-| `r.Report(format, args...)` | `r.Report(snib.ID{Call, Finding}, format, args...)` (siteless findings require an empty `Key` and cannot be exempted) |
-| `Finding` (`File`, `Line`, `Key`, `Message`, `Reason`) | `Finding` gains `Call`, `Name`, `Column` (1-based byte column), and `Evidence []InputSite` |
+| `snib.Exemption{Key, Reason}` | `snib.Exemption{Call: call, Finding: finding, Key: key, Reason: reason}` (all four required; matches only a `violation` with the same call, finding, and key) |
+| `r.Exempt(key)` | `r.Exempt(snib.ID{Call: call, Finding: finding, Key: key})` |
+| `r.ReportAt(pos, key, format, args...)` | `r.ReportAt(pos, snib.ID{Call: call, Finding: finding, Key: key}, format, args...)` |
+| `r.ReportInput(site, format, args...)` | `r.ReportInput(site, snib.ID{Call: call, Finding: finding, Key: key}, format, args...)` |
+| `r.Report(format, args...)` | `r.Report(snib.ID{Call: call, Finding: finding}, format, args...)` (siteless findings require an empty `Key` and cannot be exempted) |
+| `Finding` (`File`, `Line`, `Key`, `Message`, `Reason`) | `Finding` gains `Call`, `Name`, `Column` (1-based byte column), and `Evidence []InputSite`. Because `Evidence` is a slice, `Finding` is no longer comparable (`==` or map key); compare with `reflect.DeepEqual`, explicit fields, or `snibtest.ExpectSite`/`ExpectSites` |
 | `InputSite` (`File`, `Line`, `Key`) | `InputSite` gains `Column` (1-based byte column; `0` means unknown) |
 | `Result.StaleExemptions []string` | `Result.StaleExemptions []snib.ID`; `Result` also gains `ConsumedExemptions []snib.ID` and `Unexamined []string` |
+| `Result.MissingAnchors []string` | `Result.MissingAnchors []snib.Finding` (with `File`, `Line`, `Column`, `Message`); use `(*Run).ReportMissingAnchor` for located missing anchors |
 | `Layout.GoEnv []string` | Replaced by `Layout.Contexts []snib.BuildContext` and `Layout.Unexamined []snib.UnexaminedFile` |
 | `GoFile.Site(pos)` returning `file:Name` for methods | `GoFile.Site(pos)` now includes the receiver (`file:T.Name` or `file:(*T).Name`) and `file:<package>` for package-level sites; update method exemption keys accordingly |
-| `snibtest.ExpectSite(t, findings, file, line, key)` | `snibtest.ExpectSite(t, findings, file, line, column, snib.ID{Call, Finding, Key})` |
+| `snibtest.ExpectSite(t, findings, file, line, key)` | `snibtest.ExpectSite(t, findings, file, line, column, snib.ID{Call: call, Finding: finding, Key: key})` |
 | `snibtest.ExpectSites(t, findings, want)` | Now asserts `Call`, `Name`, `File`, `Line`, `Column`, `Key`, and `Evidence` in order |
+| Blank `Invariant.Name` | `Evaluate` now rejects empty or whitespace-only `Invariant.Name` with an `error` |
 
 ### Collection checks, Go evidence, and architecture checks
 
