@@ -257,7 +257,7 @@ func RequireCalls(r *snib.Run, id string, sources []snib.Identity, targets ...sn
 				if !ok {
 					return true
 				}
-				if callee, ok := resolveDirectCall(r, tp, call); ok && targetSet[callee] {
+				if callee, _, ok := resolveDirectCall(r, tp, call); ok && targetSet[callee] {
 					called = true
 					return false
 				}
@@ -407,7 +407,7 @@ func ConstructionBoundary(r *snib.Run, id string, scope Scope, typ snib.Identity
 						if matchesNamedType(tv.Type, canonicalID) {
 							recordSite(tp, f, x.Pos(), canonicalID)
 						} else if x.Type == nil {
-							if ptr, ok := types.Unalias(tv.Type).(*types.Pointer); ok && matchesNamedType(ptr.Elem(), canonicalID) {
+							if ptr, ok := tv.Type.Underlying().(*types.Pointer); ok && matchesNamedType(ptr.Elem(), canonicalID) {
 								recordSite(tp, f, x.Pos(), canonicalID)
 							}
 						}
@@ -544,15 +544,15 @@ func Precedes(r *snib.Run, id string, within []snib.Identity, first, second snib
 				if !ok {
 					return true
 				}
-				callee, ok := resolveDirectCall(r, tp, call)
+				callee, calleePos, ok := resolveDirectCall(r, tp, call)
 				if !ok {
 					return true
 				}
-				if callee == first && (!earliestFirst.IsValid() || call.Pos() < earliestFirst) {
-					earliestFirst = call.Pos()
+				if callee == first && (!earliestFirst.IsValid() || calleePos < earliestFirst) {
+					earliestFirst = calleePos
 				}
-				if callee == second && (!earliestSecond.IsValid() || call.Pos() < earliestSecond) {
-					earliestSecond = call.Pos()
+				if callee == second && (!earliestSecond.IsValid() || calleePos < earliestSecond) {
+					earliestSecond = calleePos
 				}
 				return true
 			})

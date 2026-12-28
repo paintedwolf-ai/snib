@@ -1041,3 +1041,355 @@ func DarwinOther() {}
 		}
 	})
 }
+
+func TestAmbiguousEmbeddedInterfaceOrigins(t *testing.T) {
+	orders := []struct {
+		name  string
+		embed string
+	}{
+		{"reader-then-writer", "Reader\n\tWriter"},
+		{"writer-then-reader", "Writer\n\tReader"},
+	}
+
+	makeFiles := func(embed string) map[string]string {
+		return map[string]string{
+			"internal/p/p.go": `package p
+
+type Reader interface{ Close() }
+type Writer interface{ Close() }
+type Both interface {
+	` + embed + `
+}
+
+func Use(b Both) {
+	b.Close()
+}
+`,
+		}
+	}
+
+	t.Run("ForbidReferences fails unresolved in both embedding orders", func(t *testing.T) {
+		for _, ord := range orders {
+			t.Run(ord.name, func(t *testing.T) {
+				c := snibtest.Fixture(t, archLayout, modHeader(""), makeFiles(ord.embed))
+				defer c.Close()
+
+				rule := snib.Invariant{
+					Name:    "ambig-forbid-ref",
+					Claim:   "Ambiguous embedded interface method must fail unresolved regardless of embedding order.",
+					Anchors: []snib.Anchor{snib.Package("internal/p")},
+					Check: func(r *snib.Run) {
+						arch.ForbidReferences(r, "ref",
+							arch.Packages("internal/p"),
+							snib.Identity{Pkg: testMod + "/internal/p", Recv: "Writer", Name: "Close"})
+					},
+				}
+				snibtest.Expect(t, snib.Evaluate(c, rule), snibtest.Unresolved, 0)
+			})
+		}
+	})
+
+	t.Run("RequireCalls and Precedes fail unresolved on ambiguous embedded interface call", func(t *testing.T) {
+		for _, ord := range orders {
+			t.Run(ord.name, func(t *testing.T) {
+				c := snibtest.Fixture(t, archLayout, modHeader(""), makeFiles(ord.embed))
+				defer c.Close()
+
+				reqRule := snib.Invariant{
+					Name:    "ambig-req-calls",
+					Claim:   "Ambiguous embedded interface call fails unresolved in RequireCalls.",
+					Anchors: []snib.Anchor{snib.Package("internal/p")},
+					Check: func(r *snib.Run) {
+						arch.RequireCalls(r, "call",
+							[]snib.Identity{{Pkg: testMod + "/internal/p", Name: "Use"}},
+							snib.Identity{Pkg: testMod + "/internal/p", Recv: "Writer", Name: "Close"})
+					},
+				}
+				snibtest.Expect(t, snib.Evaluate(c, reqRule), snibtest.Unresolved, 0)
+
+				precRule := snib.Invariant{
+					Name:    "ambig-precedes",
+					Claim:   "Ambiguous embedded interface call fails unresolved in Precedes.",
+					Anchors: []snib.Anchor{snib.Package("internal/p")},
+					Check: func(r *snib.Run) {
+						arch.Precedes(r, "ord",
+							[]snib.Identity{{Pkg: testMod + "/internal/p", Name: "Use"}},
+							snib.Identity{Pkg: testMod + "/internal/p", Recv: "Reader", Name: "Close"},
+							snib.Identity{Pkg: testMod + "/internal/p", Recv: "Writer", Name: "Close"})
+					},
+				}
+				snibtest.Expect(t, snib.Evaluate(c, precRule), snibtest.Unresolved, 0)
+			})
+		}
+	})
+
+	t.Run("targeting Both.Close fails UnknownTarget in both embedding orders", func(t *testing.T) {
+		for _, ord := range orders {
+			t.Run(ord.name, func(t *testing.T) {
+				c := snibtest.Fixture(t, archLayout, modHeader(""), makeFiles(ord.embed))
+				defer c.Close()
+
+				rule := snib.Invariant{
+					Name:    "ambig-target-both",
+					Claim:   "Targeting an ambiguously promoted interface method fails UnknownTarget.",
+					Anchors: []snib.Anchor{snib.Package("internal/p")},
+					Check: func(r *snib.Run) {
+						arch.ForbidReferences(r, "ref",
+							arch.Packages("internal/p"),
+							snib.Identity{Pkg: testMod + "/internal/p", Recv: "Both", Name: "Close"})
+					},
+				}
+				snibtest.Expect(t, snib.Evaluate(c, rule), snibtest.UnknownTarget, 1)
+			})
+		}
+	})
+
+	t.Run("same-origin diamond resolves cleanly to Base.Close and promotes Both.Close to Base.Close", func(t *testing.T) {
+		files := map[string]string{
+			"internal/p/p.go": `package p
+
+type Base interface{ Close() }
+type A interface{ Base }
+type B interface{ Base }
+type Both interface {
+	A
+	B
+}
+
+func Use(b Both) {
+	b.Close()
+}
+`,
+		}
+		c := snibtest.Fixture(t, archLayout, modHeader(""), files)
+		defer c.Close()
+
+		forbidRule := snib.Invariant{
+			Name:    "diamond-forbid-base",
+			Claim:   "Diamond embedding with a single origin resolves to Base.Close.",
+			Anchors: []snib.Anchor{snib.Package("internal/p")},
+			Check: func(r *snib.Run) {
+				arch.ForbidReferences(r, "ref",
+					arch.Packages("internal/p"),
+					snib.Identity{Pkg: testMod + "/internal/p", Recv: "Base", Name: "Close"})
+			},
+		}
+		res := snib.Evaluate(c, forbidRule)
+		snibtest.Expect(t, res, snibtest.Violates, 1)
+		snibtest.ExpectSite(t, res.Violations, "internal/p/p.go", 12, 4, snib.ID{
+			Call:    "ref",
+			Finding: "reference",
+			Key:     "internal/p/p.go:Use:(" + testMod + "/internal/p.Base).Close",
+		})
+
+		promotedRule := snib.Invariant{
+			Name:    "diamond-target-both",
+			Claim:   "Targeting Both.Close on a diamond reports PromotedTarget with Base.Close.",
+			Anchors: []snib.Anchor{snib.Package("internal/p")},
+			Check: func(r *snib.Run) {
+				arch.ForbidReferences(r, "ref",
+					arch.Packages("internal/p"),
+					snib.Identity{Pkg: testMod + "/internal/p", Recv: "Both", Name: "Close"})
+			},
+		}
+		promRes := snib.Evaluate(c, promotedRule)
+		snibtest.Expect(t, promRes, snibtest.PromotedTarget, 1)
+		wantDecl := snib.Identity{Pkg: testMod + "/internal/p", Recv: "Base", Name: "Close"}
+		if promRes.TargetFailures[0].Declaring != wantDecl {
+			t.Fatalf("Declaring = %v, want %v", promRes.TargetFailures[0].Declaring, wantDecl)
+		}
+	})
+
+	t.Run("explicit method on interface resolves to that interface", func(t *testing.T) {
+		files := map[string]string{
+			"internal/p/p.go": `package p
+
+type Both interface {
+	Close()
+}
+
+func Use(b Both) {
+	b.Close()
+}
+`,
+		}
+		c := snibtest.Fixture(t, archLayout, modHeader(""), files)
+		defer c.Close()
+
+		rule := snib.Invariant{
+			Name:    "explicit-iface-close",
+			Claim:   "Explicit method on Both resolves to Both.Close.",
+			Anchors: []snib.Anchor{snib.Package("internal/p")},
+			Check: func(r *snib.Run) {
+				arch.ForbidReferences(r, "ref",
+					arch.Packages("internal/p"),
+					snib.Identity{Pkg: testMod + "/internal/p", Recv: "Both", Name: "Close"})
+			},
+		}
+		res := snib.Evaluate(c, rule)
+		snibtest.Expect(t, res, snibtest.Violates, 1)
+	})
+}
+
+func TestConstructionBoundaryDefinedPointerElidedLiteral(t *testing.T) {
+	files := map[string]string{
+		"internal/reg/reg.go": `package reg
+
+type Registry struct{ ID int }
+
+func NewRegistry() *Registry { return &Registry{} }
+`,
+		"internal/bad/bad.go": `package bad
+
+import "` + testMod + `/internal/reg"
+
+type Ref *reg.Registry
+type Other reg.Registry
+
+func Bad() {
+	_ = []Ref{{}}
+	_ = map[int]Ref{1: {}}
+	_ = map[Ref]int{{}: 1}
+	_ = []Other{{}}
+}
+`,
+	}
+	c := snibtest.Fixture(t, archLayout, modHeader(""), files)
+	defer c.Close()
+
+	rule := snib.Invariant{
+		Name:    "defined-ptr-elided",
+		Claim:   "Elided literals through a defined pointer type are constructions of Registry.",
+		Anchors: []snib.Anchor{snib.Func("internal/reg", "NewRegistry")},
+		Check: func(r *snib.Run) {
+			arch.ConstructionBoundary(r, "ctor",
+				arch.Packages("internal/..."),
+				snib.Identity{Pkg: testMod + "/internal/reg", Name: "Registry"},
+				arch.Func(snib.Identity{Pkg: testMod + "/internal/reg", Name: "NewRegistry"}, "Canonical constructor."),
+			)
+		},
+	}
+	res := snib.Evaluate(c, rule)
+	snibtest.Expect(t, res, snibtest.Violates, 3)
+	wantID := snib.ID{
+		Call:    "ctor",
+		Finding: "construction",
+		Key:     "internal/bad/bad.go:Bad:" + testMod + "/internal/reg.Registry",
+	}
+	snibtest.ExpectSite(t, res.Violations, "internal/bad/bad.go", 9, 12, wantID)
+	snibtest.ExpectSite(t, res.Violations, "internal/bad/bad.go", 10, 21, wantID)
+	snibtest.ExpectSite(t, res.Violations, "internal/bad/bad.go", 11, 18, wantID)
+}
+
+func TestPrecedesMethodChainOrder(t *testing.T) {
+	files := map[string]string{
+		"internal/chain/chain.go": `package chain
+
+type Tx struct{}
+
+func (t *Tx) Begin() *Tx  { return t }
+func (t *Tx) Commit() *Tx { return t }
+
+type Client struct{}
+
+func (c *Client) Open() {}
+func Prepare() int      { return 1 }
+func connect(int) *Client {
+	return &Client{}
+}
+
+func First(int)  {}
+func Second() int { return 1 }
+
+func GoodChain(tx *Tx) {
+	tx.Begin().Commit()
+}
+
+func ReversedChain(tx *Tx) {
+	tx.Commit().Begin()
+}
+
+func BadArgBeforeChainedMethod() {
+	connect(Prepare()).Open()
+}
+
+func SourceOrderNested() {
+	First(Second())
+}
+`,
+	}
+	c := snibtest.Fixture(t, archLayout, modHeader(""), files)
+	defer c.Close()
+
+	t.Run("tx.Begin().Commit() passes", func(t *testing.T) {
+		rule := snib.Invariant{
+			Name:    "chain-good",
+			Claim:   "Begin precedes Commit in a method chain.",
+			Anchors: []snib.Anchor{snib.Func("internal/chain", "GoodChain")},
+			Check: func(r *snib.Run) {
+				arch.Precedes(r, "ord",
+					[]snib.Identity{{Pkg: testMod + "/internal/chain", Name: "GoodChain"}},
+					snib.Identity{Pkg: testMod + "/internal/chain", Recv: "Tx", Name: "Begin"},
+					snib.Identity{Pkg: testMod + "/internal/chain", Recv: "Tx", Name: "Commit"})
+			},
+		}
+		snibtest.Expect(t, snib.Evaluate(c, rule), snibtest.Passes, 0)
+	})
+
+	t.Run("tx.Commit().Begin() reports out_of_order", func(t *testing.T) {
+		rule := snib.Invariant{
+			Name:    "chain-reversed",
+			Claim:   "Reversed method chain reports out_of_order.",
+			Anchors: []snib.Anchor{snib.Func("internal/chain", "ReversedChain")},
+			Check: func(r *snib.Run) {
+				arch.Precedes(r, "ord",
+					[]snib.Identity{{Pkg: testMod + "/internal/chain", Name: "ReversedChain"}},
+					snib.Identity{Pkg: testMod + "/internal/chain", Recv: "Tx", Name: "Begin"},
+					snib.Identity{Pkg: testMod + "/internal/chain", Recv: "Tx", Name: "Commit"})
+			},
+		}
+		res := snib.Evaluate(c, rule)
+		snibtest.Expect(t, res, snibtest.Violates, 1)
+		snibtest.ExpectSite(t, res.Violations, "internal/chain/chain.go", 23, 1, snib.ID{
+			Call:    "ord",
+			Finding: "out_of_order",
+			Key:     "internal/chain/chain.go:ReversedChain",
+		})
+	})
+
+	t.Run("connect(Prepare()).Open() reports out_of_order when Open is required before Prepare", func(t *testing.T) {
+		rule := snib.Invariant{
+			Name:    "chain-arg-before-open",
+			Claim:   "Prepare before chained Open fails out_of_order when Open must precede Prepare.",
+			Anchors: []snib.Anchor{snib.Func("internal/chain", "BadArgBeforeChainedMethod")},
+			Check: func(r *snib.Run) {
+				arch.Precedes(r, "ord",
+					[]snib.Identity{{Pkg: testMod + "/internal/chain", Name: "BadArgBeforeChainedMethod"}},
+					snib.Identity{Pkg: testMod + "/internal/chain", Recv: "Client", Name: "Open"},
+					snib.Identity{Pkg: testMod + "/internal/chain", Name: "Prepare"})
+			},
+		}
+		res := snib.Evaluate(c, rule)
+		snibtest.Expect(t, res, snibtest.Violates, 1)
+		snibtest.ExpectSite(t, res.Violations, "internal/chain/chain.go", 27, 1, snib.ID{
+			Call:    "ord",
+			Finding: "out_of_order",
+			Key:     "internal/chain/chain.go:BadArgBeforeChainedMethod",
+		})
+	})
+
+	t.Run("First(Second()) retains source order and passes", func(t *testing.T) {
+		rule := snib.Invariant{
+			Name:    "source-order-nested",
+			Claim:   "Nested call First(Second()) retains source order.",
+			Anchors: []snib.Anchor{snib.Func("internal/chain", "SourceOrderNested")},
+			Check: func(r *snib.Run) {
+				arch.Precedes(r, "ord",
+					[]snib.Identity{{Pkg: testMod + "/internal/chain", Name: "SourceOrderNested"}},
+					snib.Identity{Pkg: testMod + "/internal/chain", Name: "First"},
+					snib.Identity{Pkg: testMod + "/internal/chain", Name: "Second"})
+			},
+		}
+		snibtest.Expect(t, snib.Evaluate(c, rule), snibtest.Passes, 0)
+	})
+}

@@ -158,6 +158,11 @@ func lookupTargetInProgram(g *snib.GoCorpus, prog *snib.Program, id snib.Identit
 	if !ok {
 		return targetLookup{status: lookupWrongKind}
 	}
+	if isIface, origins, unnamedCount := interfaceMethodOrigins(tn.Type(), index, id.Name); isIface {
+		if len(origins) > 1 || (len(origins) == 1 && unnamedCount > 0) {
+			return targetLookup{status: lookupUnknown}
+		}
+	}
 	actual, kind, ok := snib.IdentityOf(fn)
 	if !ok {
 		return targetLookup{status: lookupUnknown}
@@ -359,10 +364,64 @@ func (c *findingCollector) emit(r *snib.Run, callID string) {
 	}
 }
 
-func resolveDirectCall(r *snib.Run, tp *snib.TypedPackage, call *ast.CallExpr) (snib.Identity, bool) {
+func interfaceMethodOrigins(recv types.Type, index []int, methodName string) (isIface bool, origins []snib.Identity, unnamedCount int) {
+	t := recv
+	for i := 0; i < len(index)-1; i++ {
+		t = types.Unalias(t)
+		if ptr, ok := t.(*types.Pointer); ok {
+			t = ptr.Elem()
+		}
+		st, ok := t.Underlying().(*types.Struct)
+		if !ok || index[i] < 0 || index[i] >= st.NumFields() {
+			return false, nil, 0
+		}
+		t = st.Field(index[i]).Type()
+	}
+	t = types.Unalias(t)
+	if ptr, ok := t.(*types.Pointer); ok {
+		t = ptr.Elem()
+	}
+	iface, ok := t.Underlying().(*types.Interface)
+	if !ok {
+		return false, nil, 0
+	}
+	seenIface := map[*types.Interface]bool{}
+	seenID := map[snib.Identity]bool{}
+	var walk func(*types.Interface)
+	walk = func(cur *types.Interface) {
+		if cur == nil || seenIface[cur] {
+			return
+		}
+		seenIface[cur] = true
+		for i := 0; i < cur.NumExplicitMethods(); i++ {
+			m := cur.ExplicitMethod(i)
+			if m.Name() != methodName {
+				continue
+			}
+			if id, _, ok := snib.IdentityOf(m); ok {
+				if !seenID[id] {
+					seenID[id] = true
+					origins = append(origins, id)
+				}
+			} else {
+				unnamedCount++
+			}
+		}
+		for i := 0; i < cur.NumEmbeddeds(); i++ {
+			et := types.Unalias(cur.EmbeddedType(i))
+			if sub, ok := et.Underlying().(*types.Interface); ok {
+				walk(sub)
+			}
+		}
+	}
+	walk(iface)
+	return true, origins, unnamedCount
+}
+
+func resolveDirectCall(r *snib.Run, tp *snib.TypedPackage, call *ast.CallExpr) (snib.Identity, token.Pos, bool) {
 	res := r.ResolveCallIn(tp, call)
 	if !res.IsResolved() {
-		return snib.Identity{}, false
+		return snib.Identity{}, token.NoPos, false
 	}
-	return res.Object, true
+	return res.Object, res.Pos(), true
 }
