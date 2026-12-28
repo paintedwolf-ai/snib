@@ -1,0 +1,35 @@
+{
+  "name": "exemption-duplicate",
+  "claim": "Duplicate exemption produces a single rule-level error with empty call/finding/key.",
+  "anchors": [
+    "data.json"
+  ],
+  "exempt": [
+    {
+      "call": "cov",
+      "finding": "only_in_declared",
+      "key": "a",
+      "reason": "first"
+    },
+    {
+      "call": "cov",
+      "finding": "only_in_declared",
+      "key": "a",
+      "reason": "second"
+    }
+  ],
+  "check": {
+    "kind": "unique",
+    "call": "cov",
+    "sides": [
+      {
+        "name": "items",
+        "query": {
+          "kind": "data_values",
+          "file": "data.json",
+          "path": "items[*]"
+        }
+      }
+    ]
+  }
+}

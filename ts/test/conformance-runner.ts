@@ -75,8 +75,15 @@ interface ConformanceFinding {
   readonly evidence?: readonly ConformanceSite[];
 }
 
+interface ConformanceID {
+  readonly call: string;
+  readonly finding: string;
+  readonly key: string;
+}
+
 interface ConformanceExpect {
   readonly findings?: readonly ConformanceFinding[];
+  readonly consumed_exemptions?: readonly ConformanceID[];
 }
 
 const VALID_CHECKS: Record<string, number> = {
@@ -99,15 +106,59 @@ const VALID_QUERIES = new Set([
   "ts_object_keys",
 ]);
 
+const VALID_PROJECTIONS = new Set(["value", "identity"]);
+
+const CASE_KEYS = new Set(["name", "claim", "anchors", "go_module", "ts_project_dir", "tsconfig", "exempt", "check"]);
+const CHECK_KEYS = new Set(["kind", "call", "sides"]);
+const SIDE_KEYS = new Set(["name", "allow_empty_reason", "query", "items"]);
+const QUERY_KEYS = new Set(["kind", "file", "path", "segments", "pkg", "type", "symbol", "field", "projection"]);
+const ITEM_KEYS = new Set(["key", "file", "line", "column", "derived"]);
+const EXEMPT_KEYS = new Set(["call", "finding", "key", "reason"]);
+const EXPECT_KEYS = new Set(["findings", "consumed_exemptions"]);
+const FINDING_KEYS = new Set(["kind", "rule", "call", "finding", "key", "file", "line", "column", "evidence"]);
+const SITE_KEYS = new Set(["file", "line", "column"]);
+const ID_KEYS = new Set(["call", "finding", "key"]);
+
+function assertAllowedKeys(label: string, obj: object, allowed: ReadonlySet<string>): void {
+  for (const k of Object.keys(obj)) {
+    assert.ok(allowed.has(k), `${label}: unknown JSON field "${k}"`);
+  }
+}
+
 function validateConformanceCase(
   caseName: string,
   tc: ConformanceCase,
   want: ConformanceExpect,
-): readonly ConformanceFinding[] {
+): { readonly findings: readonly ConformanceFinding[]; readonly consumedExemptions?: readonly ConformanceID[] } {
+  assertAllowedKeys(`${caseName}/case.json`, tc, CASE_KEYS);
+  assertAllowedKeys(`${caseName}/case.json.check`, tc.check, CHECK_KEYS);
+  assertAllowedKeys(`${caseName}/expect.json`, want, EXPECT_KEYS);
+
   assert.ok(
     Array.isArray(want.findings),
     `${caseName}: expect.json missing required "findings" array`,
   );
+  for (let i = 0; i < want.findings.length; i++) {
+    const f = want.findings[i]!;
+    assertAllowedKeys(`${caseName}/expect.json.findings[${i}]`, f, FINDING_KEYS);
+    if (f.evidence !== undefined) {
+      for (let j = 0; j < f.evidence.length; j++) {
+        assertAllowedKeys(`${caseName}/expect.json.findings[${i}].evidence[${j}]`, f.evidence[j]!, SITE_KEYS);
+      }
+    }
+  }
+  if (want.consumed_exemptions !== undefined) {
+    assert.ok(Array.isArray(want.consumed_exemptions), `${caseName}: consumed_exemptions must be an array`);
+    for (let i = 0; i < want.consumed_exemptions.length; i++) {
+      assertAllowedKeys(`${caseName}/expect.json.consumed_exemptions[${i}]`, want.consumed_exemptions[i]!, ID_KEYS);
+    }
+  }
+  if (tc.exempt !== undefined) {
+    for (let i = 0; i < tc.exempt.length; i++) {
+      assertAllowedKeys(`${caseName}/case.json.exempt[${i}]`, tc.exempt[i]!, EXEMPT_KEYS);
+    }
+  }
+
   const wantSides = VALID_CHECKS[tc.check?.kind];
   assert.ok(
     wantSides !== undefined,
@@ -120,6 +171,7 @@ function validateConformanceCase(
   );
   for (let i = 0; i < tc.check.sides.length; i++) {
     const s = tc.check.sides[i]!;
+    assertAllowedKeys(`${caseName}/case.json.check.sides[${i}]`, s, SIDE_KEYS);
     const hasQuery = s.query !== undefined;
     const hasItems = s.items !== undefined;
     assert.ok(
@@ -127,13 +179,30 @@ function validateConformanceCase(
       `${caseName}: side[${i}] must specify exactly one of query or items`,
     );
     if (s.query) {
+      assertAllowedKeys(`${caseName}/case.json.check.sides[${i}].query`, s.query, QUERY_KEYS);
       assert.ok(
         VALID_QUERIES.has(s.query.kind),
         `${caseName}: side[${i}] has unknown query kind "${s.query.kind}"`,
       );
+      if (s.query.projection !== undefined) {
+        assert.ok(
+          VALID_PROJECTIONS.has(s.query.projection),
+          `${caseName}: side[${i}] has unknown projection "${String(s.query.projection)}"`,
+        );
+      }
+    }
+    if (s.items) {
+      for (let j = 0; j < s.items.length; j++) {
+        assertAllowedKeys(`${caseName}/case.json.check.sides[${i}].items[${j}]`, s.items[j]!, ITEM_KEYS);
+      }
     }
   }
-  return want.findings;
+  return {
+    findings: want.findings,
+    ...(want.consumed_exemptions !== undefined
+      ? { consumedExemptions: want.consumed_exemptions }
+      : {}),
+  };
 }
 
 function stripMessage(f: Finding): ConformanceFinding {
@@ -258,9 +327,16 @@ export function runConformanceSuite(mode: TsConformanceMode): void {
       const wantRaw = JSON.parse(
         fs.readFileSync(path.join(caseDir, "expect.json"), "utf8"),
       ) as ConformanceExpect;
-      const wantFindings = validateConformanceCase(caseName, tc, wantRaw);
+      const validated = validateConformanceCase(caseName, tc, wantRaw);
       const hasGo = tc.check.sides.some((s) => s.query && isGoQuery(s.query.kind));
-      return { caseName, caseDir, tc, wantFindings, hasGo };
+      return {
+        caseName,
+        caseDir,
+        tc,
+        wantFindings: validated.findings,
+        wantConsumed: validated.consumedExemptions,
+        hasGo,
+      };
     });
 
     const selected = loadedCases.filter((c) => (mode === "ts_alone" ? !c.hasGo : c.hasGo));
@@ -271,7 +347,7 @@ export function runConformanceSuite(mode: TsConformanceMode): void {
       assert.ok(selected.length > 0, `no conformance cases selected for ${mode}`);
     });
 
-    for (const { caseName, caseDir, tc, wantFindings, hasGo } of selected) {
+    for (const { caseName, caseDir, tc, wantFindings, wantConsumed, hasGo } of selected) {
       it(caseName, async () => {
         const goQueries: GoQuery[] = [];
         for (const s of tc.check.sides) {
@@ -359,7 +435,13 @@ export function runConformanceSuite(mode: TsConformanceMode): void {
                     throw new Error(`unexpected query kind "${q.kind}"`);
                 }
               } else {
-                items = s.items ?? [];
+                items = (s.items ?? []).map((it) => ({
+                  key: it.key,
+                  file: it.file,
+                  line: it.line,
+                  column: it.column,
+                  ...(it.derived === true ? { derived: true } : {}),
+                }));
               }
               sides.push({
                 name: s.name,
@@ -401,6 +483,9 @@ export function runConformanceSuite(mode: TsConformanceMode): void {
           );
           const got = res.findings.map(stripMessage);
           assert.deepEqual(got, wantFindings);
+          if (wantConsumed !== undefined) {
+            assert.deepEqual(res.consumedExemptions, wantConsumed);
+          }
         } finally {
           await session.close();
           cleanup?.();

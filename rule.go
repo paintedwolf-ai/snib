@@ -385,14 +385,20 @@ func Evaluate(c *Corpus, rule Invariant) (res Result) {
 			}
 			res.Err = failure.err
 		}
+		if len(run.missingAnchors) > 0 {
+			res.MissingAnchors = append(res.MissingAnchors, run.missingAnchors...)
+			sortFindings(res.MissingAnchors)
+		}
+		if len(run.violations) > 0 {
+			res.Violations = append([]Finding(nil), run.violations...)
+			sortFindings(res.Violations)
+		}
+		if len(run.unresolved) > 0 {
+			res.Unresolved = append([]Finding(nil), run.unresolved...)
+			sortFindings(res.Unresolved)
+		}
 	}()
 	rule.Check(run)
-	res.MissingAnchors = append(res.MissingAnchors, run.missingAnchors...)
-	sortFindings(res.MissingAnchors)
-	res.Violations = run.violations
-	sortFindings(res.Violations)
-	res.Unresolved = run.unresolved
-	sortFindings(res.Unresolved)
 	seenStale := map[ID]bool{}
 	for id, used := range run.exempt {
 		if used {

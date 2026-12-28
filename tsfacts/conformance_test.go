@@ -1,6 +1,7 @@
 package tsfacts_test
 
 import (
+	"bytes"
 	"encoding/json"
 	"errors"
 	"io"
@@ -74,8 +75,15 @@ type conformanceItem struct {
 	Derived bool   `json:"derived"`
 }
 
+type conformanceID struct {
+	Call    string `json:"call"`
+	Finding string `json:"finding"`
+	Key     string `json:"key"`
+}
+
 type conformanceExpect struct {
-	Findings []conformanceFinding `json:"findings"`
+	Findings           []conformanceFinding `json:"findings"`
+	ConsumedExemptions []conformanceID      `json:"consumed_exemptions,omitempty"`
 }
 
 type conformanceSite struct {
@@ -165,6 +173,19 @@ func repoRoot(t *testing.T) string {
 	return abs
 }
 
+func decodeStrictJSON(data []byte, dst any) error {
+	dec := json.NewDecoder(bytes.NewReader(data))
+	dec.DisallowUnknownFields()
+	if err := dec.Decode(dst); err != nil {
+		return err
+	}
+	var trailing any
+	if err := dec.Decode(&trailing); err != io.EOF {
+		return errors.New("trailing JSON content")
+	}
+	return nil
+}
+
 // validateConformanceCase strictly validates case.json and expect.json BEFORE
 // mode selection so malformed cases can never be silently bypassed.
 func validateConformanceCase(t *testing.T, caseName string, tc conformanceCase, want conformanceExpect) {
@@ -197,6 +218,11 @@ func validateConformanceCase(t *testing.T, caseName string, tc conformanceCase, 
 				"ts_string_union", "ts_array_keys", "ts_string_array", "ts_object_keys":
 			default:
 				t.Fatalf("%s: case.json side[%d] has unknown query kind %q", caseName, i, s.Query.Kind)
+			}
+			switch s.Query.Projection {
+			case "", "value", "identity":
+			default:
+				t.Fatalf("%s: case.json side[%d] has unknown projection %q", caseName, i, s.Query.Projection)
 			}
 		}
 	}
@@ -237,7 +263,7 @@ func runConformanceMode(t *testing.T, mode conformanceMode) {
 			t.Fatalf("%s: read case.json: %v", caseName, err)
 		}
 		var tc conformanceCase
-		if err := json.Unmarshal(caseBytes, &tc); err != nil {
+		if err := decodeStrictJSON(caseBytes, &tc); err != nil {
 			t.Fatalf("%s: parse case.json: %v", caseName, err)
 		}
 		expectBytes, err := os.ReadFile(filepath.Join(caseDir, "expect.json"))
@@ -245,7 +271,7 @@ func runConformanceMode(t *testing.T, mode conformanceMode) {
 			t.Fatalf("%s: read expect.json: %v", caseName, err)
 		}
 		var want conformanceExpect
-		if err := json.Unmarshal(expectBytes, &want); err != nil {
+		if err := decodeStrictJSON(expectBytes, &want); err != nil {
 			t.Fatalf("%s: parse expect.json: %v", caseName, err)
 		}
 
@@ -371,6 +397,20 @@ func runConformanceMode(t *testing.T, mode conformanceMode) {
 				wantJSON, _ := json.MarshalIndent(wantFindings, "", "  ")
 				t.Fatalf("conformance mismatch for %s:\ngot:\n%s\nwant:\n%s\nraw result:\n%s",
 					caseName, gotJSON, wantJSON, res)
+			}
+			if wantCopy.ConsumedExemptions != nil {
+				gotConsumed := make([]conformanceID, 0, len(res.ConsumedExemptions))
+				for _, id := range res.ConsumedExemptions {
+					gotConsumed = append(gotConsumed, conformanceID{
+						Call:    id.Call,
+						Finding: id.Finding,
+						Key:     id.Key,
+					})
+				}
+				if !reflect.DeepEqual(gotConsumed, wantCopy.ConsumedExemptions) {
+					t.Fatalf("consumed_exemptions mismatch for %s:\ngot:  %+v\nwant: %+v",
+						caseName, gotConsumed, wantCopy.ConsumedExemptions)
+				}
 			}
 		})
 	}

@@ -21,77 +21,62 @@ export function invariant(def: Invariant): Invariant {
 }
 
 function validateRuleAndExemptions(rule: Invariant): Finding[] {
-  const errors: Finding[] = [];
-  const pushError = (call: string, finding: string, key: string, message: string): void => {
-    errors.push({
+  const singleError = (message: string): Finding[] => [
+    {
       kind: "error",
       rule: rule.name ?? "",
-      call,
-      finding,
-      key,
+      call: "",
+      finding: "",
+      key: "",
       file: "",
       line: 0,
       column: 0,
       message,
-    });
-  };
+    },
+  ];
 
   if (typeof rule.name !== "string" || isBlank(rule.name)) {
-    pushError("", "", "", "rule needs a nonblank name");
+    return singleError("rule needs a nonblank name");
   }
   if (typeof rule.claim !== "string" || isBlank(rule.claim)) {
-    pushError("", "", "", `rule "${rule.name}" needs a nonblank claim`);
+    return singleError(`rule "${rule.name}" needs a nonblank claim`);
   }
   if (!Array.isArray(rule.anchors) || rule.anchors.length === 0) {
-    pushError("", "", "", `rule "${rule.name}" names no anchors`);
+    return singleError(`rule "${rule.name}" names no anchors`);
   }
   if (typeof rule.check !== "function") {
-    pushError("", "", "", `rule "${rule.name}" has no check callback`);
+    return singleError(`rule "${rule.name}" has no check callback`);
   }
 
   const seenExemptions = new Set<string>();
   const exemptions: readonly Exemption[] = rule.exempt ?? [];
   for (const ex of exemptions) {
     if (!isValidIdentifier(ex.call)) {
-      pushError(
-        ex.call,
-        ex.finding,
-        ex.key,
+      return singleError(
         `exemption has invalid call ID "${ex.call}": must match ^[a-z][a-z0-9_]*$`,
       );
-      continue;
     }
     if (!isValidIdentifier(ex.finding)) {
-      pushError(
-        ex.call,
-        ex.finding,
-        ex.key,
+      return singleError(
         `exemption has invalid finding name "${ex.finding}": must match ^[a-z][a-z0-9_]*$`,
       );
-      continue;
     }
     if (typeof ex.key !== "string" || isBlank(ex.key)) {
-      pushError(ex.call, ex.finding, "", "exemption requires a nonblank key");
-      continue;
+      return singleError("exemption requires a nonblank key");
     }
     if (typeof ex.reason !== "string" || isBlank(ex.reason)) {
-      pushError(ex.call, ex.finding, ex.key, "exemption requires a nonblank reason");
-      continue;
+      return singleError("exemption requires a nonblank reason");
     }
     const id = `${ex.call}\0${ex.finding}\0${ex.key}`;
     if (seenExemptions.has(id)) {
-      pushError(
-        ex.call,
-        ex.finding,
-        ex.key,
+      return singleError(
         `duplicate exemption for {call: "${ex.call}", finding: "${ex.finding}", key: "${ex.key}"}`,
       );
-      continue;
     }
     seenExemptions.add(id);
   }
 
-  return errors;
+  return [];
 }
 
 async function checkAnchors(
