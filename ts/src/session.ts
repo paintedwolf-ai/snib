@@ -28,26 +28,31 @@ function isThenable(value: unknown): value is PromiseLike<unknown> {
 }
 
 function snapshotInvariant(rule: Invariant): Invariant {
-  const anchors = Array.isArray(rule.anchors) ? [...rule.anchors] : rule.anchors;
-  const exempt: readonly Exemption[] | undefined = Array.isArray(rule.exempt)
-    ? rule.exempt.map((ex) =>
-        ex != null && typeof ex === "object"
-          ? {
-              call: ex.call,
-              finding: ex.finding,
-              key: ex.key,
-              reason: ex.reason,
-            }
-          : ex,
-      )
-    : rule.exempt;
-  return {
+  const anchors: readonly string[] = Array.isArray(rule.anchors)
+    ? [...rule.anchors]
+    : rule.anchors;
+  const base: Invariant = {
     name: rule.name,
     claim: rule.claim,
     anchors,
-    exempt,
     check: rule.check,
   };
+  if (rule.exempt !== undefined) {
+    const exempt: readonly Exemption[] = Array.isArray(rule.exempt)
+      ? rule.exempt.map((ex) =>
+          ex != null && typeof ex === "object"
+            ? {
+                call: ex.call,
+                finding: ex.finding,
+                key: ex.key,
+                reason: ex.reason,
+              }
+            : ex,
+        )
+      : rule.exempt;
+    return { ...base, exempt };
+  }
+  return base;
 }
 
 function validateRuleAndExemptions(rule: Invariant): Finding[] {
