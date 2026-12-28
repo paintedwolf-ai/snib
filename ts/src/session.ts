@@ -19,6 +19,37 @@ export function invariant(def: Invariant): Invariant {
   return def;
 }
 
+function isThenable(value: unknown): value is PromiseLike<unknown> {
+  return (
+    value != null &&
+    (typeof value === "object" || typeof value === "function") &&
+    typeof (value as { then?: unknown }).then === "function"
+  );
+}
+
+function snapshotInvariant(rule: Invariant): Invariant {
+  const anchors = Array.isArray(rule.anchors) ? [...rule.anchors] : rule.anchors;
+  const exempt: readonly Exemption[] | undefined = Array.isArray(rule.exempt)
+    ? rule.exempt.map((ex) =>
+        ex != null && typeof ex === "object"
+          ? {
+              call: ex.call,
+              finding: ex.finding,
+              key: ex.key,
+              reason: ex.reason,
+            }
+          : ex,
+      )
+    : rule.exempt;
+  return {
+    name: rule.name,
+    claim: rule.claim,
+    anchors,
+    exempt,
+    check: rule.check,
+  };
+}
+
 function validateRuleAndExemptions(rule: Invariant): Finding[] {
   const errors: Finding[] = [];
   const pushError = (call: string, finding: string, key: string, message: string): void => {
@@ -191,10 +222,12 @@ class SessionImpl implements Session {
     }
   }
 
-  async evaluate(rule: Invariant): Promise<Result> {
+  async evaluate(rawRule: Invariant): Promise<Result> {
     if (this.closed) {
       throw new Error("cannot evaluate rule on a closed session");
     }
+
+    const rule = snapshotInvariant(rawRule);
 
     const validationErrors = validateRuleAndExemptions(rule);
     if (validationErrors.length > 0) {
@@ -230,10 +263,22 @@ class SessionImpl implements Session {
       () => this.getTsProject(),
     );
     let outcome: CallbackOutcome = { failed: false };
+    let thenable: PromiseLike<unknown> | undefined;
     try {
-      await rule.check(run);
+      const ret: unknown = rule.check(run);
+      if (isThenable(ret)) {
+        thenable = ret;
+      }
     } catch (err) {
       outcome = { failed: true, error: err };
+    }
+
+    if (thenable !== undefined) {
+      try {
+        await thenable;
+      } catch (err) {
+        outcome = { failed: true, error: err };
+      }
     }
 
     const settled = run.settle(outcome);

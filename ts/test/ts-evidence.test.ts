@@ -1,4 +1,6 @@
 import assert from "node:assert/strict";
+import fs from "node:fs";
+import path from "node:path";
 import { describe, it } from "node:test";
 import { invariant, open, type Item } from "../src/index.js";
 import { withTempFixture } from "./helpers.js";
@@ -341,6 +343,30 @@ describe("TypeScript evidence", () => {
         unresolvedCode: `export const ARR = ["a"] as const;\nvar ARR = ["b"];\n`,
         extract: (r) => r.ts.stringArray("case.ts", "ARR"),
       },
+      {
+        name: "non-computed identifier __proto__ setter in arrayKeys",
+        acceptedCode: `export const ROWS = [{ ["__proto__"]: "a" }] as const;\n`,
+        unresolvedCode: `export const ROWS = [{ __proto__: "a" }] as const;\n`,
+        extract: (r) => r.ts.arrayKeys("case.ts", "ROWS", "__proto__"),
+      },
+      {
+        name: "non-computed string literal __proto__ setter in arrayKeys",
+        acceptedCode: `export const ROWS = [{ ["__proto__"]: "a" }] as const;\n`,
+        unresolvedCode: `export const ROWS = [{ "__proto__": "a" }] as const;\n`,
+        extract: (r) => r.ts.arrayKeys("case.ts", "ROWS", "__proto__"),
+      },
+      {
+        name: "non-computed identifier __proto__ setter in objectKeys",
+        acceptedCode: `export const OBJ = { ["__proto__"]: "a" } as const;\n`,
+        unresolvedCode: `export const OBJ = { __proto__: "a" } as const;\n`,
+        extract: (r) => r.ts.objectKeys("case.ts", "OBJ"),
+      },
+      {
+        name: "non-computed string literal __proto__ setter in objectKeys",
+        acceptedCode: `export const OBJ = { ["__proto__"]: "a" } as const;\n`,
+        unresolvedCode: `export const OBJ = { "__proto__": "a" } as const;\n`,
+        extract: (r) => r.ts.objectKeys("case.ts", "OBJ"),
+      },
     ];
 
     for (const pair of pairs) {
@@ -396,6 +422,91 @@ describe("TypeScript evidence", () => {
         }
       });
     }
+  });
+
+  it("rejects explicit null/undefined union constituents under strictNullChecks: false while preserving valid literal and derived unions", async () => {
+    const looseTsconfig = JSON.stringify(
+      {
+        compilerOptions: {
+          target: "ES2022",
+          module: "NodeNext",
+          moduleResolution: "NodeNext",
+          strict: false,
+          strictNullChecks: false,
+          noEmit: true,
+        },
+        include: ["**/*.ts"],
+      },
+      null,
+      2,
+    );
+
+    await withTempFixture(
+      {
+        "tsconfig.json": looseTsconfig,
+        "types.ts": [
+          `export type WithNull = "a" | null;`,
+          `export type WithUndefined = "a" | undefined;`,
+          `export type ValidLiteral = "a" | "b";`,
+          `type Base = "a";`,
+          `const ROWS = [{ id: "b" }] as const;`,
+          `export type ValidDerived = Base | (typeof ROWS)[number]["id"];`,
+          ``,
+        ].join("\n"),
+      },
+      async (dir) => {
+        const snib = await open({ root: dir });
+        try {
+          for (const badSymbol of ["WithNull", "WithUndefined"]) {
+            const badRule = invariant({
+              name: `loose-${badSymbol}`,
+              claim: `${badSymbol} must be unresolved even under strictNullChecks: false.`,
+              anchors: ["types.ts"],
+              check(r) {
+                const items = r.ts.stringUnion("types.ts", badSymbol);
+                r.equivalentSets("c", { name: "left", items }, { name: "right", items });
+              },
+            });
+            const res = await snib.evaluate(badRule);
+            assert.equal(res.passed, false, `expected ${badSymbol} to fail`);
+            assert.equal(res.findings.length, 1);
+            assert.equal(res.findings[0]!.kind, "unresolved");
+          }
+
+          const literalRule = invariant({
+            name: "loose-valid-literal",
+            claim: "Valid literal union passes under strictNullChecks: false.",
+            anchors: ["types.ts"],
+            check(r) {
+              const items = r.ts.stringUnion("types.ts", "ValidLiteral");
+              assert.deepEqual(
+                items.map((i) => i.key),
+                ["a", "b"],
+              );
+              r.equivalentSets("c", { name: "left", items }, { name: "right", items });
+            },
+          });
+          assert.equal((await snib.evaluate(literalRule)).passed, true);
+
+          const derivedRule = invariant({
+            name: "loose-valid-derived",
+            claim: "Valid derived union of string-literal constituents passes under strictNullChecks: false.",
+            anchors: ["types.ts"],
+            check(r) {
+              const items = r.ts.stringUnion("types.ts", "ValidDerived");
+              assert.deepEqual(
+                items.map((i) => i.key).sort(),
+                ["a", "b"],
+              );
+              r.equivalentSets("c", { name: "left", items }, { name: "right", items });
+            },
+          });
+          assert.equal((await snib.evaluate(derivedRule)).passed, true);
+        } finally {
+          await snib.close();
+        }
+      },
+    );
   });
 
   it("reports missing_anchor when top-level symbol is absent", async () => {
@@ -498,5 +609,130 @@ describe("TypeScript evidence", () => {
         await snib.close();
       }
     });
+  });
+
+  it("rejects reachable erroneous type inputs without breaking queries when an unrelated project file is broken", async () => {
+    await withTempFixture(
+      {
+        "unrelated-broken.ts": `import { Missing } from "./nope.js";\nexport const X: Missing = 1;\n`,
+        "broken-union.ts": [
+          `import type { MissingImport } from "./does-not-exist.js";`,
+          `export type T = Extract<MissingImport, "a"> | "b";`,
+          ``,
+        ].join("\n"),
+        "valid.ts": `export type Good = "a" | "b";\n`,
+      },
+      async (dir) => {
+        const snib = await open({ root: dir });
+        try {
+          const brokenRule = invariant({
+            name: "reachable-error-type",
+            claim: "Reachable missing import inside Extract must fail unresolved.",
+            anchors: ["broken-union.ts"],
+            check(r) {
+              const items = r.ts.stringUnion("broken-union.ts", "T");
+              r.equivalentSets("c", { name: "l", items }, { name: "r", items });
+            },
+          });
+          const brokenRes = await snib.evaluate(brokenRule);
+          assert.equal(brokenRes.passed, false);
+          assert.equal(brokenRes.findings.length, 1);
+          assert.equal(brokenRes.findings[0]!.kind, "unresolved");
+
+          const validRule = invariant({
+            name: "unrelated-broken-file-ignored",
+            claim: "Unrelated broken file in project does not break valid query.",
+            anchors: ["valid.ts"],
+            check(r) {
+              const items = r.ts.stringUnion("valid.ts", "Good");
+              r.equivalentSets("c", { name: "l", items }, { name: "r", items });
+            },
+          });
+          const validRes = await snib.evaluate(validRule);
+          assert.equal(validRes.passed, true);
+        } finally {
+          await snib.close();
+        }
+      },
+    );
+  });
+
+  it("rejects invalid UTF-8 bytes in queried TS files as unresolved", async () => {
+    await withTempFixture(
+      {
+        "bad-utf8.ts": `export const ARR = ["a"] as const;\n`,
+      },
+      async (dir) => {
+        // Overwrite with invalid UTF-8 byte sequence (0xff 0xfe) in a comment.
+        const raw = Buffer.concat([
+          Buffer.from("// ", "utf8"),
+          Buffer.from([0xff, 0xfe]),
+          Buffer.from('\nexport const ARR = ["a"] as const;\n', "utf8"),
+        ]);
+        fs.writeFileSync(path.join(dir, "bad-utf8.ts"), raw);
+
+        const snib = await open({ root: dir });
+        try {
+          const rule = invariant({
+            name: "invalid-utf8-ts",
+            claim: "Invalid UTF-8 in TS source must fail unresolved.",
+            anchors: ["bad-utf8.ts"],
+            check(r) {
+              const items = r.ts.stringArray("bad-utf8.ts", "ARR");
+              r.unique("u", { name: "arr", items });
+            },
+          });
+          const res = await snib.evaluate(rule);
+          assert.equal(res.passed, false);
+          assert.equal(res.findings.length, 1);
+          assert.equal(res.findings[0]!.kind, "unresolved");
+        } finally {
+          await snib.close();
+        }
+      },
+    );
+  });
+
+  it("counts leading 3-byte UTF-8 BOM in line 1 byte columns", async () => {
+    const line1 = `export const ARR = ["x", "x"] as const;\n`;
+    const firstQuoteIdx = line1.indexOf(`"x"`);
+    const secondQuoteIdx = line1.indexOf(`"x"`, firstQuoteIdx + 1);
+    const expectedFirstCol = 3 + Buffer.byteLength(line1.slice(0, firstQuoteIdx), "utf8") + 1;
+    const expectedSecondCol = 3 + Buffer.byteLength(line1.slice(0, secondQuoteIdx), "utf8") + 1;
+
+    await withTempFixture(
+      {
+        "bom.ts": line1,
+      },
+      async (dir) => {
+        const raw = Buffer.concat([
+          Buffer.from([0xef, 0xbb, 0xbf]),
+          Buffer.from(line1, "utf8"),
+        ]);
+        fs.writeFileSync(path.join(dir, "bom.ts"), raw);
+
+        const snib = await open({ root: dir });
+        try {
+          const rule = invariant({
+            name: "bom-byte-col",
+            claim: "Line 1 byte columns include the 3-byte UTF-8 BOM.",
+            anchors: ["bom.ts"],
+            check(r) {
+              r.unique("u", { name: "arr", items: r.ts.stringArray("bom.ts", "ARR") });
+            },
+          });
+          const res = await snib.evaluate(rule);
+          assert.equal(res.passed, false);
+          assert.equal(res.findings.length, 1);
+          assert.equal(res.findings[0]!.line, 1);
+          assert.equal(res.findings[0]!.column, expectedSecondCol);
+          assert.deepEqual(res.findings[0]!.evidence, [
+            { file: "bom.ts", line: 1, column: expectedFirstCol },
+          ]);
+        } finally {
+          await snib.close();
+        }
+      },
+    );
   });
 });

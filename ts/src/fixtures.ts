@@ -9,6 +9,9 @@ import type {
   Invariant,
   Result,
 } from "./types.js";
+import { isBlank } from "./utf8.js";
+
+const fixtureOriginByResult = new WeakMap<Result, Invariant>();
 
 /**
  * Evaluates a rule against a fixture directory with all exemptions cleared.
@@ -18,20 +21,22 @@ export async function fixture(
   dir: string,
   options?: FixtureOptions,
 ): Promise<Result> {
+  const bareRule: Invariant = {
+    name: rule.name,
+    claim: rule.claim,
+    anchors: Array.isArray(rule.anchors) ? [...rule.anchors] : rule.anchors,
+    exempt: [],
+    check: rule.check,
+  };
   const absDir = path.resolve(dir);
   const tsconfig =
     options?.tsconfig ??
     (fs.existsSync(path.join(absDir, "tsconfig.json")) ? "tsconfig.json" : undefined);
   const session = await open(tsconfig !== undefined ? { root: absDir, tsconfig } : { root: absDir });
   try {
-    const bareRule: Invariant = {
-      name: rule.name,
-      claim: rule.claim,
-      anchors: rule.anchors,
-      exempt: [],
-      check: rule.check,
-    };
-    return await session.evaluate(bareRule);
+    const result = await session.evaluate(bareRule);
+    fixtureOriginByResult.set(result, rule);
+    return result;
   } finally {
     await session.close();
   }
@@ -73,9 +78,16 @@ export function expectViolation(result: Result, expected: ExpectViolationSpec): 
  * `fixtures` that produces a sited violation (with no non-violation errors).
  */
 export function enrolled(rules: readonly Invariant[], fixtures: readonly Result[]): void {
+  if (rules.length === 0) {
+    throw new Error("enrolled check requires at least one rule");
+  }
+
   const seenNames = new Set<string>();
   const duplicates = new Set<string>();
   for (const r of rules) {
+    if (typeof r.name !== "string" || isBlank(r.name)) {
+      throw new Error("enrolled check requires every rule to have a nonblank name");
+    }
     if (seenNames.has(r.name)) {
       duplicates.add(r.name);
     } else {
@@ -88,19 +100,21 @@ export function enrolled(rules: readonly Invariant[], fixtures: readonly Result[
     );
   }
 
-  const covered = new Set<string>();
+  const covered = new Set<Invariant>();
   for (const res of fixtures) {
+    const origin = fixtureOriginByResult.get(res);
+    if (!origin) continue;
     const hasNonViolation = res.findings.some((f) => f.kind !== "violation");
     if (hasNonViolation) continue;
     const hasSitedViolation = res.findings.some(
       (f) => f.kind === "violation" && f.file !== "" && f.line > 0,
     );
     if (hasSitedViolation) {
-      covered.add(res.rule);
+      covered.add(origin);
     }
   }
 
-  const missing = rules.filter((r) => !covered.has(r.name)).map((r) => r.name);
+  const missing = rules.filter((r) => !covered.has(r)).map((r) => r.name);
   if (missing.length > 0) {
     throw new Error(
       `rules missing a violating fixture: ${missing.join(", ")}`,

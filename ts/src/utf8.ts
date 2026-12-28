@@ -36,11 +36,14 @@ export function offsetToSite(
   sourceFile: ts.SourceFile,
   corpusRelFile: string,
   offset: number,
+  hasUtf8Bom = false,
 ): Site {
   const { line } = sourceFile.getLineAndCharacterOfPosition(offset);
   const lineStart = sourceFile.getPositionOfLineAndCharacter(line, 0);
   const prefix = sourceFile.text.slice(lineStart, offset);
-  const byteColumn = Buffer.byteLength(prefix, "utf8") + 1;
+  const bomOffset =
+    hasUtf8Bom && line === 0 && sourceFile.text.charCodeAt(0) !== 0xfeff ? 3 : 0;
+  const byteColumn = Buffer.byteLength(prefix, "utf8") + bomOffset + 1;
   return {
     file: corpusRelFile,
     line: line + 1,

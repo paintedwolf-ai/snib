@@ -53,9 +53,11 @@ export type CallbackOutcome =
  * catches the rejection and returns normally, evaluation still fails.
  */
 class SnibAbortError extends Error {
-  constructor(message: string) {
+  readonly owner: RunImpl;
+  constructor(owner: RunImpl, message: string) {
     super(message);
     this.name = "SnibAbortError";
+    this.owner = owner;
   }
 }
 
@@ -135,7 +137,7 @@ export class RunImpl implements Run {
             res.failure.message,
           );
           if (res.failure.kind === "error") {
-            throw new SnibAbortError(res.failure.message);
+            throw new SnibAbortError(this, res.failure.message);
           }
           return this.makeScopedFailedEvidence(res.failure.message);
         }
@@ -543,7 +545,13 @@ export class RunImpl implements Run {
   } {
     this.settled = true;
 
-    if (outcome.failed && !(outcome.error instanceof SnibAbortError)) {
+    const ownAbort =
+      outcome.failed &&
+      outcome.error instanceof SnibAbortError &&
+      outcome.error.owner === this &&
+      this.findings.some((f) => f.kind === "error");
+
+    if (outcome.failed && !ownAbort) {
       const msg =
         outcome.error instanceof Error
           ? outcome.error.message
@@ -561,7 +569,7 @@ export class RunImpl implements Run {
           undefined,
           `unobserved async operation "${op.label}" (missing await)`,
         );
-      } else if (op.inFlight && !(outcome.failed && outcome.error instanceof SnibAbortError)) {
+      } else if (op.inFlight && !ownAbort) {
         this.recordFinding(
           "error",
           "",
