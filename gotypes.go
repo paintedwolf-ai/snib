@@ -100,8 +100,28 @@ func (p *Program) Context() BuildContext {
 	return p.ctx
 }
 
+// ErrPackageAbsent reports that a requested package does not exist or has no
+// matching Go files in a build context.
+var ErrPackageAbsent = errors.New("package absent in build context")
+
+func isAbsentPackageError(pkg listedPackage) bool {
+	if pkg.Error == nil {
+		return false
+	}
+	if isBuildConstraintOnlyError(pkg) {
+		return true
+	}
+	msg := pkg.Error.Err
+	return strings.Contains(msg, "no required module provides package") ||
+		strings.Contains(msg, "is not in std") ||
+		strings.Contains(msg, "cannot find package") ||
+		strings.Contains(msg, "no Go files in")
+}
+
 // ImportPackage loads and caches a package's types in this program's build
 // context, using export data on demand for packages outside the main module.
+// It returns an error wrapping ErrPackageAbsent when the package is genuinely
+// absent in this build context; other errors indicate load or build failures.
 func (p *Program) ImportPackage(pkgPath string) (*types.Package, error) {
 	if tp, ok := p.Packages[pkgPath]; ok {
 		return tp.Types, nil
@@ -131,10 +151,16 @@ func (p *Program) ImportPackage(pkgPath string) (*types.Package, error) {
 			}
 		}
 		if targetPkg == nil {
-			return nil, fmt.Errorf("package %s not found", pkgPath)
+			return nil, fmt.Errorf("package %s: %w", pkgPath, ErrPackageAbsent)
 		}
 		if targetPkg.Error != nil {
+			if isAbsentPackageError(*targetPkg) {
+				return nil, fmt.Errorf("package %s: %s: %w", pkgPath, targetPkg.Error.Err, ErrPackageAbsent)
+			}
 			return nil, fmt.Errorf("package %s: %s", pkgPath, targetPkg.Error.Err)
+		}
+		if targetPkg.Export == "" {
+			return nil, fmt.Errorf("package %s: no export data produced", pkgPath)
 		}
 		p.imp.addExports(more)
 		return p.imp.Import(pkgPath)
@@ -143,16 +169,23 @@ func (p *Program) ImportPackage(pkgPath string) (*types.Package, error) {
 
 // ResolveImportPattern resolves a Go import path or subtree pattern (e.g.
 // "net/http" or "golang.org/x/...") in this program's build context and returns
-// the matching import paths that resolved without error.
+// the matching import paths that resolved without error. Real package load
+// errors (other than absence/build-constraint exclusion) are returned as errors.
 func (p *Program) ResolveImportPattern(pattern string) ([]string, error) {
 	args := append(append([]string(nil), p.listFlags...), pattern)
-	listed, err := goListRaw(p.corpus.ModuleDir, p.env, "ImportPath,Error", args...)
+	listed, err := goListRaw(p.corpus.ModuleDir, p.env, "ImportPath,GoFiles,CgoFiles,IgnoredGoFiles,Error", args...)
 	if err != nil {
 		return nil, err
 	}
 	var out []string
 	for _, pkg := range listed {
-		if pkg.Error == nil && pkg.ImportPath != "" {
+		if pkg.Error != nil {
+			if isAbsentPackageError(pkg) {
+				continue
+			}
+			return nil, fmt.Errorf("package %s: %s", pkg.ImportPath, pkg.Error.Err)
+		}
+		if pkg.ImportPath != "" {
 			out = append(out, pkg.ImportPath)
 		}
 	}

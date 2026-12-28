@@ -1,6 +1,7 @@
 package arch
 
 import (
+	"errors"
 	"go/ast"
 	"go/token"
 	"go/types"
@@ -83,8 +84,14 @@ func lookupTargetInProgram(g *snib.GoCorpus, prog *snib.Program, id snib.Identit
 	} else {
 		var err error
 		pkg, err = prog.ImportPackage(id.Pkg)
-		if err != nil || pkg == nil {
-			return targetLookup{status: lookupAbsent}
+		if err != nil {
+			if errors.Is(err, snib.ErrPackageAbsent) {
+				return targetLookup{status: lookupAbsent}
+			}
+			return targetLookup{status: lookupUnknown}
+		}
+		if pkg == nil {
+			return targetLookup{status: lookupUnknown}
 		}
 	}
 
@@ -130,8 +137,11 @@ func lookupTargetInProgram(g *snib.GoCorpus, prog *snib.Program, id snib.Identit
 	if !ok {
 		return targetLookup{status: lookupWrongKind}
 	}
-	obj, _, _ := types.LookupFieldOrMethod(tn.Type(), true, pkg, id.Name)
+	obj, index, _ := types.LookupFieldOrMethod(tn.Type(), true, pkg, id.Name)
 	if obj == nil {
+		if index != nil {
+			return targetLookup{status: lookupUnknown}
+		}
 		return targetLookup{status: lookupAbsent}
 	}
 	fn, ok := obj.(*types.Func)

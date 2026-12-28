@@ -331,7 +331,7 @@ func (e ExternalPaths) requireResolved(r *snib.Run, progs []*snib.Program) {
 		for _, prog := range progs {
 			pkgs, err := prog.ResolveImportPattern(query)
 			if err != nil {
-				continue
+				r.Fatalf("RequireImports target %q failed to resolve: %v", p.raw, err)
 			}
 			for _, imp := range pkgs {
 				if !isMainModuleImport(module, imp) {

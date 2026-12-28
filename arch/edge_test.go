@@ -546,6 +546,106 @@ func DarwinOther() {}
 			})
 		}
 	})
+
+	t.Run("broken external dependency export in one context fails UnknownTarget in both orders", func(t *testing.T) {
+		files := map[string]string{
+			"internal/app/app.go": "package app\n\nfunc Run() {}\n",
+			"local/extdep/go.mod": "module example.com/extdep\n\ngo 1.23.0\n",
+			"local/extdep/dep_linux.go": `//go:build linux
+
+package extdep
+
+func Call() {}
+`,
+			"local/extdep/dep_darwin.go": `//go:build darwin
+
+package extdep
+
+func Call() {
+	var broken int = "not an int"
+	_ = broken
+}
+`,
+		}
+		mod := modHeader("require example.com/extdep v1.0.0\nreplace example.com/extdep => ./local/extdep\n")
+		for _, ord := range ctxOrders {
+			t.Run(ord.name, func(t *testing.T) {
+				layout := snib.Layout{
+					GoRoots:          []string{"internal"},
+					SourceRoots:      []string{"internal"},
+					ExcludeTypeCheck: []string{"test", "local"},
+					Contexts:         ord.ctxs,
+				}
+				c := snibtest.Fixture(t, layout, mod, files)
+				defer c.Close()
+
+				rule := snib.Invariant{
+					Name:    "broken-ext-in-one-ctx",
+					Claim:   "Broken external package export in any context must fail UnknownTarget.",
+					Anchors: []snib.Anchor{snib.Package("internal/app")},
+					Check: func(r *snib.Run) {
+						arch.ForbidReferences(r, "ref",
+							arch.Packages("internal/app"),
+							snib.Identity{Pkg: "example.com/extdep", Name: "Call"})
+					},
+				}
+				snibtest.Expect(t, snib.Evaluate(c, rule), snibtest.UnknownTarget, 1)
+			})
+		}
+	})
+
+	t.Run("ambiguous embedded method in one context fails UnknownTarget in both orders", func(t *testing.T) {
+		files := map[string]string{
+			"internal/p/p_linux.go": `//go:build linux
+
+package p
+
+type T struct{}
+
+func (T) M() {}
+`,
+			"internal/p/p_darwin.go": `//go:build darwin
+
+package p
+
+type A struct{}
+
+func (A) M() {}
+
+type B struct{}
+
+func (B) M() {}
+
+type T struct {
+	A
+	B
+}
+`,
+		}
+		for _, ord := range ctxOrders {
+			t.Run(ord.name, func(t *testing.T) {
+				layout := snib.Layout{
+					GoRoots:     []string{"."},
+					SourceRoots: []string{"."},
+					Contexts:    ord.ctxs,
+				}
+				c := snibtest.Fixture(t, layout, modHeader(""), files)
+				defer c.Close()
+
+				rule := snib.Invariant{
+					Name:    "ambiguous-embed-in-one-ctx",
+					Claim:   "Ambiguous embedded method in any context must fail UnknownTarget.",
+					Anchors: []snib.Anchor{snib.Package("internal/p")},
+					Check: func(r *snib.Run) {
+						arch.ForbidReferences(r, "ref",
+							arch.Packages("internal/p"),
+							snib.Identity{Pkg: testMod + "/internal/p", Recv: "T", Name: "M"})
+					},
+				}
+				snibtest.Expect(t, snib.Evaluate(c, rule), snibtest.UnknownTarget, 1)
+			})
+		}
+	})
 }
 
 func TestExcludeTypeCheckNonTestFilesReportedUnexamined(t *testing.T) {
