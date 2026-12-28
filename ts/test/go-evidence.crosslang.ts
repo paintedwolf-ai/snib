@@ -362,7 +362,7 @@ describe("r.go cross-language integration (requires Go toolchain)", () => {
     const repo = makeGoRepo("v0.4.0");
     const wrapper = makeCountingGoWrapper();
     _setGoRunnerOverrideForTest({
-      env: { ...process.env, PATH: `${wrapper.binDir}${path.delimiter}${process.env["PATH"] ?? ""}` },
+      command: path.join(wrapper.binDir, "go"),
     });
 
     const queries: GoQuery[] = [
