@@ -29,7 +29,7 @@ func (r *Run) evidencePackage(pkg string) (*TypedPackage, bool) {
 	prog := r.Types()
 	tp, ok := prog.Packages[r.Go().Pkg(pkg)]
 	if !ok {
-		r.recordMissingAnchor(fmt.Sprintf("package %s: not found", pkg))
+		r.ReportMissingAnchor(InputSite{}, "package %s: not found", pkg)
 		return nil, false
 	}
 	return tp, true
@@ -87,7 +87,7 @@ func (r *Run) StringConstants(pkg, typeName string, proj Projection) []Item {
 	}
 	obj := tp.Types.Scope().Lookup(typeName)
 	if obj == nil {
-		r.recordMissingAnchor(fmt.Sprintf("%s.%s: not declared", pkg, typeName))
+		r.ReportMissingAnchor(InputSite{}, "%s.%s: not declared", pkg, typeName)
 		return nil
 	}
 	tn, ok := obj.(*types.TypeName)
@@ -270,7 +270,7 @@ func (r *Run) lookupPackageVar(pkg, symbol string) (*TypedPackage, *types.Var, a
 	}
 	obj := tp.Types.Scope().Lookup(symbol)
 	if obj == nil {
-		r.recordMissingAnchor(fmt.Sprintf("%s.%s: not declared", pkg, symbol))
+		r.ReportMissingAnchor(InputSite{}, "%s.%s: not declared", pkg, symbol)
 		return nil, nil, nil, false
 	}
 	varObj, ok := obj.(*types.Var)
