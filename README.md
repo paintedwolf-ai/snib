@@ -147,7 +147,7 @@ supplies a default module. Declare the local targets the rule checks, even
 in its passing control. Use `snib.LoadFixture(root, layout)` for an existing fixture tree.
 
 Both fixture loaders use the local Go toolchain and an empty module cache
-with downloads disabled, even if `Layout.GoEnv` sets a proxy. Give external
+with downloads disabled, even if the environment sets a proxy. Give external
 dependencies a local module and supply `require` and `replace` directives
 in the fixture module. Use `errors.As` with `*snib.FixtureImportError`
 to read the missing import path. A newer required Go version

@@ -45,10 +45,14 @@ type Reference struct {
 	Use     RefUse
 }
 
-// references visits every resolved reference to a package-level declaration or
-// method below node, tagged RefCall or a value use, and records any unresolved
-// reference on r.
-func (r *Run) references(f *GoFile, node ast.Node, visit func(Reference)) {
+type refWalker struct {
+	resolveCall     func(*ast.CallExpr, ast.Expr) (Resolution, bool)
+	resolveSelector func(*ast.SelectorExpr) (Resolution, bool)
+	resolveIdent    func(*ast.Ident) (Resolution, bool)
+	match           func(Identity) bool
+}
+
+func (r *Run) walkRefs(f *GoFile, node ast.Node, w refWalker, visit func(Reference)) {
 	if node == nil || f == nil {
 		return
 	}
@@ -58,11 +62,17 @@ func (r *Run) references(f *GoFile, node ast.Node, visit func(Reference)) {
 		case *ast.ImportSpec:
 			return false
 		case *ast.CallExpr:
-			res := r.ResolveCall(f, x)
 			fun := unwrapCallFun(x)
-			if res.IsResolved() {
+			res, checked := w.resolveCall(x, fun)
+			if !checked {
+				return true
+			}
+			if res.IsUnresolved() {
+				r.recordUnresolved(res)
 				markHandledCallee(skip, fun, res)
-				if visit != nil {
+			} else if res.IsResolved() {
+				markHandledCallee(skip, fun, res)
+				if (w.match == nil || w.match(res.Object)) && visit != nil {
 					visit(Reference{
 						file:    f,
 						Node:    x,
@@ -72,8 +82,6 @@ func (r *Run) references(f *GoFile, node ast.Node, visit func(Reference)) {
 						Use:     RefCall,
 					})
 				}
-			} else if res.IsUnresolved() {
-				markHandledCallee(skip, fun, res)
 			} else if res.notRef == notRefBuiltin {
 				if id, ok := fun.(*ast.Ident); ok {
 					skip[id] = true
@@ -85,11 +93,17 @@ func (r *Run) references(f *GoFile, node ast.Node, visit func(Reference)) {
 			if skip[x] {
 				return true
 			}
-			res := r.ResolveSelector(f, x)
+			res, checked := w.resolveSelector(x)
+			if !checked {
+				return true
+			}
+			if res.IsUnresolved() {
+				r.recordUnresolved(res)
+			}
 			if shouldSkipSelectorBase(x, res) {
 				skip[ast.Unparen(x.X)] = true
 			}
-			if res.IsResolved() && visit != nil {
+			if res.IsResolved() && (w.match == nil || w.match(res.Object)) && visit != nil {
 				visit(Reference{
 					file:    f,
 					Node:    x,
@@ -104,8 +118,14 @@ func (r *Run) references(f *GoFile, node ast.Node, visit func(Reference)) {
 			if skip[x] {
 				return true
 			}
-			res := r.ResolveIdent(f, x)
-			if res.IsResolved() && visit != nil {
+			res, checked := w.resolveIdent(x)
+			if !checked {
+				return true
+			}
+			if res.IsUnresolved() {
+				r.recordUnresolved(res)
+			}
+			if res.IsResolved() && (w.match == nil || w.match(res.Object)) && visit != nil {
 				visit(Reference{
 					file:    f,
 					Node:    x,
@@ -119,6 +139,31 @@ func (r *Run) references(f *GoFile, node ast.Node, visit func(Reference)) {
 		}
 		return true
 	})
+}
+
+// RefsInPackage visits every resolved reference to a package-level declaration
+// or method below node in a specific typed package (such as one from
+// Corpus.Programs), and records any unresolved reference on r.
+func (r *Run) RefsInPackage(tp *TypedPackage, f *GoFile, node ast.Node, visit func(Reference)) {
+	if tp == nil {
+		return
+	}
+	r.walkRefs(f, node, refWalker{
+		resolveCall:     func(c *ast.CallExpr, _ ast.Expr) (Resolution, bool) { return tp.resolveCall(c), true },
+		resolveSelector: func(s *ast.SelectorExpr) (Resolution, bool) { return tp.resolveSelector(s), true },
+		resolveIdent:    func(id *ast.Ident) (Resolution, bool) { return tp.resolveIdent(id), true },
+	}, visit)
+}
+
+// references visits every resolved reference to a package-level declaration or
+// method below node, tagged RefCall or a value use, and records any unresolved
+// reference on r.
+func (r *Run) references(f *GoFile, node ast.Node, visit func(Reference)) {
+	r.walkRefs(f, node, refWalker{
+		resolveCall:     func(c *ast.CallExpr, _ ast.Expr) (Resolution, bool) { return r.Corpus.resolveCall(f, c), true },
+		resolveSelector: func(s *ast.SelectorExpr) (Resolution, bool) { return r.Corpus.resolveSelector(f, s), true },
+		resolveIdent:    func(id *ast.Ident) (Resolution, bool) { return r.Corpus.resolveIdent(f, id), true },
+	}, visit)
 }
 
 // RefsTo visits every reference below node targeting any of targets, tagged
@@ -180,92 +225,30 @@ func (r *Run) RefsTo(f *GoFile, node ast.Node, visit func(Reference), targets ..
 		return cov
 	}
 
-	skip := map[ast.Node]bool{}
-	ast.Inspect(node, func(n ast.Node) bool {
-		switch x := n.(type) {
-		case *ast.ImportSpec:
-			return false
-		case *ast.CallExpr:
-			fun := unwrapCallFun(x)
+	r.walkRefs(f, node, refWalker{
+		resolveCall: func(x *ast.CallExpr, fun ast.Expr) (Resolution, bool) {
 			name := exprRefName(fun)
 			if !wantName[name] {
-				return true
+				return Resolution{}, false
 			}
-			res := r.resolveTargetCall(f, x, fun, fileCov(), hasMethod[name], pkgTargets[name])
-			if res.IsUnresolved() {
-				r.recordUnresolved(res)
-				markHandledCallee(skip, fun, res)
-			} else if res.IsResolved() {
-				markHandledCallee(skip, fun, res)
-				if targetSet[res.Object] && visit != nil {
-					visit(Reference{
-						file:    f,
-						Node:    x,
-						Pos:     res.pos,
-						Object:  res.Object,
-						ObjKind: res.objKind,
-						Use:     RefCall,
-					})
-				}
-			} else if res.notRef == notRefBuiltin {
-				if id, ok := fun.(*ast.Ident); ok {
-					skip[id] = true
-				}
-			}
-			return true
-		case *ast.SelectorExpr:
-			skip[x.Sel] = true
-			if skip[x] {
-				return true
-			}
+			return r.resolveTargetCall(f, x, fun, fileCov(), hasMethod[name], pkgTargets[name]), true
+		},
+		resolveSelector: func(x *ast.SelectorExpr) (Resolution, bool) {
 			name := x.Sel.Name
 			if !wantName[name] {
-				return true
+				return Resolution{}, false
 			}
-			res := r.resolveTargetSelector(f, x, fileCov(), hasMethod[name], pkgTargets[name])
-			if res.IsUnresolved() {
-				r.recordUnresolved(res)
-			}
-			if shouldSkipSelectorBase(x, res) {
-				skip[ast.Unparen(x.X)] = true
-			}
-			if res.IsResolved() && targetSet[res.Object] && visit != nil {
-				visit(Reference{
-					file:    f,
-					Node:    x,
-					Pos:     res.pos,
-					Object:  res.Object,
-					ObjKind: res.objKind,
-					Use:     RefValue,
-				})
-			}
-			return true
-		case *ast.Ident:
-			if skip[x] {
-				return true
-			}
+			return r.resolveTargetSelector(f, x, fileCov(), hasMethod[name], pkgTargets[name]), true
+		},
+		resolveIdent: func(x *ast.Ident) (Resolution, bool) {
 			name := x.Name
 			if !wantName[name] {
-				return true
+				return Resolution{}, false
 			}
-			res := r.resolveTargetIdent(f, x, fileCov(), pkgTargets[name])
-			if res.IsUnresolved() {
-				r.recordUnresolved(res)
-			}
-			if res.IsResolved() && targetSet[res.Object] && visit != nil {
-				visit(Reference{
-					file:    f,
-					Node:    x,
-					Pos:     res.pos,
-					Object:  res.Object,
-					ObjKind: res.objKind,
-					Use:     RefValue,
-				})
-			}
-			return true
-		}
-		return true
-	})
+			return r.resolveTargetIdent(f, x, fileCov(), pkgTargets[name]), true
+		},
+		match: func(id Identity) bool { return targetSet[id] },
+	}, visit)
 }
 
 // PackageRefs visits every reference below node targeting a package-level
@@ -319,92 +302,36 @@ func (r *Run) PackageRefs(f *GoFile, node ast.Node, pkg string, visit func(Refer
 		return f.isUnknownImport(pkg)
 	}
 
-	skip := map[ast.Node]bool{}
-	ast.Inspect(node, func(n ast.Node) bool {
-		switch x := n.(type) {
-		case *ast.ImportSpec:
-			return false
-		case *ast.CallExpr:
-			fun := unwrapCallFun(x)
+	r.walkRefs(f, node, refWalker{
+		resolveCall: func(x *ast.CallExpr, fun ast.Expr) (Resolution, bool) {
 			switch fn := fun.(type) {
 			case *ast.SelectorExpr:
 				if !canSelectorMatch(fn) {
-					return true
+					return Resolution{}, false
 				}
 			case *ast.Ident:
 				if !canUnqualified {
-					return true
+					return Resolution{}, false
 				}
 			default:
-				return true
+				return Resolution{}, false
 			}
-			res := r.resolveTargetCall(f, x, fun, fileCov(), false, wantPkgs)
-			if res.IsUnresolved() {
-				r.recordUnresolved(res)
-				markHandledCallee(skip, fun, res)
-			} else if res.IsResolved() {
-				markHandledCallee(skip, fun, res)
-				if res.Object.Recv == "" && res.Object.Pkg == pkg && visit != nil {
-					visit(Reference{
-						file:    f,
-						Node:    x,
-						Pos:     res.pos,
-						Object:  res.Object,
-						ObjKind: res.objKind,
-						Use:     RefCall,
-					})
-				}
-			} else if res.notRef == notRefBuiltin {
-				if id, ok := fun.(*ast.Ident); ok {
-					skip[id] = true
-				}
+			return r.resolveTargetCall(f, x, fun, fileCov(), false, wantPkgs), true
+		},
+		resolveSelector: func(x *ast.SelectorExpr) (Resolution, bool) {
+			if !canSelectorMatch(x) {
+				return Resolution{}, false
 			}
-			return true
-		case *ast.SelectorExpr:
-			skip[x.Sel] = true
-			if skip[x] || !canSelectorMatch(x) {
-				return true
+			return r.resolveTargetSelector(f, x, fileCov(), false, wantPkgs), true
+		},
+		resolveIdent: func(x *ast.Ident) (Resolution, bool) {
+			if !canUnqualified {
+				return Resolution{}, false
 			}
-			res := r.resolveTargetSelector(f, x, fileCov(), false, wantPkgs)
-			if res.IsUnresolved() {
-				r.recordUnresolved(res)
-			}
-			if shouldSkipSelectorBase(x, res) {
-				skip[ast.Unparen(x.X)] = true
-			}
-			if res.IsResolved() && res.Object.Recv == "" && res.Object.Pkg == pkg && visit != nil {
-				visit(Reference{
-					file:    f,
-					Node:    x,
-					Pos:     res.pos,
-					Object:  res.Object,
-					ObjKind: res.objKind,
-					Use:     RefValue,
-				})
-			}
-			return true
-		case *ast.Ident:
-			if skip[x] || !canUnqualified {
-				return true
-			}
-			res := r.resolveTargetIdent(f, x, fileCov(), wantPkgs)
-			if res.IsUnresolved() {
-				r.recordUnresolved(res)
-			}
-			if res.IsResolved() && res.Object.Recv == "" && res.Object.Pkg == pkg && visit != nil {
-				visit(Reference{
-					file:    f,
-					Node:    x,
-					Pos:     res.pos,
-					Object:  res.Object,
-					ObjKind: res.objKind,
-					Use:     RefValue,
-				})
-			}
-			return true
-		}
-		return true
-	})
+			return r.resolveTargetIdent(f, x, fileCov(), wantPkgs), true
+		},
+		match: func(id Identity) bool { return id.Recv == "" && id.Pkg == pkg },
+	}, visit)
 }
 
 // selectors visits every resolved selector below node (package-qualified
