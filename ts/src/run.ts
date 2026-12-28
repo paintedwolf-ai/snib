@@ -7,7 +7,7 @@ import {
   runSubset,
   runUnique,
 } from "./checks.js";
-import { queryDataEvidence } from "./data-evidence.js";
+import { type DataCache, queryDataEvidence } from "./data-evidence.js";
 import { isValidIdentifier, sortFindingIds, sortFindings } from "./findings.js";
 import type { EvidenceResult, TsProject } from "./ts-evidence.js";
 import type {
@@ -47,6 +47,18 @@ export type CallbackOutcome =
   | { readonly failed: false }
   | { readonly failed: true; readonly error: unknown };
 
+/**
+ * Internal sentinel thrown when a data evidence call fails with a fatal `error`.
+ * The error finding is recorded on the Run BEFORE throwing, so even if user code
+ * catches the rejection and returns normally, evaluation still fails.
+ */
+class SnibAbortError extends Error {
+  constructor(message: string) {
+    super(message);
+    this.name = "SnibAbortError";
+  }
+}
+
 function exemptionKey(call: string, finding: string, key: string): string {
   return `${call}\0${finding}\0${key}`;
 }
@@ -54,6 +66,7 @@ function exemptionKey(call: string, finding: string, key: string): string {
 export class RunImpl implements Run {
   private readonly ruleName: string;
   private readonly corpusRoot: string;
+  private readonly dataCache: DataCache;
   private readonly getTsProject: () => TsProject;
   private readonly exemptions = new Map<string, ExemptionState>();
   private readonly builtInCalls = new Set<string>();
@@ -68,11 +81,13 @@ export class RunImpl implements Run {
   constructor(
     ruleName: string,
     corpusRoot: string,
+    dataCache: DataCache,
     exemptions: readonly Exemption[],
     getTsProject: () => TsProject,
   ) {
     this.ruleName = ruleName;
     this.corpusRoot = corpusRoot;
+    this.dataCache = dataCache;
     this.getTsProject = getTsProject;
 
     for (const ex of exemptions) {
@@ -103,23 +118,30 @@ export class RunImpl implements Run {
     wantKeys: boolean,
   ): PromiseLike<readonly Item[]> {
     this.assertActive(label);
-    const work = queryDataEvidence(this.corpusRoot, file, pathSpec, wantKeys).then((res) => {
-      if (this.settled) {
-        return this.makeScopedFailedEvidence("check callback already settled");
-      }
-      if (!res.ok) {
-        this.recordFinding(
-          res.failure.kind,
-          "",
-          "",
-          "",
-          res.failure.site,
-          res.failure.message,
-        );
-        return this.makeScopedFailedEvidence(res.failure.message);
-      }
-      return res.items;
-    });
+    const work = queryDataEvidence(this.dataCache, this.corpusRoot, file, pathSpec, wantKeys).then(
+      (res) => {
+        if (this.settled) {
+          return this.makeScopedFailedEvidence("check callback already settled");
+        }
+        if (!res.ok) {
+          // Record the finding BEFORE rejecting so swallowing the rejection
+          // in user try/catch can never turn an error into a pass.
+          this.recordFinding(
+            res.failure.kind,
+            "",
+            "",
+            "",
+            res.failure.site,
+            res.failure.message,
+          );
+          if (res.failure.kind === "error") {
+            throw new SnibAbortError(res.failure.message);
+          }
+          return this.makeScopedFailedEvidence(res.failure.message);
+        }
+        return res.items;
+      },
+    );
     return this.trackAsync(label, work);
   }
 
@@ -521,7 +543,7 @@ export class RunImpl implements Run {
   } {
     this.settled = true;
 
-    if (outcome.failed) {
+    if (outcome.failed && !(outcome.error instanceof SnibAbortError)) {
       const msg =
         outcome.error instanceof Error
           ? outcome.error.message
@@ -539,7 +561,7 @@ export class RunImpl implements Run {
           undefined,
           `unobserved async operation "${op.label}" (missing await)`,
         );
-      } else if (op.inFlight) {
+      } else if (op.inFlight && !(outcome.failed && outcome.error instanceof SnibAbortError)) {
         this.recordFinding(
           "error",
           "",
@@ -551,6 +573,7 @@ export class RunImpl implements Run {
       }
     }
 
+    const hasError = outcome.failed || this.findings.some((f) => f.kind === "error");
     const consumed: FindingId[] = [];
     for (const state of this.exemptions.values()) {
       if (state.consumed) {
@@ -559,7 +582,7 @@ export class RunImpl implements Run {
           finding: state.exemption.finding,
           key: state.exemption.key,
         });
-      } else if (!outcome.failed) {
+      } else if (!hasError) {
         this.recordFinding(
           "stale_exemption",
           state.exemption.call,

@@ -1,6 +1,7 @@
 import fs from "node:fs";
 import path from "node:path";
 import ts from "typescript";
+import { DataCache } from "./data-evidence.js";
 import { isValidIdentifier, SnibAssertionError, sortFindings } from "./findings.js";
 import { type CallbackOutcome, RunImpl } from "./run.js";
 import { TsProject } from "./ts-evidence.js";
@@ -163,6 +164,7 @@ class SessionImpl implements Session {
   readonly root: string;
   readonly compilerVersion: string = ts.version;
   private readonly tsconfig: string | undefined;
+  private readonly dataCache = new DataCache();
   private tsProject: TsProject | undefined;
   private tsProjectError: Error | undefined;
   private closed = false;
@@ -228,7 +230,13 @@ class SessionImpl implements Session {
       };
     }
 
-    const run = new RunImpl(rule.name, this.root, rule.exempt ?? [], () => this.getTsProject());
+    const run = new RunImpl(
+      rule.name,
+      this.root,
+      this.dataCache,
+      rule.exempt ?? [],
+      () => this.getTsProject(),
+    );
     let outcome: CallbackOutcome = { failed: false };
     try {
       await rule.check(run);
@@ -258,6 +266,7 @@ class SessionImpl implements Session {
   async close(): Promise<void> {
     this.closed = true;
     this.tsProject = undefined;
+    this.dataCache.clear();
   }
 }
 

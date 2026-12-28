@@ -1,0 +1,7 @@
+vals:
+  - ok
+ignored:
+  port: 8080
+  flag: no
+  empty: null
+  tilde: ~

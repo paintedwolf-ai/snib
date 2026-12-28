@@ -1,0 +1,61 @@
+{
+  "findings": [
+    {
+      "kind": "violation",
+      "rule": "order-multiple-violations",
+      "call": "menu",
+      "finding": "only_in_declared",
+      "key": "zeta",
+      "file": "declared.yaml",
+      "line": 2,
+      "column": 5
+    },
+    {
+      "kind": "violation",
+      "rule": "order-multiple-violations",
+      "call": "menu",
+      "finding": "only_in_declared",
+      "key": "alpha",
+      "file": "declared.yaml",
+      "line": 3,
+      "column": 5
+    },
+    {
+      "kind": "violation",
+      "rule": "order-multiple-violations",
+      "call": "menu",
+      "finding": "only_in_registered",
+      "key": "extra_b",
+      "file": "registered.json",
+      "line": 4,
+      "column": 5
+    },
+    {
+      "kind": "violation",
+      "rule": "order-multiple-violations",
+      "call": "menu",
+      "finding": "duplicate_in_registered",
+      "key": "shared",
+      "file": "registered.json",
+      "line": 5,
+      "column": 5,
+      "evidence": [
+        {
+          "file": "registered.json",
+          "line": 3,
+          "column": 5
+        }
+      ]
+    },
+    {
+      "kind": "violation",
+      "rule": "order-multiple-violations",
+      "call": "menu",
+      "finding": "only_in_registered",
+      "key": "extra_a",
+      "file": "registered.json",
+      "line": 6,
+      "column": 5
+    }
+  ]
+}

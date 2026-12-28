@@ -1,0 +1,14 @@
+{
+  "findings": [
+    {
+      "kind": "missing_anchor",
+      "rule": "missing-data-file",
+      "call": "",
+      "finding": "",
+      "key": "",
+      "file": "absent.yaml",
+      "line": 0,
+      "column": 0
+    }
+  ]
+}

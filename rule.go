@@ -468,7 +468,14 @@ func (r *Run) useCustomCall(callID string) {
 }
 
 func (r *Run) validateInputSite(site InputSite) {
+	r.validateInputSiteFor("", site)
+}
+
+func (r *Run) validateInputSiteFor(callID string, site InputSite) {
 	if !fs.ValidPath(site.File) || site.File == "." || strings.Contains(site.File, `\`) || !filepath.IsLocal(site.File) || site.Line < 0 || site.Column < 0 {
+		if callID != "" {
+			r.Fatal(&SiteError{Call: callID, Message: fmt.Sprintf("invalid input site %+v", site)})
+		}
 		r.Fatalf("invalid input site %+v", site)
 	}
 }
@@ -826,9 +833,7 @@ func (r *Run) resolveSide(callID string, side Side) ([]resolvedItem, bool) {
 			}
 			site = InputSite{File: file, Line: line, Column: col, Key: item.site.Key}
 		} else {
-			if !fs.ValidPath(item.site.File) || item.site.File == "." || strings.Contains(item.site.File, `\`) || !filepath.IsLocal(item.site.File) || item.site.Line < 0 || item.site.Column < 0 {
-				r.Fatal(&SiteError{Call: callID, Message: fmt.Sprintf("invalid input site %+v", item.site)})
-			}
+			r.validateInputSiteFor(callID, item.site)
 			site = item.site
 		}
 		if strings.TrimSpace(site.Key) == "" {

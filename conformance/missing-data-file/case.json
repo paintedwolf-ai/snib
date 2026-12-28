@@ -1,0 +1,29 @@
+{
+  "name": "missing-data-file",
+  "claim": "Querying a nonexistent data file reports missing_anchor at the file.",
+  "anchors": [
+    "ref.json"
+  ],
+  "check": {
+    "kind": "exact_coverage",
+    "call": "vals",
+    "sides": [
+      {
+        "name": "missing",
+        "query": {
+          "kind": "data_values",
+          "file": "absent.yaml",
+          "path": "vals[*]"
+        }
+      },
+      {
+        "name": "ref",
+        "query": {
+          "kind": "data_values",
+          "file": "ref.json",
+          "path": "vals[*]"
+        }
+      }
+    ]
+  }
+}
