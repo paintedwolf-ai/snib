@@ -504,36 +504,43 @@ interface ActiveProcess {
   readonly exited: Promise<void>;
 }
 
-function hasGoWork(moduleAbs: string, corpusRoot: string): boolean {
-  const absRoot = path.resolve(corpusRoot);
+function findActiveGoWork(moduleAbs: string): string | null {
   let cur = path.resolve(moduleAbs);
   for (;;) {
-    if (fs.existsSync(path.join(cur, "go.work"))) {
-      return true;
+    const candidate = path.join(cur, "go.work");
+    if (fs.existsSync(candidate)) {
+      return candidate;
     }
-    if (cur === absRoot) break;
     const parent = path.dirname(cur);
     if (parent === cur) break;
-    const rel = path.relative(absRoot, parent);
-    if (rel.startsWith("..") || path.isAbsolute(rel)) break;
     cur = parent;
   }
-  return false;
+  return null;
 }
 
-function layoutDiagnosticSuffix(moduleAbs: string, corpusRoot: string): string {
-  const hints: string[] = [];
-  if (hasGoWork(moduleAbs, corpusRoot)) {
-    hints.push(
-      `detected go.work: Go workspaces are not supported (GOWORK=off); use a standalone go.mod requiring github.com/paintedwolf-ai/snib v${RELEASE_VERSION}`,
-    );
+function checkActiveWorkspace(
+  moduleAbs: string,
+  ambientEnv: NodeJS.ProcessEnv,
+): string | null {
+  const gowork = ambientEnv["GOWORK"] ?? "";
+  if (gowork === "off") {
+    return null;
   }
+  if (gowork !== "" && gowork !== "auto") {
+    return `active Go workspace (GOWORK="${gowork}") is not supported; set GOWORK=off to run in standalone go.mod mode`;
+  }
+  const workPath = findActiveGoWork(moduleAbs);
+  if (workPath !== null) {
+    return `active Go workspace detected at "${workPath}": Go workspaces are not supported; set GOWORK=off to run in standalone go.mod mode`;
+  }
+  return null;
+}
+
+function layoutDiagnosticSuffix(moduleAbs: string): string {
   if (fs.existsSync(path.join(moduleAbs, "vendor"))) {
-    hints.push(
-      `detected vendor/: vendor-only layouts are not supported (-mod=readonly); use a standalone go.mod with github.com/paintedwolf-ai/snib v${RELEASE_VERSION} available in the module cache or via replace`,
-    );
+    return ` (detected vendor/: vendor-only layouts are not supported (-mod=readonly); use a standalone go.mod with github.com/paintedwolf-ai/snib v${RELEASE_VERSION} available in the module cache or via replace)`;
   }
-  return hints.length > 0 ? ` (${hints.join("; ")})` : "";
+  return "";
 }
 
 function killProcessGroup(pid: number | undefined, child: ReturnType<typeof spawn>, useProcessGroup: boolean): void {
@@ -594,8 +601,17 @@ function executeGoFacts(
   // when buildContext is omitted. Standalone go.mod is required (GOWORK=off).
   const args = override?.args ?? ["run", "-mod=readonly", "github.com/paintedwolf-ai/snib/cmd/snib-facts"];
   const timeoutMs = override?.timeoutMs ?? DEFAULT_TIMEOUT_MS;
+  const ambientEnv = override?.env ?? process.env;
+
+  if (cmd === "go" && override?.args === undefined) {
+    const wsErr = checkActiveWorkspace(moduleAbs, ambientEnv);
+    if (wsErr !== null) {
+      return Promise.resolve({ ok: false, message: wsErr });
+    }
+  }
+
   const env: NodeJS.ProcessEnv = {
-    ...(override?.env ?? process.env),
+    ...ambientEnv,
     GOWORK: "off",
     GOTOOLCHAIN: "local",
     GOPROXY: "off",
@@ -698,7 +714,7 @@ function executeGoFacts(
           }
         }
         const detail = stderr || (signal ? `killed by signal ${signal}` : `exit code ${String(code)}`);
-        const layoutHint = layoutDiagnosticSuffix(moduleAbs, corpusRoot);
+        const layoutHint = layoutDiagnosticSuffix(moduleAbs);
         const needsSnibHint =
           detail.includes("no required module provides package") ||
           detail.includes("cannot find package") ||

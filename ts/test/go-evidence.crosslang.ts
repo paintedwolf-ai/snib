@@ -87,25 +87,32 @@ var Bad = []Entry{{"unkeyed"}}
   };
 }
 
-function makeCountingGoWrapper(): {
+function makeCountingGoWrapper(origPath: string): {
   readonly binDir: string;
   readonly countFile: string;
-  readonly readCount: () => number;
+  readonly readLaunches: () => readonly string[];
   readonly cleanup: () => void;
 } {
   const realGo = execFileSync("which", ["go"], { encoding: "utf8" }).trim();
   const binDir = fs.mkdtempSync(path.join(os.tmpdir(), "snib-go-wrap-"));
   const countFile = path.join(binDir, "launches.log");
-  const script = `#!/bin/sh\necho 1 >> ${JSON.stringify(countFile)}\nexec ${JSON.stringify(realGo)} "$@"\n`;
+  // Log full argv and restore original PATH before exec so descendant `go list`
+  // inside cmd/snib-facts invokes real go directly, while every top-level `go`
+  // launch from TypeScript (including any preflight) is captured here.
+  const script = [
+    "#!/bin/sh",
+    `echo "$@" >> ${JSON.stringify(countFile)}`,
+    `PATH=${JSON.stringify(origPath)} exec ${JSON.stringify(realGo)} "$@"`,
+    "",
+  ].join("\n");
   const wrapperPath = path.join(binDir, "go");
   fs.writeFileSync(wrapperPath, script, { mode: 0o755 });
   return {
     binDir,
     countFile,
-    readCount: () => {
-      if (!fs.existsSync(countFile)) return 0;
-      const lines = fs.readFileSync(countFile, "utf8").trim().split("\n").filter(Boolean);
-      return lines.length;
+    readLaunches: () => {
+      if (!fs.existsSync(countFile)) return [];
+      return fs.readFileSync(countFile, "utf8").trim().split("\n").filter(Boolean);
     },
     cleanup: () => fs.rmSync(binDir, { recursive: true, force: true }),
   };
@@ -162,26 +169,62 @@ describe("r.go cross-language integration (requires Go toolchain)", () => {
     }
   });
 
-  it("emits specific diagnostic for go.work workspace without standalone go.mod requirement", async () => {
-    const repo = makeGoRepo(null);
-    fs.writeFileSync(path.join(repo.dir, "go.work"), "go 1.23.0\n\nuse .\n", "utf8");
-    const snib = await open({ root: repo.dir, go: { module: "." } });
+  it("rejects active Go workspace (unset/auto/explicit GOWORK) before launching go, and passes when GOWORK=off", async () => {
+    const repo = makeGoRepo("v0.4.0");
+    const workFile = path.join(repo.dir, "go.work");
+    fs.writeFileSync(workFile, "go 1.23.0\n\nuse .\n", "utf8");
+    const baseEnv = { ...process.env };
+    delete baseEnv["GOWORK"];
+
     try {
-      const res = await snib.evaluate(invariant({
-        name: "go-work-diagnostic",
-        claim: "Unsupported go.work produces a specific diagnostic.",
-        anchors: ["pkg/vocab.go"],
-        async check(r) {
-          await r.go.stringConstants("pkg", "Trigger", "value");
-        },
-      }));
-      assert.equal(res.passed, false);
-      assert.ok(
-        res.findings.some((f) => f.kind === "error" && f.message.includes("go.work")),
-        `expected go.work diagnostic, got: ${JSON.stringify(res.findings)}`,
-      );
+      for (const [label, goworkVal] of [
+        ["unset", undefined],
+        ["auto", "auto"],
+        ["explicit-file", workFile],
+      ] as const) {
+        const env: NodeJS.ProcessEnv =
+          goworkVal === undefined ? { ...baseEnv } : { ...baseEnv, GOWORK: goworkVal };
+        _setGoRunnerOverrideForTest({ env });
+        const snib = await open({ root: repo.dir, go: { module: "." } });
+        try {
+          const res = await snib.evaluate(invariant({
+            name: `workspace-active-${label}`,
+            claim: "Active Go workspace fails with actionable GOWORK=off diagnostic.",
+            anchors: ["pkg/vocab.go"],
+            async check(r) {
+              await r.go.stringConstants("pkg", "Trigger", "value");
+            },
+          }));
+          assert.equal(res.passed, false, `${label}: expected failure`);
+          assert.ok(
+            res.findings.some(
+              (f) => f.kind === "error" && f.message.includes("GOWORK=off") && f.message.includes("workspace"),
+            ),
+            `${label}: expected workspace/GOWORK=off diagnostic, got: ${JSON.stringify(res.findings)}`,
+          );
+        } finally {
+          await snib.close();
+        }
+      }
+
+      // When GOWORK=off is explicitly set, the exact same standalone module passes.
+      _setGoRunnerOverrideForTest({ env: { ...baseEnv, GOWORK: "off" } });
+      const okSnib = await open({ root: repo.dir, go: { module: "." } });
+      try {
+        await okSnib.assert(invariant({
+          name: "workspace-gowork-off",
+          claim: "Setting GOWORK=off allows standalone go.mod export to succeed.",
+          anchors: ["pkg/vocab.go"],
+          async check(r) {
+            const items = await r.go.stringConstants("pkg", "Trigger", "value");
+            r.unique("u", { name: "triggers", items });
+          },
+        }));
+      } finally {
+        await okSnib.close();
+      }
     } finally {
-      await snib.close();
+      _setGoRunnerOverrideForTest(undefined);
       repo.cleanup();
     }
   });
@@ -360,9 +403,10 @@ describe("r.go cross-language integration (requires Go toolchain)", () => {
 
   it("handles allowed-empty Go collection alongside populated sibling in one batch and launches exactly 1 OS go process", async () => {
     const repo = makeGoRepo("v0.4.0");
-    const wrapper = makeCountingGoWrapper();
+    const origPath = process.env["PATH"] ?? "";
+    const wrapper = makeCountingGoWrapper(origPath);
     _setGoRunnerOverrideForTest({
-      command: path.join(wrapper.binDir, "go"),
+      env: { ...process.env, PATH: `${wrapper.binDir}${path.delimiter}${origPath}` },
     });
 
     const queries: GoQuery[] = [
@@ -453,7 +497,16 @@ describe("r.go cross-language integration (requires Go toolchain)", () => {
       assert.equal(undeclaredRes.passed, false);
       assert.ok(undeclaredRes.findings.some((f) => f.kind === "error" && f.message.includes("undeclared")));
 
-      assert.equal(wrapper.readCount(), 1, `expected exactly 1 OS go process launch, got ${wrapper.readCount()}`);
+      const launches = wrapper.readLaunches();
+      assert.equal(
+        launches.length,
+        1,
+        `expected exactly 1 top-level OS go launch, got ${launches.length}: ${JSON.stringify(launches)}`,
+      );
+      assert.ok(
+        launches[0]!.startsWith("run "),
+        `expected single launch to be 'go run ...', got: ${launches[0]}`,
+      );
     } finally {
       _setGoRunnerOverrideForTest(undefined);
       await snib.close();
